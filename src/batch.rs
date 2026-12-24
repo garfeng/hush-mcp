@@ -1,6 +1,6 @@
 use crate::batch_dsl::{parse_batch_input, BatchStep};
 use crate::ctx::build_workspace_ctx;
-use crate::denoise::{denoise_command_output, detect_misplaced_view_flag_hint};
+use crate::denoise::{denoise_with_history, detect_misplaced_view_flag_hint};
 use crate::error::ApiError;
 use crate::fs_ops::{
     find_files, grep_search, list_dir, merge_split_path_slices, read_file_lines, stat_path,
@@ -13,6 +13,7 @@ use crate::history::{
 use crate::map::build_repo_map;
 use crate::project::detect_project;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
+use crate::stats::record_stat_ext;
 use crate::types::{ExecContext, GlobalOptions, CLIENT_INLINE_CHARS};
 use crate::view::parse_view_spec;
 use serde::{Deserialize, Serialize};
@@ -71,10 +72,24 @@ pub fn execute_batch(
     }
 
     let formatted = format_batch_results_with_options(&results, total_steps, &ctx.opts);
+    let total_raw_bytes: usize = results
+        .iter()
+        .map(|r| r.raw_bytes.max(r.output.len()))
+        .sum();
+    let executed_steps = results.len();
+    record_stat_ext(
+        &format!("batch ({} steps)", executed_steps),
+        total_raw_bytes,
+        formatted.len(),
+        "batch",
+        if all_ok { 0 } else { 1 },
+        "batch",
+        executed_steps,
+    );
     let json_val = json!({
         "ok": all_ok,
         "total_steps": total_steps,
-        "executed_steps": results.len(),
+        "executed_steps": executed_steps,
         "results": results,
     });
     Ok((formatted, json_val, all_ok))
@@ -397,27 +412,20 @@ fn run_batch_shell_step(
     } else {
         CLIENT_INLINE_CHARS
     };
-    let mut history_id = String::new();
-    if combined.chars().count() > max_inline {
-        if let Ok(dir) = resolve_history_dir(&step_opts) {
-            if let Ok((id, _)) = save_history_with_id(&dir, &combined, "batch") {
-                history_id = id;
-            }
-        }
-    }
     let cwd_str = data
         .get("cwd")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let mut den = denoise_command_output(
+    let (mut den, history_id) = denoise_with_history(
         &command_text,
         &raw_stdout,
         &raw_stderr,
         &cwd_str,
         exit_code,
         duration_ms,
-        &history_id,
+        &step_opts,
+        "batch",
         max_inline,
     );
     let hint = detect_misplaced_view_flag_hint(&command_text, exit_code);
@@ -431,6 +439,7 @@ fn run_batch_shell_step(
     res.ok = exit_code == 0;
     res.truncated = den.truncated;
     res.history_id = history_id;
+    res.raw_bytes = combined.len();
     res.summary = format!("run `{}`: {}", label, den.summary);
     res.output = den.text;
     if !res.ok && res.output.is_empty() {

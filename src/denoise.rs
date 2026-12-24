@@ -1,7 +1,10 @@
-use crate::history::{combine_client_output, format_truncation_hint, truncate_head_tail};
+use crate::history::{
+    combine_client_output, format_truncation_hint, resolve_history_dir, save_history_full,
+    truncate_head_tail,
+};
 use crate::jsfilter::{run_js_filters, JsFilterInput};
 use crate::sandbox::parse_toml_string_array;
-use crate::types::home_dir;
+use crate::types::{home_dir, GlobalOptions};
 use regex::Regex;
 use std::collections::HashMap;
 use std::fs;
@@ -14,6 +17,10 @@ pub struct DenoiseResult {
     pub summary: String,
     pub filter_name: String,
     pub truncated: bool,
+    pub compressed: bool,
+    pub custom_rule_matched: bool,
+    pub raw_lines: usize,
+    pub emitted_lines: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -296,20 +303,102 @@ fn aggregate_warnings(lines: &[String]) -> Vec<String> {
     non_warn
 }
 
-pub fn denoise_command_output(
+/// Suggest a clean `.lsh/filters/<name>.js` filename stem from a shell command.
+pub fn suggest_filter_name(command: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for tok in command.split_whitespace() {
+        if tok.starts_with('-') || tok.contains('=') {
+            continue;
+        }
+        let base = tok
+            .rsplit(&['/', '\\'][..])
+            .next()
+            .unwrap_or(tok)
+            .trim_end_matches(".exe")
+            .trim_end_matches(".cmd")
+            .trim_end_matches(".bat");
+        let clean: String = base
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        if !clean.is_empty() {
+            parts.push(clean);
+            if parts.len() >= 2 {
+                break;
+            }
+        }
+    }
+    if parts.is_empty() {
+        "custom".to_string()
+    } else {
+        parts.join("-")
+    }
+}
+
+/// Hint emitted when no custom JS/TOML rule matched and generic filtering compressed or truncated output.
+pub fn format_generic_filter_hint(command: &str, history_id: &str) -> String {
+    let sug = suggest_filter_name(command);
+    if !history_id.is_empty() {
+        format!(
+            "[generic filter: no custom rule matched -> lsh history full {} (or --full) for raw output; write .lsh/filters/{}.js for tailored filtering]",
+            history_id, sug
+        )
+    } else {
+        format!(
+            "[generic filter: no custom rule matched -> pass --full for raw output; write .lsh/filters/{}.js for tailored filtering]",
+            sug
+        )
+    }
+}
+
+/// Hint emitted when a custom JS/TOML filter compressed output below max_inline and history was saved.
+pub fn format_filtered_history_hint(filter_name: &str, history_id: &str) -> String {
+    format!(
+        "[filtered by {} -> lsh history full {} (or --full) for raw output]",
+        filter_name, history_id
+    )
+}
+
+/// Append truncation / generic-filter / custom-filter history hints once `history_id` is finalized.
+pub fn attach_denoise_hints(res: &mut DenoiseResult, command: &str, history_id: &str) {
+    if res.truncated {
+        let hint = format_truncation_hint(history_id);
+        if !res.text.is_empty() {
+            res.text.push('\n');
+        }
+        res.text.push_str(&format!("[{}]", hint));
+    }
+    if !res.custom_rule_matched && (res.truncated || res.compressed) {
+        if !res.text.is_empty() {
+            res.text.push('\n');
+        }
+        res.text.push_str(&format_generic_filter_hint(command, history_id));
+    } else if res.custom_rule_matched && !res.truncated && res.compressed && !history_id.is_empty()
+    {
+        if !res.text.is_empty() {
+            res.text.push('\n');
+        }
+        res.text
+            .push_str(&format_filtered_history_hint(&res.filter_name, history_id));
+    }
+}
+
+fn denoise_command_output_core(
     command: &str,
     stdout: &str,
     stderr: &str,
     cwd: &str,
     exit_code: i32,
     duration_ms: i64,
-    history_id: &str,
     max_inline: usize,
 ) -> DenoiseResult {
+    let raw_combined = combine_client_output(stdout, stderr);
     let clean_out = normalize_cr_overwrites(&strip_ansi(stdout));
     let clean_err = normalize_cr_overwrites(&strip_ansi(stderr));
     let combined = combine_client_output(&clean_out, &clean_err);
     let raw_lines: Vec<String> = combined.lines().map(|l| l.to_string()).collect();
+    let raw_line_count = raw_lines.len();
     let cwd_path = if cwd.trim().is_empty() {
         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
     } else {
@@ -328,59 +417,66 @@ pub fn denoise_command_output(
         duration_ms,
     };
 
-    let (mut text, mut summary, filter_name) = if let Some(js_res) = run_js_filters(&js_input, &cwd_path) {
-        let sum = if js_res.summary.is_empty() {
-            format!("exit={} ({})", exit_code, format_duration_ms(duration_ms))
+    let (mut text, mut summary, filter_name, custom_rule_matched) =
+        if let Some(js_res) = run_js_filters(&js_input, &cwd_path) {
+            let sum = if js_res.summary.is_empty() {
+                format!("exit={} ({})", exit_code, format_duration_ms(duration_ms))
+            } else {
+                js_res.summary
+            };
+            (js_res.text, sum, js_res.filter_name, true)
         } else {
-            js_res.summary
-        };
-        (js_res.text, sum, js_res.filter_name)
-    } else {
-        // Layer 1: generic cleanup + path relativization + dedup
-        let mut lines: Vec<String> = raw_lines
-            .iter()
-            .map(|l| relativize_path_in_line(l, &cwd_path.display().to_string()))
-            .collect();
-        lines = dedup_lines(&lines);
+            // Layer 1: generic cleanup + path relativization + dedup
+            let mut lines: Vec<String> = raw_lines
+                .iter()
+                .map(|l| relativize_path_in_line(l, &cwd_path.display().to_string()))
+                .collect();
+            lines = dedup_lines(&lines);
 
-        // Layer 2b: declarative TOML rules
-        let rules = load_declarative_rules(&cwd_path);
-        let mut fname = "layer1".to_string();
-        if let Some((rname, filtered)) = apply_declarative_rule(&rules, command, &lines) {
-            lines = filtered;
-            fname = rname;
-        } else if exit_code != 0 {
-            // Layer 3: generic compiler diagnostic extraction
-            if let Some(diag) = extract_generic_diagnostics(&lines) {
-                lines = diag;
-                fname = "layer3-diag".to_string();
+            // Layer 2b: declarative TOML rules
+            let rules = load_declarative_rules(&cwd_path);
+            let mut fname = "layer1".to_string();
+            let mut custom_matched = false;
+            if let Some((rname, filtered)) = apply_declarative_rule(&rules, command, &lines) {
+                lines = filtered;
+                fname = rname;
+                custom_matched = true;
+            } else if exit_code != 0 {
+                // Layer 3: generic compiler diagnostic extraction
+                if let Some(diag) = extract_generic_diagnostics(&lines) {
+                    lines = diag;
+                    fname = "layer3-diag".to_string();
+                }
+            } else {
+                lines = aggregate_warnings(&lines);
             }
-        } else {
-            lines = aggregate_warnings(&lines);
-        }
 
-        let joined = lines.join("\n");
-        let sum = if exit_code == 0 {
-            format!("OK ({}L, {})", lines.len(), format_duration_ms(duration_ms))
-        } else {
-            format!(
-                "exit={} ({}L, {})",
-                exit_code,
-                lines.len(),
-                format_duration_ms(duration_ms)
-            )
+            let joined = lines.join("\n");
+            let sum = if exit_code == 0 {
+                format!("OK ({}L, {})", lines.len(), format_duration_ms(duration_ms))
+            } else {
+                format!(
+                    "exit={} ({}L, {})",
+                    exit_code,
+                    lines.len(),
+                    format_duration_ms(duration_ms)
+                )
+            };
+            (joined, sum, fname, custom_matched)
         };
-        (joined, sum, fname)
-    };
 
     let mut truncated = false;
     if max_inline > 0 && text.chars().count() > max_inline {
         let (t, _) = truncate_head_tail(&text, max_inline);
         text = t;
         truncated = true;
-        let hint = format_truncation_hint(history_id);
-        text.push_str(&format!("\n[{}]", hint));
     }
+
+    let emitted_lines = text.lines().count();
+    let compressed = truncated
+        || emitted_lines < raw_line_count
+        || text.trim_end() != combined.trim_end()
+        || text.len() < raw_combined.len();
 
     if summary.is_empty() {
         summary = format!("exit={}", exit_code);
@@ -391,7 +487,73 @@ pub fn denoise_command_output(
         summary,
         filter_name,
         truncated,
+        compressed,
+        custom_rule_matched,
+        raw_lines: raw_line_count,
+        emitted_lines,
     }
+}
+
+pub fn denoise_command_output(
+    command: &str,
+    stdout: &str,
+    stderr: &str,
+    cwd: &str,
+    exit_code: i32,
+    duration_ms: i64,
+    history_id: &str,
+    max_inline: usize,
+) -> DenoiseResult {
+    let mut res = denoise_command_output_core(
+        command,
+        stdout,
+        stderr,
+        cwd,
+        exit_code,
+        duration_ms,
+        max_inline,
+    );
+    attach_denoise_hints(&mut res, command, history_id);
+    res
+}
+
+/// Denoise output and guarantee raw history is archived whenever output exceeds `max_inline` OR
+/// denoising compressed/dropped content, then attach history/custom-filter hints with the real ID.
+pub fn denoise_with_history(
+    command: &str,
+    stdout: &str,
+    stderr: &str,
+    cwd: &str,
+    exit_code: i32,
+    duration_ms: i64,
+    opts: &GlobalOptions,
+    source_tag: &str,
+    max_inline: usize,
+) -> (DenoiseResult, String) {
+    let mut res = denoise_command_output_core(
+        command,
+        stdout,
+        stderr,
+        cwd,
+        exit_code,
+        duration_ms,
+        max_inline,
+    );
+    let combined = combine_client_output(stdout, stderr);
+    let mut history_id = String::new();
+    let needs_history = !combined.is_empty()
+        && ((max_inline > 0 && combined.chars().count() > max_inline)
+            || res.compressed
+            || res.truncated);
+    if needs_history {
+        if let Ok(dir) = resolve_history_dir(opts) {
+            if let Ok((id, _)) = save_history_full(&dir, &combined, command, source_tag) {
+                history_id = id;
+            }
+        }
+    }
+    attach_denoise_hints(&mut res, command, &history_id);
+    (res, history_id)
 }
 
 pub fn format_duration_ms(duration_ms: i64) -> String {

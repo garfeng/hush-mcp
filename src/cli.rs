@@ -1,7 +1,7 @@
 use crate::batch::execute_batch;
 use crate::check::{run_check_cases, CheckCase};
 use crate::ctx::build_workspace_ctx;
-use crate::denoise::{denoise_command_output, detect_misplaced_view_flag_hint};
+use crate::denoise::{denoise_with_history, detect_misplaced_view_flag_hint};
 use crate::error::{format_edit_nearby_context, ApiError};
 use crate::fs_ops::{
     copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
@@ -9,8 +9,7 @@ use crate::fs_ops::{
     which_cmds, write_file_atomic, GrepOptions,
 };
 use crate::history::{
-    apply_client_output_policy, combine_client_output, resolve_history_dir, run_history_command,
-    save_history_full,
+    apply_client_output_policy, combine_client_output, run_history_command,
 };
 use crate::init::run_init;
 use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
@@ -1323,27 +1322,20 @@ pub fn run_wrapped_shell(ctx: &ExecContext, args: &[String]) -> i32 {
     } else {
         CLIENT_INLINE_CHARS
     };
-    let mut history_id = String::new();
-    if combined.chars().count() > max_inline {
-        if let Ok(dir) = resolve_history_dir(&ctx.opts) {
-            if let Ok((id, _)) = save_history_full(&dir, &combined, &command_text, "cli") {
-                history_id = id;
-            }
-        }
-    }
     let cwd_str = data
         .get("cwd")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let mut den = denoise_command_output(
+    let (mut den, history_id) = denoise_with_history(
         &command_text,
         &raw_stdout,
         &raw_stderr,
         &cwd_str,
         exit_code,
         duration_ms,
-        &history_id,
+        &ctx.opts,
+        "cli",
         max_inline,
     );
     let hint = detect_misplaced_view_flag_hint(&command_text, exit_code);

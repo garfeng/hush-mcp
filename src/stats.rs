@@ -15,6 +15,10 @@ pub struct StatRecord {
     pub out_bytes: usize,
     pub filter: String,
     pub exit_code: i32,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub batch_steps: usize,
 }
 
 fn stats_file_path() -> Option<PathBuf> {
@@ -22,6 +26,18 @@ fn stats_file_path() -> Option<PathBuf> {
 }
 
 pub fn record_stat(command: &str, raw_bytes: usize, out_bytes: usize, filter: &str, exit_code: i32) {
+    record_stat_ext(command, raw_bytes, out_bytes, filter, exit_code, "cli", 0);
+}
+
+pub fn record_stat_ext(
+    command: &str,
+    raw_bytes: usize,
+    out_bytes: usize,
+    filter: &str,
+    exit_code: i32,
+    source: &str,
+    batch_steps: usize,
+) {
     let Some(path) = stats_file_path() else {
         return;
     };
@@ -35,6 +51,8 @@ pub fn record_stat(command: &str, raw_bytes: usize, out_bytes: usize, filter: &s
         out_bytes,
         filter: filter.to_string(),
         exit_code,
+        source: source.to_string(),
+        batch_steps,
     };
     if let Ok(line) = serde_json::to_string(&rec) {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
@@ -50,6 +68,11 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     let mut total_runs = 0usize;
     let mut total_raw = 0usize;
     let mut total_out = 0usize;
+    let mut batch_runs = 0usize;
+    let mut batch_steps = 0usize;
+    let mut tool_calls_saved = 0usize;
+    let mut cli_runs = 0usize;
+    let mut mcp_runs = 0usize;
 
     if let Some(path) = stats_file_path() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -65,6 +88,15 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
                 total_runs += 1;
                 total_raw += rec.raw_bytes;
                 total_out += rec.out_bytes;
+                if rec.batch_steps > 0 || rec.source == "batch" {
+                    batch_runs += 1;
+                    batch_steps += rec.batch_steps;
+                    tool_calls_saved += rec.batch_steps.saturating_sub(1);
+                } else if rec.source == "mcp" {
+                    mcp_runs += 1;
+                } else {
+                    cli_runs += 1;
+                }
             }
         }
     }
@@ -77,15 +109,26 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     };
     let est_tokens_saved = saved / 4;
 
-    let text = format!(
-        "lsh stats (last {} days)\n  runs: {}\n  raw_bytes: {}\n  out_bytes: {}\n  saved_bytes: {} ({:.1}%, ~{} tokens)\n",
-        window_days, total_runs, total_raw, total_out, saved, pct, est_tokens_saved
+    let mut text = format!(
+        "lsh stats (last {} days)\n  runs: {} (cli: {}, batch: {}, mcp: {})\n  raw_bytes: {}\n  out_bytes: {}\n  saved_bytes: {} ({:.1}%, ~{} tokens)\n",
+        window_days, total_runs, cli_runs, batch_runs, mcp_runs, total_raw, total_out, saved, pct, est_tokens_saved
     );
+    if batch_runs > 0 {
+        text.push_str(&format!(
+            "  batch_steps: {} (tool_calls_saved: {})\n",
+            batch_steps, tool_calls_saved
+        ));
+    }
     Ok((
         text,
         json!({
             "days": window_days,
             "runs": total_runs,
+            "cli_runs": cli_runs,
+            "batch_runs": batch_runs,
+            "mcp_runs": mcp_runs,
+            "batch_steps": batch_steps,
+            "tool_calls_saved": tool_calls_saved,
             "raw_bytes": total_raw,
             "out_bytes": total_out,
             "saved_bytes": saved,

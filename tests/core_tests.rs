@@ -394,6 +394,49 @@ function filter(ctx) {
     let (inst_txt, _) = cmd_filter_install(&custom_js, true, &dir).unwrap();
     assert!(inst_txt.contains("custom.js"));
     assert!(dir.join(".lsh").join("filters").join("custom.js").exists());
+    // Remove catch-all custom.js before testing generic fallback + TOML rule
+    let _ = fs::remove_file(dir.join(".lsh").join("filters").join("custom.js"));
+
+    // Small (<16K) output compressed by generic filter MUST archive history and include both
+    // the exact history_id and the `.lsh/filters/<cmd>.js` hint.
+    let mut h_opts = GlobalOptions::default();
+    h_opts.history_dir = dir.join("hist").display().to_string();
+    let small_noisy = "repeat line\nrepeat line\nrepeat line\nrepeat line\nfinal ok\n";
+    let (gen_res, gen_hid) = lsh::denoise::denoise_with_history(
+        "weirdtool run",
+        small_noisy,
+        "",
+        &dir.display().to_string(),
+        0,
+        12,
+        &h_opts,
+        "cli",
+        16384,
+    );
+    assert!(gen_res.compressed);
+    assert!(!gen_res.custom_rule_matched);
+    assert_eq!(gen_hid.len(), 22);
+    assert!(gen_res.text.contains(&gen_hid));
+    assert!(gen_res.text.contains(".lsh/filters/weirdtool-run.js"));
+    let (full_back, _) = run_history_command(&h_opts, &["full".into(), gen_hid]).unwrap();
+    assert!(full_back.contains("repeat line\nrepeat line\nrepeat line\nrepeat line"));
+
+    // Small (<16K) output compressed by a custom filter MUST also archive history & emit hint.
+    let (cust_res, cust_hid) = lsh::denoise::denoise_with_history(
+        "mytool build",
+        "DEBUG: noisy line\nINFO: real output\n",
+        "",
+        &dir.display().to_string(),
+        0,
+        10,
+        &h_opts,
+        "cli",
+        16384,
+    );
+    assert!(cust_res.compressed);
+    assert!(cust_res.custom_rule_matched);
+    assert_eq!(cust_hid.len(), 22);
+    assert!(cust_res.text.contains(&cust_hid));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -414,8 +457,13 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(dry_msg.contains("CLAUDE.md") || dry_msg.contains("dry"));
 
     record_stat("cargo test", 10000, 500, "cargo.js", 0);
-    let (_stats_txt, stats_json) = run_stats(7).unwrap();
+    lsh::stats::record_stat_ext("batch (4 steps)", 12000, 1800, "batch", 0, "batch", 4);
+    let (stats_txt, stats_json) = run_stats(7).unwrap();
     assert!(stats_json.is_object());
+    assert!(stats_json["batch_runs"].as_u64().unwrap_or(0) >= 1);
+    assert!(stats_json["batch_steps"].as_u64().unwrap_or(0) >= 4);
+    assert!(stats_json["tool_calls_saved"].as_u64().unwrap_or(0) >= 3);
+    assert!(stats_txt.contains("tool_calls_saved"));
 
     let cases = vec![
         CheckCase {

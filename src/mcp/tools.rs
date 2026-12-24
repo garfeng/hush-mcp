@@ -1,15 +1,13 @@
 use crate::batch::execute_batch;
 use crate::ctx::build_workspace_ctx;
-use crate::denoise::denoise_command_output;
-use crate::history::{
-    apply_client_output_policy, combine_client_output, resolve_history_dir, run_history_command,
-    save_history_full,
-};
+use crate::denoise::denoise_with_history;
+use crate::history::{apply_client_output_policy, combine_client_output, run_history_command};
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::mcp::oauth::AuthPrincipal;
 use crate::patch::{apply_patch, PatchOptions};
 use crate::sandbox::McpExecPolicy;
 use crate::shell::{exec_shell_raw, resolve_shell, ShellExecRequest};
+use crate::stats::record_stat_ext;
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -461,11 +459,6 @@ impl McpToolRuntime {
             .unwrap_or(0);
 
         let combined = combine_client_output(&stdout, &stderr);
-        let history_id = resolve_history_dir(&ctx.opts)
-            .ok()
-            .and_then(|dir| save_history_full(&dir, &combined, command, "").ok())
-            .map(|(id, _)| id)
-            .unwrap_or_default();
         let max_inline = if ctx.opts.max_chars > 0 {
             ctx.opts.max_chars
         } else {
@@ -478,15 +471,25 @@ impl McpToolRuntime {
             let err_s = raw_map.get("stderr").and_then(|v| v.as_str()).unwrap_or("");
             combine_client_output(out_s, err_s)
         } else {
-            let denoised = denoise_command_output(
+            let (denoised, _history_id) = denoise_with_history(
                 command,
                 &stdout,
                 &stderr,
                 &eff_cwd.display().to_string(),
                 exit_code,
                 duration_ms,
-                &history_id,
+                &ctx.opts,
+                "mcp",
                 max_inline,
+            );
+            record_stat_ext(
+                command,
+                combined.len(),
+                denoised.text.len(),
+                &denoised.filter_name,
+                exit_code,
+                "mcp",
+                0,
             );
             denoised.text
         };
