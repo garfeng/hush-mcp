@@ -10,68 +10,49 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_JS_FILTER_TIMEOUT_MS: u64 = 50;
 
-/// Locate the `filters/` directory shipped alongside the `lsh` executable.
-pub fn bundled_filters_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let exe_dir = exe.parent()?;
-    let direct = exe_dir.join("filters");
-    if direct.is_dir() {
-        return Some(direct);
-    }
-    if let Some(parent) = exe_dir.parent() {
-        let sibling = parent.join("filters");
-        if sibling.is_dir() {
-            return Some(sibling);
-        }
-    }
-    None
-}
+pub const EMBEDDED_JS_FILTERS: &[(&str, &str)] = &[
+    ("cargo.js", include_str!("../filters/cargo.js")),
+    ("cpp.js", include_str!("../filters/cpp.js")),
+    ("dotnet.js", include_str!("../filters/dotnet.js")),
+    ("go.js", include_str!("../filters/go.js")),
+    ("jvm.js", include_str!("../filters/jvm.js")),
+    ("node.js", include_str!("../filters/node.js")),
+    ("powershell.js", include_str!("../filters/powershell.js")),
+    ("python.js", include_str!("../filters/python.js")),
+    ("builtin.js", include_str!("../filters/builtin.js")),
+    ("default.js", include_str!("../filters/default.js")),
+];
 
-/// Copy `*.js` filter scripts from `src_dir` into `dst_dir` without overwriting existing files.
-pub fn copy_filters_no_overwrite(
-    src_dir: &Path,
+/// Write embedded default JS filters into `dst_dir` without overwriting existing files.
+pub fn sync_embedded_filters_to_dir(
     dst_dir: &Path,
     dry_run: bool,
 ) -> Result<Vec<String>, ApiError> {
     let mut copied = Vec::new();
-    let Ok(entries) = fs::read_dir(src_dir) else {
-        return Ok(copied);
-    };
-    let mut files: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("js"))
-        .collect();
-    files.sort();
-    if !dry_run && !files.is_empty() {
+    if !dry_run {
         fs::create_dir_all(dst_dir)?;
     }
-    for src in files {
-        let Some(name) = src.file_name() else {
-            continue;
-        };
+    for (name, src) in EMBEDDED_JS_FILTERS {
         let dst = dst_dir.join(name);
         if dst.exists() {
             continue;
         }
         if !dry_run {
-            fs::copy(&src, &dst)?;
+            fs::write(&dst, src.as_bytes())?;
         }
-        copied.push(name.to_string_lossy().to_string());
+        copied.push((*name).to_string());
     }
+    copied.sort();
     Ok(copied)
 }
 
-/// Copy bundled `<exe_dir>/filters/*.js` into `~/.lsh/filters/` without overwriting existing files.
+/// Copy embedded default JS filters into `~/.lsh/filters/` without overwriting existing files.
 pub fn sync_bundled_filters_to_user(dry_run: bool) -> Result<Vec<String>, ApiError> {
-    let Some(src_dir) = bundled_filters_dir() else {
-        return Ok(Vec::new());
-    };
     let Some(home) = home_dir() else {
         return Ok(Vec::new());
     };
     let dst_dir = home.join(".lsh").join("filters");
-    copy_filters_no_overwrite(&src_dir, &dst_dir, dry_run)
+    sync_embedded_filters_to_dir(&dst_dir, dry_run)
 }
 
 #[derive(Debug, Clone)]
@@ -279,7 +260,7 @@ pub fn parse_js_filter_priority(source: &str) -> i64 {
 
 /// Collect all candidate JS filters into a single chain sorted by:
 /// 1. `priority` descending (higher runs first; default 0; builtin.js = -999999; default.js = -1000000)
-/// 2. `tier` ascending (workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > bundled `<exe_dir>/filters/*.js`)
+/// 2. `tier` ascending (workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > embedded)
 /// 3. `name` ascending
 /// Same filename in a higher tier overrides lower tier before sorting.
 pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
@@ -319,8 +300,16 @@ pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
     if let Some(h) = home_dir() {
         load_dir(h.join(".lsh").join("filters"), 1);
     }
-    if let Some(bundled) = bundled_filters_dir() {
-        load_dir(bundled, 2);
+    for (name, src) in EMBEDDED_JS_FILTERS {
+        if seen.insert((*name).to_string()) {
+            let priority = parse_js_filter_priority(src);
+            out.push(JsFilterEntry {
+                name: (*name).to_string(),
+                source: (*src).to_string(),
+                priority,
+                tier: 2,
+            });
+        }
     }
 
     out.sort_by(|a, b| {

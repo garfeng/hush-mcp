@@ -14,8 +14,8 @@ use lsh::history::{
 };
 use lsh::init::run_init;
 use lsh::jsfilter::{
-    cmd_filter_install, cmd_filter_test, copy_filters_no_overwrite, eval_single_js_filter,
-    run_js_filters, JsFilterInput,
+    cmd_filter_install, cmd_filter_test, eval_single_js_filter, run_js_filters,
+    sync_embedded_filters_to_dir, JsFilterInput, EMBEDDED_JS_FILTERS,
 };
 use lsh::map::build_repo_map;
 use lsh::patch::{apply_patch, PatchOptions};
@@ -335,12 +335,12 @@ fn test_denoise_layers_and_quickjs_sandbox() {
     assert_eq!(strip_ansi("\x1b[31mERROR\x1b[0m"), "ERROR");
     assert_eq!(normalize_cr_overwrites("10%\r50%\r100% done"), "100% done");
 
-    // Filters are shipped externally in filters/ (not embedded) and copied without overwriting.
-    let repo_filters = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("filters");
+    // All 10 embedded default JS filters compiled into binary and extracted without overwriting.
+    assert_eq!(EMBEDDED_JS_FILTERS.len(), 10);
     let filters_dir = dir.join(".lsh").join("filters");
     fs::create_dir_all(&filters_dir).unwrap();
     fs::write(filters_dir.join("cargo.js"), "// user custom cargo.js\n").unwrap();
-    let copied = copy_filters_no_overwrite(&repo_filters, &filters_dir, false).unwrap();
+    let copied = sync_embedded_filters_to_dir(&filters_dir, false).unwrap();
     assert!(copied.contains(&"builtin.js".to_string()));
     assert!(copied.contains(&"default.js".to_string()));
     assert!(!copied.contains(&"cargo.js".to_string()));
@@ -348,7 +348,7 @@ fn test_denoise_layers_and_quickjs_sandbox() {
         fs::read_to_string(filters_dir.join("cargo.js")).unwrap(),
         "// user custom cargo.js\n"
     );
-    fs::copy(repo_filters.join("cargo.js"), filters_dir.join("cargo.js")).unwrap();
+    let _ = fs::remove_file(filters_dir.join("cargo.js"));
 
     // Priority parsing & chain ordering: positive > default (0) > builtin.js (-999999) > default.js (-1000000)
     assert_eq!(parse_js_filter_priority("const priority = 100;"), 100);
@@ -635,7 +635,6 @@ fn test_feedback_command_and_readonly() {
     .unwrap();
     assert!(txt.contains("Feedback recorded:"));
     assert!(txt.contains("feedback.jsonl"));
-    assert!(txt.contains("garfeng/lsh"));
     assert_eq!(val["recorded"], json!(true));
     assert_eq!(val["record"]["project_type"], json!("rust"));
 

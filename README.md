@@ -51,8 +51,8 @@ ALL command outputs — built-ins (`ctx`, `map`, `tree`, `ls`, `find`, `grep`, `
 2. **Explicit Views (`--grep` / `--tail` / `--head` / `--fuzzy` / `--view`)**: Take precedence over automatic JS filtering, capped at 16K unless `--full`.
 3. **Priority-Ordered JS Chain** (no TOML filters; higher `priority` runs first, default `0`):
    - Declare `const priority = 100;` or `// @priority 100` (supports `-Infinity`).
-   - Shipped externally alongside the binary in `<exe_dir>/filters/*.js` (not embedded into the binary).
-   - Search & override order: **workspace `.lsh/filters/*.js`** > **user `~/.lsh/filters/*.js`** > **bundled `<exe_dir>/filters/*.js`**. Same filename in a higher tier overrides lower tiers before sorting.
+   - Embedded directly in the binary (single-file release; works standalone with no external `filters/` folder required).
+   - Search & override order: **workspace `.lsh/filters/*.js`** > **user `~/.lsh/filters/*.js`** > **embedded defaults**. Same filename in a higher tier overrides lower tiers before sorting.
    - Built-in fallbacks are ordinary editable JS scripts: `filters/builtin.js` (`priority = -999999`, passes built-ins through and calls `lsh.truncate` above `max_chars`) and `filters/default.js` (`priority = -1000000`, handles `lsh.relpath`, dedup, compiler diagnostic extraction, warning aggregation, and `lsh.truncate`).
    - **Zero-IO Sandbox**: No `fs`/`net`/`os`/`exec`/`require`; only pure-text `lsh.relpath(p)`, `lsh.stripAnsi(s)`, and `lsh.truncate(s, maxChars)` helpers are injected. User/workspace scripts run with a hard `50ms` timeout.
 

@@ -9,23 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-pub const FEEDBACK_REPO_SLUG: &str = "garfeng/lsh";
-
-fn resolve_issues_target() -> String {
-    if let Ok(url) = std::env::var("LSH_ISSUES_URL") {
-        let trimmed = url.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    if let Some(pkg_repo) = option_env!("CARGO_PKG_REPOSITORY") {
-        let trimmed = pkg_repo.trim().trim_end_matches('/');
-        if !trimmed.is_empty() {
-            return format!("{}/issues", trimmed);
-        }
-    }
-    format!("GitHub Issues ({})", FEEDBACK_REPO_SLUG)
-}
+pub const FEEDBACK_HINT_MD: &str = include_str!("../feedback.md");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeedbackRecord {
@@ -89,16 +73,16 @@ pub fn record_feedback_to_path(
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     writeln!(f, "{}", line)?;
 
-    let issues_target = resolve_issues_target();
-    let text = format!(
-        "Feedback recorded: {}\nIf urgent or blocking, ask the user to open an issue at {}\n",
-        path.display(),
-        issues_target
-    );
+    let hint = FEEDBACK_HINT_MD.trim();
+    let text = if hint.is_empty() {
+        format!("Feedback recorded: {}\n", path.display())
+    } else {
+        format!("Feedback recorded: {}\n{}\n", path.display(), hint)
+    };
     let val = json!({
         "recorded": true,
         "path": path.display().to_string(),
-        "issues_target": issues_target,
+        "hint": hint,
         "record": rec,
     });
     Ok((text, val))

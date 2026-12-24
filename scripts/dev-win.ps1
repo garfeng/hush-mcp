@@ -79,13 +79,10 @@ try {
 
     if ($Install) {
         $dstDir = Join-Path $env:USERPROFILE ".local\bin"
-        $dstFilters = Join-Path $dstDir "filters"
         New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
-        New-Item -ItemType Directory -Force -Path $dstFilters | Out-Null
         $dstBin = Join-Path $dstDir "lsh.exe"
         Copy-Item -Force $binPath $dstBin
-        Copy-Item -Force (Join-Path $RepoRoot "filters\*.js") $dstFilters
-        Write-Host ("Installed full build to {0} ({1:N2} MB) and filters to {2}" -f $dstBin, ($fullSize / 1MB), $dstFilters)
+        Write-Host ("Installed single-file build to {0} ({1:N2} MB)" -f $dstBin, ($fullSize / 1MB))
         & $dstBin version
     }
 } finally {

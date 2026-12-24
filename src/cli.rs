@@ -1353,10 +1353,10 @@ Built-in Commands:\n\
   batch, check, build, test, run/exec\n\
   history, stats, feedback, init, filter <test|install>, mcp, agent-guide, status, version, help\n\
 \n\
-Filters (priority-ordered QuickJS chain, no TOML):\n\
-  .lsh/filters/*.js > ~/.lsh/filters/*.js > <exe_dir>/filters/*.js\n\
+Filters (priority-ordered QuickJS chain, embedded defaults, no TOML):\n\
+  .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded\n\
   `builtin.js` (-999999) and `default.js` (-1000000) act as overridable fallbacks.\n\
-  `lsh init` copies missing default filters to ~/.lsh/filters/ without overwriting.",
+  `lsh init` writes missing embedded defaults to ~/.lsh/filters/ without overwriting.",
         CLI_VERSION
     );
 }
