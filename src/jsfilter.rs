@@ -262,10 +262,10 @@ pub fn parse_js_filter_priority(source: &str) -> i64 {
 /// 1. `priority` descending (higher runs first; default 0; builtin.js = -999999; default.js = -1000000)
 /// 2. `tier` ascending (workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > embedded)
 /// 3. `name` ascending
-/// Same filename in a higher tier overrides lower tier before sorting.
+/// Higher-tier scripts run BEFORE lower-tier scripts of the same filename, while keeping embedded
+/// scripts in the chain so a broken/null-returning user script safely falls back to the built-in one.
 pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
     let mut out: Vec<JsFilterEntry> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
 
     let mut load_dir = |dir: PathBuf, tier: u8| {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -282,16 +282,14 @@ pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            if seen.insert(name.clone()) {
-                if let Ok(src) = fs::read_to_string(&f) {
-                    let priority = parse_js_filter_priority(&src);
-                    out.push(JsFilterEntry {
-                        name,
-                        source: src,
-                        priority,
-                        tier,
-                    });
-                }
+            if let Ok(src) = fs::read_to_string(&f) {
+                let priority = parse_js_filter_priority(&src);
+                out.push(JsFilterEntry {
+                    name,
+                    source: src,
+                    priority,
+                    tier,
+                });
             }
         }
     };
@@ -301,15 +299,13 @@ pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
         load_dir(h.join(".lsh").join("filters"), 1);
     }
     for (name, src) in EMBEDDED_JS_FILTERS {
-        if seen.insert((*name).to_string()) {
-            let priority = parse_js_filter_priority(src);
-            out.push(JsFilterEntry {
-                name: (*name).to_string(),
-                source: (*src).to_string(),
-                priority,
-                tier: 2,
-            });
-        }
+        let priority = parse_js_filter_priority(src);
+        out.push(JsFilterEntry {
+            name: (*name).to_string(),
+            source: (*src).to_string(),
+            priority,
+            tier: 2,
+        });
     }
 
     out.sort_by(|a, b| {

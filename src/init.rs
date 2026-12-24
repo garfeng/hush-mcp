@@ -4,21 +4,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 
-/// Rule card kept strictly <= 25 lines.
-pub const AGENT_RULE_CARD: &str = "\
-# lsh Agent Shell Rules
-- Use `lsh ctx` to inspect workspace tree, project type, and key files first.
-- Use `lsh map` for code symbols, `lsh find --fuzzy` for files, `lsh grep` for search.
-- Use `lsh cat file:start-end` to read targeted line slices instead of whole files.
-- Use `lsh batch` with `@ctx`/`@grep`/`@cat`/`@build`/`@test`/`@run` to combine steps.
-- All built-in, shell, and batch step outputs pass through one priority-ordered JS filter chain.
-- Override or add filters in `.lsh/filters/*.js` or `~/.lsh/filters/*.js` (fallback: `builtin.js`, `default.js`).
-- When output is filtered/truncated, inspect raw logs via `lsh history tail|grep|cat|full <id>`.
-- Pass `--full` or `--raw` to bypass JS filters and 16K truncation (or `--tail N` / `--grep PAT` for views).
-- Apply multi-file edits atomically with `lsh patch` (supports `--dry-run`, `-R`, `--3way`).
-- Hit lsh friction? Log: `lsh feedback \"<note>\"`.
-- Run `lsh agent-guide` for the complete reference.
-";
+/// Evergreen, version-invariant rule card embedded directly from `AGENT_USAGE.md` (strictly <= 25 lines).
+pub const AGENT_RULE_CARD: &str = include_str!("../AGENT_USAGE.md");
 
 const RULE_HEADER: &str = "# lsh Agent Shell Rules";
 
@@ -183,6 +170,14 @@ pub fn run_init(
     let updated = merge_rule_card(&existing, frontmatter);
     fs::write(&dest, updated.as_bytes())?;
 
+    // Ensure ~/.lsh/filters/ exists (empty) for user custom filters without copying embedded defaults.
+    let mut filters_dir_str = String::new();
+    if let Some(home) = home_dir() {
+        let fdir = home.join(".lsh").join("filters");
+        let _ = fs::create_dir_all(&fdir);
+        filters_dir_str = fdir.display().to_string();
+    }
+
     let msg = format!(
         "initialized {} ({} lines)\n",
         dest.display(),
@@ -195,6 +190,7 @@ pub fn run_init(
             "path": dest.display().to_string(),
             "dry_run": false,
             "lines": AGENT_RULE_CARD.lines().count(),
+            "filters_dir": filters_dir_str,
         }),
     ))
 }

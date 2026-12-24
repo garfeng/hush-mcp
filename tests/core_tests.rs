@@ -878,3 +878,62 @@ fn test_feedback_regressions_per_step_budget_grep_context_paths_and_find_substri
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
+    use lsh::denoise::{process_output, OutputRequest};
+    let dir = temp_dir("broken_filter_fallback");
+    let fdir = dir.join(".lsh").join("filters");
+    fs::create_dir_all(&fdir).unwrap();
+
+    // 1. Broken workspace override `go.js` (throws) must safely fall back to embedded `go.js`
+    fs::write(
+        fdir.join("go.js"),
+        "function match(ctx) { return true; } function filter(ctx) { throw new Error('broken user script'); }",
+    )
+    .unwrap();
+
+    let opts = GlobalOptions::default();
+    let res = process_output(OutputRequest {
+        command: "go test ./...",
+        stdout: "go: downloading foo v1.0.0\nok  \tlocalmcp/lsh\t0.123s\n",
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 123,
+        builtin: false,
+        opts: &opts,
+        source_tag: "cli",
+        record_stats: false,
+    });
+    assert_eq!(res.filter_name, "go.js");
+    assert!(res.text.contains("ok  \tlocalmcp/lsh"));
+    assert!(!res.text.contains("go: downloading"));
+
+    // 2. Working workspace override `go.js` takes precedence over embedded `go.js`
+    fs::write(
+        fdir.join("go.js"),
+        "function match(ctx) { return !ctx.builtin && /go test/.test(ctx.cmd); } function filter(ctx) { return { text: 'CUSTOM_GO_WIN', summary: 'custom' }; }",
+    )
+    .unwrap();
+    let res2 = process_output(OutputRequest {
+        command: "go test ./...",
+        stdout: "ok  \tlocalmcp/lsh\t0.123s\n",
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 123,
+        builtin: false,
+        opts: &opts,
+        source_tag: "cli",
+        record_stats: false,
+    });
+    assert_eq!(res2.filter_name, "go.js");
+    assert!(res2.text.contains("CUSTOM_GO_WIN"));
+
+    // 3. AGENT_RULE_CARD is embedded from AGENT_USAGE.md and stays ultra-lean (<= 15 lines)
+    assert!(lsh::init::AGENT_RULE_CARD.lines().count() <= 15);
+    assert!(lsh::init::AGENT_RULE_CARD.contains("lsh --help"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
