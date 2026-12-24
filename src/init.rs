@@ -1,4 +1,5 @@
 use crate::error::ApiError;
+use crate::jsfilter::sync_bundled_filters_to_user;
 use crate::types::ExecContext;
 use serde_json::{json, Value};
 use std::fs;
@@ -11,9 +12,10 @@ pub const AGENT_RULE_CARD: &str = "\
 - Use `lsh map` for code symbols, `lsh find --fuzzy` for files, `lsh grep` for search.
 - Use `lsh cat file:start-end` to read targeted line slices instead of whole files.
 - Use `lsh batch` with `@ctx`/`@grep`/`@cat`/`@build`/`@test`/`@run` to combine steps.
-- Use `lsh build` / `lsh test` / `lsh <cmd>` for auto-denoised output (QuickJS + 3-layer).
-- When output is truncated, inspect full logs via `lsh history tail|grep|cat|full <id>`.
-- Pass `--full` or `--tail N` / `--grep PAT` BEFORE wrapped commands when needed.
+- All built-in, shell, and batch step outputs pass through one priority-ordered JS filter chain.
+- Override or add filters in `.lsh/filters/*.js` or `~/.lsh/filters/*.js` (fallback: `builtin.js`, `default.js`).
+- When output is filtered/truncated, inspect raw logs via `lsh history tail|grep|cat|full <id>`.
+- Pass `--full` or `--raw` to bypass JS filters and 16K truncation (or `--tail N` / `--grep PAT` for views).
 - Apply multi-file edits atomically with `lsh patch` (supports `--dry-run`, `-R`, `--3way`).
 - Run `lsh agent-guide` for the complete reference.
 ";
@@ -52,10 +54,21 @@ pub fn run_init(
 
     let dest: PathBuf = ctx.resolve_path(rel_dest)?;
     if dry_run {
+        let copied = sync_bundled_filters_to_user(true).unwrap_or_default();
+        let filter_note = if copied.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "[dry-run] would copy {} filter(s) to ~/.lsh/filters/ (without overwriting): {}\n",
+                copied.len(),
+                copied.join(", ")
+            )
+        };
         let msg = format!(
-            "[dry-run] would write {} ({} lines)\n{}",
+            "[dry-run] would write {} ({} lines)\n{}{}",
             dest.display(),
             AGENT_RULE_CARD.lines().count(),
+            filter_note,
             AGENT_RULE_CARD
         );
         return Ok((
@@ -65,6 +78,7 @@ pub fn run_init(
                 "path": dest.display().to_string(),
                 "dry_run": true,
                 "lines": AGENT_RULE_CARD.lines().count(),
+                "filters_copied": copied,
             }),
         ));
     }
@@ -84,10 +98,21 @@ pub fn run_init(
     };
     fs::write(&dest, updated.as_bytes())?;
 
+    let copied = sync_bundled_filters_to_user(false)?;
+    let filter_note = if copied.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "copied {} default filter(s) to ~/.lsh/filters/: {}\n",
+            copied.len(),
+            copied.join(", ")
+        )
+    };
     let msg = format!(
-        "initialized {} ({} lines)\n",
+        "initialized {} ({} lines)\n{}",
         dest.display(),
-        AGENT_RULE_CARD.lines().count()
+        AGENT_RULE_CARD.lines().count(),
+        filter_note
     );
     Ok((
         msg,
@@ -96,6 +121,7 @@ pub fn run_init(
             "path": dest.display().to_string(),
             "dry_run": false,
             "lines": AGENT_RULE_CARD.lines().count(),
+            "filters_copied": copied,
         }),
     ))
 }

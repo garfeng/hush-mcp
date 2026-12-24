@@ -43,51 +43,25 @@ lsh ctx
 
 ---
 
-## Three-Layer Denoising Engine
+## Unified Priority-Ordered JS Filter Chain (QuickJS `rquickjs`, Zero-IO Sandbox)
 
-1. **Layer 1 (Universal Cleanup)**:
-   - Strips ANSI escape codes, `\r` spinner/progress overwrites, and consecutive duplicate lines.
-   - Relativizes workspace absolute paths (e.g. `C:\work\repo\src\Foo.cs` → `src/Foo.cs`).
-   - Aggregates repeated compiler warnings (`warning CS8602 × 14 (first: src/Foo.cs:42)`).
-   - Splits by exit code: `exit == 0` emits a compact summary + stats; `exit != 0` enters error-focus mode with context lines.
-2. **Layer 2 (Declarative Rules + `.lsh.toml`)**:
-   - Define custom rules via `~/.lsh/filters/*.toml` or project-root `.lsh.toml` (when no custom `.js`/`.toml` rule matches, `lsh` falls back to the universal generic denoiser and hints how to inspect full output or write a tailored `.js` filter):
+ALL command outputs — built-ins (`ctx`, `map`, `tree`, `ls`, `find`, `grep`, `cat`, `head`, `tail`, `stat`, `which`, `sysinfo`), external shell commands, every individual step in `batch` (e.g. each `@cat`), and MCP `lsh_run` / `lsh_ctx` — flow through **one single priority-ordered QuickJS filter chain**. Meta-commands (`history`, `help`, `version`, `agent-guide`, `status`, `stats`, `init`, `filter`, `mcp`) and `--json` mode are exempt.
 
-```toml
-[[filter]]
-name = "custom_build"
-match = 'tools/build\.ps1'
-drop = ['Restoring NuGet packages', '^\s*Copying ']
-summary = ['Build succeeded', 'Passed!']
-error = ['\berror\s+[A-Z]+\d+', 'FAILED']
-max_lines = 40
-```
-
-3. **Layer 3 (Generic Compiler Diagnostics)**:
-   - Automatically extracts `path:line:col: (error|warning|note): message` (gcc/clang/rustc/go/tsc) and `path(line,col): (error|warning) CODE: message` (msbuild/dotnet/msvc) even for unrecognized tools.
-
----
-
-## Programmable JS Filters (QuickJS `rquickjs`, Zero-IO Sandbox)
-
-For multi-line stack merging, stateful aggregation, or JSON/XML report parsing, bind a sandboxed ES6+ JS filter in `.lsh.toml` or drop `*.js` into `.lsh/filters/` (project) / `~/.lsh/filters/` (user).
-
-- **First-Match-Wins (Short-Circuit)**: Custom filters receive the full output (only ANSI and `\r` progress bars stripped, with `ctx.raw_stdout`/`ctx.raw_stderr` preserved). Once a custom filter returns a non-null result, built-in denoisers are skipped. Returning `null`/`undefined`, throwing, or timing out (default `50ms`) falls back cleanly to the built-in denoiser.
-- **Zero-IO Sandbox**: No `fs`/`net`/`os`/`exec`/`require`; only pure-text `lsh.relpath(p)` and `lsh.stripAnsi(s)` helpers are injected.
-
-```toml
-# .lsh.toml
-[[filter]]
-name = "mybuild"
-match = '^mybuild\b'
-script = "filters/mybuild.js"
-timeout_ms = 50
-```
+1. **Bypass (`--full` / `--no-truncate` / `--raw` / `--filter raw`)**: Skips both the JS filter chain and the 16K cap, emitting raw output verbatim.
+2. **Explicit Views (`--grep` / `--tail` / `--head` / `--fuzzy` / `--view`)**: Take precedence over automatic JS filtering, capped at 16K unless `--full`.
+3. **Priority-Ordered JS Chain** (no TOML filters; higher `priority` runs first, default `0`):
+   - Declare `const priority = 100;` or `// @priority 100` (supports `-Infinity`).
+   - Shipped externally alongside the binary in `<exe_dir>/filters/*.js` (not embedded into the binary).
+   - Search & override order: **workspace `.lsh/filters/*.js`** > **user `~/.lsh/filters/*.js`** > **bundled `<exe_dir>/filters/*.js`**. Same filename in a higher tier overrides lower tiers before sorting.
+   - Built-in fallbacks are ordinary editable JS scripts: `filters/builtin.js` (`priority = -999999`, passes built-ins through and calls `lsh.truncate` above `max_chars`) and `filters/default.js` (`priority = -1000000`, handles `lsh.relpath`, dedup, compiler diagnostic extraction, warning aggregation, and `lsh.truncate`).
+   - **Zero-IO Sandbox**: No `fs`/`net`/`os`/`exec`/`require`; only pure-text `lsh.relpath(p)`, `lsh.stripAnsi(s)`, and `lsh.truncate(s, maxChars)` helpers are injected. User/workspace scripts run with a hard `50ms` timeout.
 
 ```js
 // .lsh/filters/mybuild.js
+const priority = 50;
+
 function match(ctx) {
-  return /^mybuild\b/.test(ctx.cmd);
+  return !ctx.builtin && /^mybuild\b/.test(ctx.cmd);
 }
 
 function filter(ctx) {
@@ -99,18 +73,21 @@ function filter(ctx) {
       byFile.set(f, (byFile.get(f) || 0) + 1);
     }
   }
-  if (byFile.size === 0) return null; // fall back to built-in denoiser
+  if (byFile.size === 0) return null; // continue to lower-priority filters
   const rows = [...byFile.entries()].map(([f, n]) => `${f}: ${n} error(s)`);
-  return { text: rows.join("\n"), summary: `${byFile.size} file(s) with errors` };
+  const text = rows.join("\n");
+  return {
+    text: text.length > ctx.max_chars ? lsh.truncate(text, ctx.max_chars) : text,
+    summary: `${byFile.size} file(s) with errors`,
+  };
 }
 ```
 
-Test or install the default language filters (`dotnet`, `go`, `python`, `node`, `powershell`, `cargo`, `cpp`, `jvm`):
+Running `lsh init --target <agent>` copies any missing default scripts from `<exe_dir>/filters/*.js` into `~/.lsh/filters/` **without overwriting existing files**. You can also test or install individual scripts:
 
 ```bash
-lsh filter install [--force]              # installs bundled filters/*.js into ~/.lsh/filters/
-lsh filter install myrule.js myrule.toml  # installs specific .js or .toml filter file(s)
-lsh filter test .lsh/filters/mybuild.js --cmd "mybuild" --exit-code 1 --file sample.log
+lsh filter test .lsh/filters/mybuild.js --cmd "mybuild" --exit 1 --input sample.log
+lsh filter install myrule.js [--local]
 ```
 
 ---

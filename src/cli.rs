@@ -1311,10 +1311,10 @@ Usage:\n\
 \n\
 Global Options:\n\
   --cwd <dir>            Working directory\n\
-  --full, --no-truncate  Disable denoising and truncation\n\
+  --full, --no-truncate  Bypass JS filters and 16K truncation (raw output)\n\
   --readonly             Disable mutating filesystem & shell commands\n\
   --max-chars <N>        Override inline output budget (default 16384)\n\
-  --raw, --text          Skip denoising\n\
+  --raw, --text          Bypass JS filters and 16K truncation (raw output)\n\
   --json                 Structured JSON output\n\
   --shell <name>         Shell (auto|pwsh|powershell|cmd|bash|sh)\n\
   --env KEY=VAL          Extra environment variable\n\
@@ -1326,7 +1326,12 @@ Built-in Commands:\n\
   ctx, map, tree, ls, find, grep, cat, head, tail, stat, which, sysinfo\n\
   write, edit, rm, cp, mv, mkdir, patch\n\
   batch, check, build, test, run/exec\n\
-  history, stats, init, filter <test|install>, mcp, agent-guide, status, version, help",
+  history, stats, init, filter <test|install>, mcp, agent-guide, status, version, help\n\
+\n\
+Filters (priority-ordered QuickJS chain, no TOML):\n\
+  .lsh/filters/*.js > ~/.lsh/filters/*.js > <exe_dir>/filters/*.js\n\
+  `builtin.js` (-999999) and `default.js` (-1000000) act as overridable fallbacks.\n\
+  `lsh init` copies missing default filters to ~/.lsh/filters/ without overwriting.",
         CLI_VERSION
     );
 }

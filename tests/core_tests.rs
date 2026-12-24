@@ -14,8 +14,8 @@ use lsh::history::{
 };
 use lsh::init::run_init;
 use lsh::jsfilter::{
-    cmd_filter_install, cmd_filter_test, eval_single_js_filter, run_js_filters, JsFilterInput,
-    EMBEDDED_JS_FILTERS,
+    cmd_filter_install, cmd_filter_test, copy_filters_no_overwrite, eval_single_js_filter,
+    run_js_filters, JsFilterInput,
 };
 use lsh::map::build_repo_map;
 use lsh::patch::{apply_patch, PatchOptions};
@@ -335,17 +335,26 @@ fn test_denoise_layers_and_quickjs_sandbox() {
     assert_eq!(strip_ansi("\x1b[31mERROR\x1b[0m"), "ERROR");
     assert_eq!(normalize_cr_overwrites("10%\r50%\r100% done"), "100% done");
 
-    // All 10 embedded JS filters present (8 language + builtin.js + default.js)
-    assert_eq!(EMBEDDED_JS_FILTERS.len(), 10);
+    // Filters are shipped externally in filters/ (not embedded) and copied without overwriting.
+    let repo_filters = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("filters");
+    let filters_dir = dir.join(".lsh").join("filters");
+    fs::create_dir_all(&filters_dir).unwrap();
+    fs::write(filters_dir.join("cargo.js"), "// user custom cargo.js\n").unwrap();
+    let copied = copy_filters_no_overwrite(&repo_filters, &filters_dir, false).unwrap();
+    assert!(copied.contains(&"builtin.js".to_string()));
+    assert!(copied.contains(&"default.js".to_string()));
+    assert!(!copied.contains(&"cargo.js".to_string()));
+    assert_eq!(
+        fs::read_to_string(filters_dir.join("cargo.js")).unwrap(),
+        "// user custom cargo.js\n"
+    );
+    fs::copy(repo_filters.join("cargo.js"), filters_dir.join("cargo.js")).unwrap();
 
     // Priority parsing & chain ordering: positive > default (0) > builtin.js (-999999) > default.js (-1000000)
     assert_eq!(parse_js_filter_priority("const priority = 100;"), 100);
     assert_eq!(parse_js_filter_priority("// @priority -50\nfunction match() {}"), -50);
     assert_eq!(parse_js_filter_priority("const priority = -Infinity;"), i64::MIN);
     assert_eq!(parse_js_filter_priority("function match() { return false; }"), 0);
-
-    let filters_dir = dir.join(".lsh").join("filters");
-    fs::create_dir_all(&filters_dir).unwrap();
     fs::write(
         filters_dir.join("mytool.js"),
         r#"const priority = 50;

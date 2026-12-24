@@ -10,18 +10,69 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_JS_FILTER_TIMEOUT_MS: u64 = 50;
 
-pub const EMBEDDED_JS_FILTERS: &[(&str, &str)] = &[
-    ("cargo.js", include_str!("../filters/cargo.js")),
-    ("cpp.js", include_str!("../filters/cpp.js")),
-    ("dotnet.js", include_str!("../filters/dotnet.js")),
-    ("go.js", include_str!("../filters/go.js")),
-    ("jvm.js", include_str!("../filters/jvm.js")),
-    ("node.js", include_str!("../filters/node.js")),
-    ("powershell.js", include_str!("../filters/powershell.js")),
-    ("python.js", include_str!("../filters/python.js")),
-    ("builtin.js", include_str!("../filters/builtin.js")),
-    ("default.js", include_str!("../filters/default.js")),
-];
+/// Locate the `filters/` directory shipped alongside the `lsh` executable.
+pub fn bundled_filters_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    let direct = exe_dir.join("filters");
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    if let Some(parent) = exe_dir.parent() {
+        let sibling = parent.join("filters");
+        if sibling.is_dir() {
+            return Some(sibling);
+        }
+    }
+    None
+}
+
+/// Copy `*.js` filter scripts from `src_dir` into `dst_dir` without overwriting existing files.
+pub fn copy_filters_no_overwrite(
+    src_dir: &Path,
+    dst_dir: &Path,
+    dry_run: bool,
+) -> Result<Vec<String>, ApiError> {
+    let mut copied = Vec::new();
+    let Ok(entries) = fs::read_dir(src_dir) else {
+        return Ok(copied);
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("js"))
+        .collect();
+    files.sort();
+    if !dry_run && !files.is_empty() {
+        fs::create_dir_all(dst_dir)?;
+    }
+    for src in files {
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let dst = dst_dir.join(name);
+        if dst.exists() {
+            continue;
+        }
+        if !dry_run {
+            fs::copy(&src, &dst)?;
+        }
+        copied.push(name.to_string_lossy().to_string());
+    }
+    Ok(copied)
+}
+
+/// Copy bundled `<exe_dir>/filters/*.js` into `~/.lsh/filters/` without overwriting existing files.
+pub fn sync_bundled_filters_to_user(dry_run: bool) -> Result<Vec<String>, ApiError> {
+    let Some(src_dir) = bundled_filters_dir() else {
+        return Ok(Vec::new());
+    };
+    let Some(home) = home_dir() else {
+        return Ok(Vec::new());
+    };
+    let dst_dir = home.join(".lsh").join("filters");
+    copy_filters_no_overwrite(&src_dir, &dst_dir, dry_run)
+}
 
 #[derive(Debug, Clone)]
 pub struct JsFilterInput {
@@ -174,7 +225,7 @@ pub struct JsFilterEntry {
     pub name: String,
     pub source: String,
     pub priority: i64,
-    pub tier: u8, // 0 = workspace, 1 = user, 2 = embedded
+    pub tier: u8, // 0 = workspace, 1 = user, 2 = bundled (<exe_dir>/filters)
 }
 
 /// Extract static numeric priority from a JS filter script (defaults to 0).
@@ -228,7 +279,7 @@ pub fn parse_js_filter_priority(source: &str) -> i64 {
 
 /// Collect all candidate JS filters into a single chain sorted by:
 /// 1. `priority` descending (higher runs first; default 0; builtin.js = -999999; default.js = -1000000)
-/// 2. `tier` ascending (workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > embedded)
+/// 2. `tier` ascending (workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > bundled `<exe_dir>/filters/*.js`)
 /// 3. `name` ascending
 /// Same filename in a higher tier overrides lower tier before sorting.
 pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
@@ -268,16 +319,8 @@ pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
     if let Some(h) = home_dir() {
         load_dir(h.join(".lsh").join("filters"), 1);
     }
-    for (name, src) in EMBEDDED_JS_FILTERS {
-        if seen.insert((*name).to_string()) {
-            let priority = parse_js_filter_priority(src);
-            out.push(JsFilterEntry {
-                name: (*name).to_string(),
-                source: (*src).to_string(),
-                priority,
-                tier: 2,
-            });
-        }
+    if let Some(bundled) = bundled_filters_dir() {
+        load_dir(bundled, 2);
     }
 
     out.sort_by(|a, b| {
@@ -505,8 +548,8 @@ pub fn cmd_filter_install(
         .ok_or_else(|| ApiError::usage("invalid filter script path"))?
         .to_string_lossy()
         .to_string();
-    if !name.ends_with(".js") && !name.ends_with(".toml") {
-        return Err(ApiError::usage("filter file must end with .js or .toml"));
+    if !name.ends_with(".js") {
+        return Err(ApiError::usage("filter file must end with .js"));
     }
     let dest_dir = if local {
         cwd.join(".lsh").join("filters")
