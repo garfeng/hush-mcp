@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -74,7 +73,7 @@ func runMap(c *Client, target string, depth, maxFiles, maxChars int) (string, []
 	if target != "" {
 		body["path"] = target
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/list", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/list", body)
 	if err != nil {
 		return "", nil, err
 	}
@@ -204,11 +203,11 @@ func readFilesFast(c *Client, target string, relPaths []string) map[string]strin
 			ops = append(ops, map[string]any{"op": "read", "path": resolve(rel)})
 		}
 		var data map[string]any
-		status, env, _, err := c.do(http.MethodPost, "/api/v1/batch", map[string]any{
+		status, env, _, err := c.do(localMethodPost, "/api/v1/batch", map[string]any{
 			"steps":     ops,
 			"fail_fast": false,
 		}, &data)
-		if err == nil && status == http.StatusOK && env != nil && env.Ok && data != nil {
+		if err == nil && status == localStatusOK && env != nil && env.Ok && data != nil {
 			results, _ := data["results"].([]any)
 			for i, it := range results {
 				if i >= len(relPaths) {
@@ -225,7 +224,7 @@ func readFilesFast(c *Client, target string, relPaths []string) map[string]strin
 		}
 	}
 	for _, rel := range relPaths {
-		fdata, err := callData(c, http.MethodPost, "/api/v1/fs/read", map[string]any{"path": resolve(rel)})
+		fdata, err := callData(c, localMethodPost, "/api/v1/fs/read", map[string]any{"path": resolve(rel)})
 		if err == nil {
 			out[rel] = getString(fdata, "content")
 		}

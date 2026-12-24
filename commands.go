@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -102,10 +101,10 @@ func callData(c *Client, method, apiPath string, body any) (map[string]any, erro
 	}
 	// A Yellow-tier operation returns 202 pending_approval after the sync window; poll
 	// the approval and use the background operation result once approved (or fail on deny/timeout).
-	if status == http.StatusAccepted && env != nil && env.Ok && env.ApprovalID != "" {
+	if status == localStatusAccepted && env != nil && env.Ok && env.ApprovalID != "" {
 		return waitApprovalExec(c, env.ApprovalID)
 	}
-	if status != http.StatusOK || env == nil || !env.Ok {
+	if status != localStatusOK || env == nil || !env.Ok {
 		return nil, errorFromEnvelope(status, env, raw)
 	}
 	if data == nil {
@@ -268,7 +267,7 @@ func cmdHandshakeHandler(c *Client, _ *GlobalOptions, _ []string) int {
 }
 
 func cmdHealthHandler(c *Client, _ *GlobalOptions, _ []string) int {
-	data, err := callData(c, http.MethodGet, "/api/v1/health", nil)
+	data, err := callData(c, localMethodGet, "/api/v1/health", nil)
 	if err != nil {
 		return failError(c, err)
 	}
@@ -319,7 +318,7 @@ func cmdCat(c *Client, opts *GlobalOptions, args []string) int {
 		if en > 0 {
 			body["end_line"] = en
 		}
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/read", body)
+		data, err := callData(c, localMethodPost, "/api/v1/fs/read", body)
 		if err != nil {
 			return failError(c, err)
 		}
@@ -367,7 +366,7 @@ func cmdCat(c *Client, opts *GlobalOptions, args []string) int {
 		if en > 0 {
 			body["end_line"] = en
 		}
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/read", body)
+		data, err := callData(c, localMethodPost, "/api/v1/fs/read", body)
 		if err != nil {
 			return failError(c, err)
 		}
@@ -431,7 +430,7 @@ func cmdHead(c *Client, opts *GlobalOptions, args []string) int {
 	} else if *linesFlag > 0 {
 		n = *linesFlag
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/read", map[string]any{"path": resolveRemotePath(opts.Cwd, rest[0]), "start_line": 1, "end_line": n})
+	data, err := callData(c, localMethodPost, "/api/v1/fs/read", map[string]any{"path": resolveRemotePath(opts.Cwd, rest[0]), "start_line": 1, "end_line": n})
 	if err != nil {
 		return failError(c, err)
 	}
@@ -459,7 +458,7 @@ func cmdTail(c *Client, opts *GlobalOptions, args []string) int {
 	target := rest[0]
 
 	// Workspace file: discover total_lines with a 1-line read, then fetch only the last N lines.
-	probe, err := callData(c, http.MethodPost, "/api/v1/fs/read", map[string]any{"path": target, "start_line": 1, "end_line": 1})
+	probe, err := callData(c, localMethodPost, "/api/v1/fs/read", map[string]any{"path": target, "start_line": 1, "end_line": 1})
 	if err != nil {
 		return failError(c, err)
 	}
@@ -478,7 +477,7 @@ func cmdTail(c *Client, opts *GlobalOptions, args []string) int {
 	if total > n {
 		startLine = total - n + 1
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/read", map[string]any{"path": target, "start_line": startLine, "end_line": total})
+	data, err := callData(c, localMethodPost, "/api/v1/fs/read", map[string]any{"path": target, "start_line": startLine, "end_line": total})
 	if err != nil {
 		return failError(c, err)
 	}
@@ -563,7 +562,7 @@ func cmdGrep(c *Client, opts *GlobalOptions, args []string) int {
 	if g := strings.TrimSpace(*globFlag); g != "" {
 		grepBody["file_glob"] = g
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/grep", grepBody)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/grep", grepBody)
 	if err != nil {
 		return failError(c, err)
 	}
@@ -621,7 +620,7 @@ func cmdLs(c *Client, opts *GlobalOptions, args []string) int {
 	} else if opts.Cwd != "" {
 		body["path"] = opts.Cwd
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/list", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/list", body)
 	if err != nil {
 		return failError(c, err)
 	}
@@ -698,7 +697,7 @@ func cmdFind(c *Client, opts *GlobalOptions, args []string) int {
 	} else if opts.Cwd != "" {
 		body["path"] = opts.Cwd
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/find", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/find", body)
 	if err != nil {
 		return failError(c, err)
 	}
@@ -778,7 +777,7 @@ func cmdWrite(c *Client, opts *GlobalOptions, args []string) int {
 	if *sha != "" {
 		body["expected_sha256"] = *sha
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/write", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/write", body)
 	if err != nil {
 		return failError(c, err)
 	}
@@ -887,7 +886,7 @@ func cmdEdit(c *Client, opts *GlobalOptions, args []string) int {
 		return failError(c, usageErr("edit --mode must be replace, lines or patch"))
 	}
 
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/edit", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/edit", body)
 	if err != nil {
 		if !c.JSONMode {
 			if ctxOut := formatEditNearbyContext(err); ctxOut != "" {
@@ -929,7 +928,7 @@ func cmdRm(c *Client, opts *GlobalOptions, args []string) int {
 	}
 	var results []map[string]any
 	for _, target := range rest {
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/delete", map[string]any{
+		data, err := callData(c, localMethodPost, "/api/v1/fs/delete", map[string]any{
 			"path": resolveRemotePath(opts.Cwd, target), "to_recycle_bin": !*permanent,
 		})
 		if err != nil {

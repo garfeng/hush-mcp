@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -58,7 +57,7 @@ func extractBuiltTargetFromOutput(output string) []string {
 // detectBuiltTarget locates a built runnable artifact in the workspace when `@check` has no explicit command.
 // Note: /api/v1/fs/search ignores bin/, so we find project manifests via fs/list and inspect <projDir>/bin/{Release,Debug} directly.
 func detectBuiltTarget(c *Client) ([]string, error) {
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/list", map[string]any{
+	data, err := callData(c, localMethodPost, "/api/v1/fs/list", map[string]any{
 		"max_depth":      4,
 		"include_hidden": false,
 		"max_results":    300,
@@ -88,7 +87,7 @@ func detectBuiltTarget(c *Client) ([]string, error) {
 	for _, dir := range projDirs {
 		for _, cfg := range []string{"Release", "Debug"} {
 			binPath := filepath.ToSlash(filepath.Join(dir, "bin", cfg))
-			bdata, berr := callData(c, http.MethodPost, "/api/v1/fs/list", map[string]any{
+			bdata, berr := callData(c, localMethodPost, "/api/v1/fs/list", map[string]any{
 				"path":           binPath,
 				"max_depth":      3,
 				"include_hidden": false,
@@ -233,7 +232,7 @@ func fetchErrorSourceContext(c *Client, output string) string {
 			start = 1
 		}
 		end := loc.Line + 4
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/read", map[string]any{
+		data, err := callData(c, localMethodPost, "/api/v1/fs/read", map[string]any{
 			"path": loc.File, "start_line": start, "end_line": end,
 		})
 		if err != nil {
@@ -260,7 +259,7 @@ func fetchErrorSourceContext(c *Client, output string) string {
 // detectProjectCommand auto-discovers the build or test command for the workspace so models never
 // waste turns guessing `.csproj` paths or build invocations.
 func detectProjectCommand(c *Client, kind string, extraArgs string) ([]string, error) {
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/list", map[string]any{
+	data, err := callData(c, localMethodPost, "/api/v1/fs/list", map[string]any{
 		"max_depth":      4,
 		"include_hidden": false,
 		"max_results":    300,

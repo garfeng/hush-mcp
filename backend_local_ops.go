@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +32,7 @@ func (c *Client) localFsCopy(req map[string]any) (any, *APIError, int) {
 	srcRaw := getString(req, "src")
 	dstRaw := getString(req, "dst")
 	if srcRaw == "" || dstRaw == "" {
-		return nil, &APIError{Code: "INVALID_REQUEST", Message: "copy requires src and dst"}, http.StatusBadRequest
+		return nil, &APIError{Code: "INVALID_REQUEST", Message: "copy requires src and dst"}, localStatusBadRequest
 	}
 	overwrite := true
 	if v, ok := req["overwrite"].(bool); ok {
@@ -41,19 +40,19 @@ func (c *Client) localFsCopy(req map[string]any) (any, *APIError, int) {
 	}
 	src, sErr := c.resolveLocalPathChecked(srcRaw)
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	dst, dErr := c.resolveLocalPathChecked(dstRaw)
 	if dErr != nil {
-		return nil, dErr, http.StatusForbidden
+		return nil, dErr, localStatusForbidden
 	}
 
 	info, err := os.Stat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Source path does not exist: %s", src)}, http.StatusNotFound
+			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Source path does not exist: %s", src)}, localStatusNotFound
 		}
-		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, localStatusInternalServerError
 	}
 
 	if !info.IsDir() {
@@ -63,21 +62,21 @@ func (c *Client) localFsCopy(req map[string]any) (any, *APIError, int) {
 		}
 		if !overwrite {
 			if _, serr := os.Stat(target); serr == nil {
-				return nil, &APIError{Code: "ALREADY_EXISTS", Message: fmt.Sprintf("Destination already exists: %s", target)}, http.StatusConflict
+				return nil, &APIError{Code: "ALREADY_EXISTS", Message: fmt.Sprintf("Destination already exists: %s", target)}, localStatusConflict
 			}
 		}
 		n, cerr := copyFileWithRetry(src, target)
 		if cerr != nil {
-			return nil, &APIError{Code: "COPY_FAILED", Message: cerr.Error()}, http.StatusInternalServerError
+			return nil, &APIError{Code: "COPY_FAILED", Message: cerr.Error()}, localStatusInternalServerError
 		}
-		return map[string]any{"src": src, "dst": target, "type": "file", "bytes": n}, nil, http.StatusOK
+		return map[string]any{"src": src, "dst": target, "type": "file", "bytes": n}, nil, localStatusOK
 	}
 
 	count, cerr := copyDirRecursive(src, dst, overwrite)
 	if cerr != nil {
-		return nil, &APIError{Code: "COPY_FAILED", Message: cerr.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "COPY_FAILED", Message: cerr.Error()}, localStatusInternalServerError
 	}
-	return map[string]any{"src": src, "dst": dst, "type": "directory", "files_copied": count}, nil, http.StatusOK
+	return map[string]any{"src": src, "dst": dst, "type": "directory", "files_copied": count}, nil, localStatusOK
 }
 
 func copyFileWithRetry(src, dst string) (int64, error) {
@@ -146,7 +145,7 @@ func (c *Client) localFsMove(req map[string]any) (any, *APIError, int) {
 	srcRaw := getString(req, "src")
 	dstRaw := getString(req, "dst")
 	if srcRaw == "" || dstRaw == "" {
-		return nil, &APIError{Code: "INVALID_REQUEST", Message: "move requires src and dst"}, http.StatusBadRequest
+		return nil, &APIError{Code: "INVALID_REQUEST", Message: "move requires src and dst"}, localStatusBadRequest
 	}
 	overwrite := true
 	if v, ok := req["overwrite"].(bool); ok {
@@ -154,19 +153,19 @@ func (c *Client) localFsMove(req map[string]any) (any, *APIError, int) {
 	}
 	src, sErr := c.resolveLocalPathChecked(srcRaw)
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	dst, dErr := c.resolveLocalPathChecked(dstRaw)
 	if dErr != nil {
-		return nil, dErr, http.StatusForbidden
+		return nil, dErr, localStatusForbidden
 	}
 
 	info, err := os.Stat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Source path does not exist: %s", src)}, http.StatusNotFound
+			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Source path does not exist: %s", src)}, localStatusNotFound
 		}
-		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, localStatusInternalServerError
 	}
 
 	target := dst
@@ -178,7 +177,7 @@ func (c *Client) localFsMove(req map[string]any) (any, *APIError, int) {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return nil, &APIError{Code: "MOVE_FAILED", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "MOVE_FAILED", Message: err.Error()}, localStatusInternalServerError
 	}
 	if overwrite {
 		if _, serr := os.Stat(target); serr == nil {
@@ -190,51 +189,51 @@ func (c *Client) localFsMove(req map[string]any) (any, *APIError, int) {
 		// Cross-volume fallback: copy + remove
 		if info.IsDir() {
 			if _, cerr := copyDirRecursive(src, target, overwrite); cerr != nil {
-				return nil, &APIError{Code: "MOVE_FAILED", Message: cerr.Error()}, http.StatusInternalServerError
+				return nil, &APIError{Code: "MOVE_FAILED", Message: cerr.Error()}, localStatusInternalServerError
 			}
 		} else {
 			if _, cerr := copyFileWithRetry(src, target); cerr != nil {
-				return nil, &APIError{Code: "MOVE_FAILED", Message: cerr.Error()}, http.StatusInternalServerError
+				return nil, &APIError{Code: "MOVE_FAILED", Message: cerr.Error()}, localStatusInternalServerError
 			}
 		}
 		_ = localRetryIO(func() error { return os.RemoveAll(src) })
 	}
 
-	return map[string]any{"src": src, "dst": target, "type": kind}, nil, http.StatusOK
+	return map[string]any{"src": src, "dst": target, "type": kind}, nil, localStatusOK
 }
 
 func (c *Client) localFsMkdir(req map[string]any) (any, *APIError, int) {
 	raw := getString(req, "path")
 	if raw == "" {
-		return nil, &APIError{Code: "INVALID_REQUEST", Message: "mkdir requires path"}, http.StatusBadRequest
+		return nil, &APIError{Code: "INVALID_REQUEST", Message: "mkdir requires path"}, localStatusBadRequest
 	}
 	full, sErr := c.resolveLocalPathChecked(raw)
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	_, statErr := os.Stat(full)
 	existed := statErr == nil
 	if err := os.MkdirAll(full, 0o755); err != nil {
-		return nil, &APIError{Code: "MKDIR_FAILED", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "MKDIR_FAILED", Message: err.Error()}, localStatusInternalServerError
 	}
-	return map[string]any{"path": full, "created": !existed}, nil, http.StatusOK
+	return map[string]any{"path": full, "created": !existed}, nil, localStatusOK
 }
 
 func (c *Client) localFsStat(req map[string]any) (any, *APIError, int) {
 	raw := getString(req, "path")
 	if raw == "" {
-		return nil, &APIError{Code: "INVALID_REQUEST", Message: "stat requires path"}, http.StatusBadRequest
+		return nil, &APIError{Code: "INVALID_REQUEST", Message: "stat requires path"}, localStatusBadRequest
 	}
 	full, sErr := c.resolveLocalPathChecked(raw)
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	info, err := os.Stat(full)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return map[string]any{"path": full, "exists": false, "type": "none"}, nil, http.StatusOK
+			return map[string]any{"path": full, "exists": false, "type": "none"}, nil, localStatusOK
 		}
-		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, localStatusInternalServerError
 	}
 	if info.IsDir() {
 		entries, _ := os.ReadDir(full)
@@ -244,7 +243,7 @@ func (c *Client) localFsStat(req map[string]any) (any, *APIError, int) {
 			"type":         "directory",
 			"entries":      len(entries),
 			"modified_utc": info.ModTime().UTC().Format(time.RFC3339),
-		}, nil, http.StatusOK
+		}, nil, localStatusOK
 	}
 	out := map[string]any{
 		"path":         full,
@@ -266,7 +265,7 @@ func (c *Client) localFsStat(req map[string]any) (any, *APIError, int) {
 			}
 		}
 	}
-	return out, nil, http.StatusOK
+	return out, nil, localStatusOK
 }
 
 func (c *Client) localSysWhich(req map[string]any) (any, *APIError, int) {
@@ -287,7 +286,7 @@ func (c *Client) localSysWhich(req map[string]any) (any, *APIError, int) {
 			results = append(results, map[string]any{"name": name, "path": found})
 		}
 	}
-	return map[string]any{"results": results}, nil, http.StatusOK
+	return map[string]any{"results": results}, nil, localStatusOK
 }
 
 func (c *Client) localSysInfo() (any, *APIError, int) {
@@ -300,5 +299,5 @@ func (c *Client) localSysInfo() (any, *APIError, int) {
 		"cpu":           cpu,
 		"logical_cores": runtime.NumCPU(),
 		"cwd":           c.localBaseCwd(),
-	}, nil, http.StatusOK
+	}, nil, localStatusOK
 }

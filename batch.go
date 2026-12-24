@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"regexp"
 	"sort"
@@ -428,7 +427,7 @@ func batchOpLs(c *Client, opts *GlobalOptions, idx int, op string, s BatchStep, 
 	if p := resolveRemotePath(opts.Cwd, s.Path); p != "" {
 		body["path"] = p
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/list", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/list", body)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -492,11 +491,11 @@ func batchOpCat(c *Client, opts *GlobalOptions, idx int, op string, s BatchStep,
 				ops = append(ops, op)
 			}
 			var bdata map[string]any
-			status, env, _, berr := c.do(http.MethodPost, "/api/v1/batch", map[string]any{
+			status, env, _, berr := c.do(localMethodPost, "/api/v1/batch", map[string]any{
 				"steps":     ops,
 				"fail_fast": true,
 			}, &bdata)
-			if berr == nil && status == http.StatusOK && env != nil && env.Ok && bdata != nil {
+			if berr == nil && status == localStatusOK && env != nil && env.Ok && bdata != nil {
 				rawRes, _ := bdata["results"].([]any)
 				allBatchOK := true
 				needIndividualFallback := false
@@ -537,7 +536,7 @@ func batchOpCat(c *Client, opts *GlobalOptions, idx int, op string, s BatchStep,
 				if sp.endLine > 0 {
 					body["end_line"] = sp.endLine
 				}
-				data, err := callData(c, http.MethodPost, "/api/v1/fs/read", body)
+				data, err := callData(c, localMethodPost, "/api/v1/fs/read", body)
 				if err != nil {
 					res.Error = fmt.Sprintf("%s: %v", sp.raw, err)
 					return res
@@ -624,7 +623,7 @@ func batchOpGrep(c *Client, opts *GlobalOptions, idx int, op string, s BatchStep
 		if s.Glob != "" {
 			grepBody["file_glob"] = s.Glob
 		}
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/grep", grepBody)
+		data, err := callData(c, localMethodPost, "/api/v1/fs/grep", grepBody)
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -679,7 +678,7 @@ func batchOpTree(c *Client, opts *GlobalOptions, idx int, op string, s BatchStep
 			"max_depth": depth,
 			"dirs_only": s.Mode == "dirs",
 		}
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/tree", body)
+		data, err := callData(c, localMethodPost, "/api/v1/fs/tree", body)
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -718,7 +717,7 @@ func batchOpFind(c *Client, opts *GlobalOptions, idx int, op string, s BatchStep
 		if r := resolveRemotePath(opts.Cwd, firstNonEmpty(s.Root, s.Path)); r != "" {
 			body["path"] = r
 		}
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/find", body)
+		data, err := callData(c, localMethodPost, "/api/v1/fs/find", body)
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -761,7 +760,7 @@ func batchOpStat(c *Client, opts *GlobalOptions, idx int, op string, s BatchStep
 		}
 		var sb strings.Builder
 		for _, p := range paths {
-			data, err := callData(c, http.MethodPost, "/api/v1/fs/stat", map[string]any{
+			data, err := callData(c, localMethodPost, "/api/v1/fs/stat", map[string]any{
 				"path": resolveRemotePath(opts.Cwd, p),
 			})
 			if err != nil {
@@ -787,7 +786,7 @@ func batchOpWhich(c *Client, _ *GlobalOptions, idx int, op string, s BatchStep, 
 			res.Error = "which requires at least one command name"
 			return res
 		}
-		data, err := callData(c, http.MethodPost, "/api/v1/sys/which", map[string]any{"names": names})
+		data, err := callData(c, localMethodPost, "/api/v1/sys/which", map[string]any{"names": names})
 		if err != nil {
 			res.Error = err.Error()
 			return res
@@ -810,7 +809,7 @@ func batchOpWhich(c *Client, _ *GlobalOptions, idx int, op string, s BatchStep, 
 
 func batchOpSysinfo(c *Client, _ *GlobalOptions, idx int, op string, _ BatchStep, _ *batchExecState) BatchStepResult {
 	res := BatchStepResult{Index: idx, Op: op}
-		data, err := callData(c, http.MethodGet, "/api/v1/sysinfo", nil)
+		data, err := callData(c, localMethodGet, "/api/v1/sysinfo", nil)
 		if err != nil {
 			res.Error = err.Error()
 			return res

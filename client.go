@@ -14,6 +14,16 @@ const (
 	cliVersion           = "2.0.0"
 	handshakeProtocol    = 1
 	outputFileModeMaxTry = 3
+
+	localMethodGet                 = "GET"
+	localMethodPost                = "POST"
+	localStatusOK                  = 200
+	localStatusAccepted            = 202
+	localStatusBadRequest          = 400
+	localStatusForbidden           = 403
+	localStatusNotFound            = 404
+	localStatusConflict            = 409
+	localStatusInternalServerError = 500
 )
 
 type APIError struct {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -206,7 +205,7 @@ func executeShellCapture(c *Client, opts *GlobalOptions, commandText string) (st
 	}
 
 	start := time.Now()
-	data, err := callData(c, http.MethodPost, "/api/v1/shell/exec", body)
+	data, err := callData(c, localMethodPost, "/api/v1/shell/exec", body)
 	if err != nil {
 		return "", 1, err
 	}
@@ -292,18 +291,18 @@ func effectiveFilter(opts *GlobalOptions) string {
 func runSyncShell(c *Client, opts *GlobalOptions, body map[string]any) int {
 	start := time.Now()
 	var data map[string]any
-	status, env, raw, err := c.do(http.MethodPost, "/api/v1/shell/exec", body, &data)
+	status, env, raw, err := c.do(localMethodPost, "/api/v1/shell/exec", body, &data)
 	if err != nil {
 		return failError(c, err)
 	}
-	if status == http.StatusAccepted && env != nil && env.ApprovalID != "" {
+	if status == localStatusAccepted && env != nil && env.ApprovalID != "" {
 		result, err := waitApprovalExec(c, env.ApprovalID)
 		if err != nil {
 			return failError(c, err)
 		}
 		data = result
 	} else {
-		if status != http.StatusOK || env == nil || !env.Ok {
+		if status != localStatusOK || env == nil || !env.Ok {
 			return failError(c, errorFromEnvelope(status, env, raw))
 		}
 		if data == nil {
@@ -316,16 +315,16 @@ func runSyncShell(c *Client, opts *GlobalOptions, body map[string]any) int {
 func runAsyncShell(c *Client, opts *GlobalOptions, body map[string]any) int {
 	start := time.Now()
 	var data map[string]any
-	status, env, raw, err := c.do(http.MethodPost, "/api/v1/shell/start", body, &data)
+	status, env, raw, err := c.do(localMethodPost, "/api/v1/shell/start", body, &data)
 	if err != nil {
 		return failError(c, err)
 	}
 
 	jobID := ""
 	switch {
-	case status == http.StatusOK && env != nil && env.Ok:
+	case status == localStatusOK && env != nil && env.Ok:
 		jobID = getString(data, "job_id")
-	case status == http.StatusAccepted && env != nil && env.ApprovalID != "":
+	case status == localStatusAccepted && env != nil && env.ApprovalID != "":
 		jobID = env.JobID
 		if jobID == "" {
 			jobID = getString(data, "job_id")
@@ -349,11 +348,11 @@ func runAsyncShell(c *Client, opts *GlobalOptions, body map[string]any) int {
 
 func getApproval(c *Client, approvalID string) (map[string]any, error) {
 	var data map[string]any
-	status, env, raw, err := c.do(http.MethodGet, "/api/v1/approval/"+url.PathEscape(approvalID), nil, &data)
+	status, env, raw, err := c.do(localMethodGet, "/api/v1/approval/"+url.PathEscape(approvalID), nil, &data)
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK || env == nil || !env.Ok {
+	if status != localStatusOK || env == nil || !env.Ok {
 		return nil, errorFromEnvelope(status, env, raw)
 	}
 	if data == nil {
@@ -436,7 +435,7 @@ func pollJob(c *Client, jobID, filterMode string) (map[string]any, error) {
 	}
 	delay := 150 * time.Millisecond
 	for {
-		data, err := callData(c, http.MethodPost, "/api/v1/shell/status", body)
+		data, err := callData(c, localMethodPost, "/api/v1/shell/status", body)
 		if err != nil {
 			return nil, err
 		}

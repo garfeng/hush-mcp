@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +38,7 @@ func cmdTree(c *Client, opts *GlobalOptions, args []string) int {
 		"include_hidden": *includeHidden,
 		"max_entries":    *limit,
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/tree", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/tree", body)
 	if err != nil {
 		return failError(c, err)
 	}
@@ -53,7 +52,7 @@ func (c *Client) localFsTree(req map[string]any) (any, *APIError, int) {
 	root := c.resolveLocalPath(firstNonEmpty(getString(req, "path"), "."))
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return nil, &APIError{Code: "PATH_NOT_DIRECTORY", Message: "Directory not found: " + root}, http.StatusBadRequest
+		return nil, &APIError{Code: "PATH_NOT_DIRECTORY", Message: "Directory not found: " + root}, localStatusBadRequest
 	}
 	maxDepth := localInt(req, "max_depth", 4)
 	if maxDepth < 1 {
@@ -155,7 +154,7 @@ func (c *Client) localFsTree(req map[string]any) (any, *APIError, int) {
 	if truncated {
 		res["truncated"] = true
 	}
-	return res, nil, http.StatusOK
+	return res, nil, localStatusOK
 }
 
 func localInt(req map[string]any, key string, fallback int) int {
@@ -180,7 +179,7 @@ func (c *Client) localFsFind(req map[string]any) (any, *APIError, int) {
 	root := c.resolveLocalPath(firstNonEmpty(getString(req, "path"), getString(req, "root"), "."))
 	info, err := os.Stat(root)
 	if err != nil || !info.IsDir() {
-		return nil, &APIError{Code: "PATH_NOT_DIRECTORY", Message: "Root is not a directory: " + root}, http.StatusBadRequest
+		return nil, &APIError{Code: "PATH_NOT_DIRECTORY", Message: "Root is not a directory: " + root}, localStatusBadRequest
 	}
 	rawPattern := strings.TrimSpace(firstNonEmpty(getString(req, "name"), getString(req, "glob_pattern")))
 	if rawPattern != "" && !strings.ContainsAny(rawPattern, "*?[]") {
@@ -203,7 +202,7 @@ func (c *Client) localFsFind(req map[string]any) (any, *APIError, int) {
 		typeRaw = "file"
 	}
 	if typeRaw != "file" && typeRaw != "dir" && typeRaw != "any" {
-		return nil, &APIError{Code: "INVALID_TYPE", Message: "type must be 'file', 'dir', or 'any'"}, http.StatusBadRequest
+		return nil, &APIError{Code: "INVALID_TYPE", Message: "type must be 'file', 'dir', or 'any'"}, localStatusBadRequest
 	}
 	includeFiles := typeRaw == "file" || typeRaw == "any"
 	includeDirs := typeRaw == "dir" || typeRaw == "any"
@@ -373,7 +372,7 @@ func (c *Client) localFsFind(req map[string]any) (any, *APIError, int) {
 	if truncated {
 		res["truncated"] = true
 	}
-	return res, nil, http.StatusOK
+	return res, nil, localStatusOK
 }
 
 func scoreFuzzyPath(fileName, relPath string, tokens []string) int {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net/http"
 	"os"
 	"strings"
 )
@@ -294,15 +293,15 @@ func tryNativeExecCheck(c *Client, opts *GlobalOptions, spec *CheckSpec, fileNam
 	var resp struct {
 		Outcomes []checkRawOutcome `json:"outcomes"`
 	}
-	status, env, raw, err := c.do(http.MethodPost, "/api/v1/exec/check", body, &resp)
+	status, env, raw, err := c.do(localMethodPost, "/api/v1/exec/check", body, &resp)
 	if err != nil {
 		return nil, false, err
 	}
-	if status == http.StatusNotFound {
+	if status == localStatusNotFound {
 		// Older bridge without /api/v1/exec/check: fall back to PowerShell runner.
 		return nil, false, nil
 	}
-	if status != http.StatusOK || env == nil || !env.Ok {
+	if status != localStatusOK || env == nil || !env.Ok {
 		return nil, false, errorFromEnvelope(status, env, raw)
 	}
 	return resp.Outcomes, true, nil
@@ -311,14 +310,14 @@ func tryNativeExecCheck(c *Client, opts *GlobalOptions, spec *CheckSpec, fileNam
 func execShellRaw(c *Client, opts *GlobalOptions, body map[string]any) (map[string]any, error) {
 	if opts.Sync {
 		var data map[string]any
-		status, env, raw, err := c.do(http.MethodPost, "/api/v1/shell/exec", body, &data)
+		status, env, raw, err := c.do(localMethodPost, "/api/v1/shell/exec", body, &data)
 		if err != nil {
 			return nil, err
 		}
-		if status == http.StatusAccepted && env != nil && env.ApprovalID != "" {
+		if status == localStatusAccepted && env != nil && env.ApprovalID != "" {
 			return waitApprovalExec(c, env.ApprovalID)
 		}
-		if status != http.StatusOK || env == nil || !env.Ok {
+		if status != localStatusOK || env == nil || !env.Ok {
 			return nil, errorFromEnvelope(status, env, raw)
 		}
 		if data == nil {
@@ -327,15 +326,15 @@ func execShellRaw(c *Client, opts *GlobalOptions, body map[string]any) (map[stri
 		return data, nil
 	}
 	var data map[string]any
-	status, env, raw, err := c.do(http.MethodPost, "/api/v1/shell/start", body, &data)
+	status, env, raw, err := c.do(localMethodPost, "/api/v1/shell/start", body, &data)
 	if err != nil {
 		return nil, err
 	}
 	jobID := ""
 	switch {
-	case status == http.StatusOK && env != nil && env.Ok:
+	case status == localStatusOK && env != nil && env.Ok:
 		jobID = getString(data, "job_id")
-	case status == http.StatusAccepted && env != nil && env.ApprovalID != "":
+	case status == localStatusAccepted && env != nil && env.ApprovalID != "":
 		jobID = env.JobID
 		if jobID == "" {
 			jobID = getString(data, "job_id")

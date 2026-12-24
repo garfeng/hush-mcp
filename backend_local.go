@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,7 +123,7 @@ func (c *Client) doLocal(method, apiPath string, body any, out any) (int, *Envel
 
 	var data any
 	var apiErr *APIError
-	status := http.StatusOK
+	status := localStatusOK
 
 	switch {
 	case apiPath == "/api/v1/handshake":
@@ -181,7 +180,7 @@ func (c *Client) doLocal(method, apiPath string, body any, out any) (int, *Envel
 	case apiPath == "/api/v1/shell/status":
 		data, apiErr, status = c.localShellStatus(reqMap)
 	default:
-		status = http.StatusNotFound
+		status = localStatusNotFound
 		apiErr = &APIError{Code: "NOT_SUPPORTED_LOCAL", Message: fmt.Sprintf("endpoint %s is not supported in local mode", apiPath)}
 	}
 
@@ -202,7 +201,7 @@ func (c *Client) doLocal(method, apiPath string, body any, out any) (int, *Envel
 func (c *Client) localFsList(req map[string]any) (any, *APIError, int) {
 	root, sErr := c.resolveLocalPathChecked(getString(req, "path"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	maxDepth := 1
 	if n, ok := getNumber(req, "max_depth"); ok && int(n) > 0 {
@@ -217,14 +216,14 @@ func (c *Client) localFsList(req map[string]any) (any, *APIError, int) {
 	info, err := os.Stat(root)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Path does not exist: %s", root)}, http.StatusNotFound
+			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Path does not exist: %s", root)}, localStatusNotFound
 		}
-		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, localStatusInternalServerError
 	}
 	if !info.IsDir() {
 		return map[string]any{
 			"entries": []map[string]any{{"relative_path": filepath.Base(root), "type": "file", "size_bytes": info.Size()}},
-		}, nil, http.StatusOK
+		}, nil, localStatusOK
 	}
 
 	// If caller explicitly targets a bin/obj/dist directory, don't filter it out.
@@ -275,13 +274,13 @@ func (c *Client) localFsList(req map[string]any) (any, *APIError, int) {
 	sort.Slice(entries, func(i, j int) bool {
 		return getString(entries[i], "relative_path") < getString(entries[j], "relative_path")
 	})
-	return map[string]any{"entries": entries}, nil, http.StatusOK
+	return map[string]any{"entries": entries}, nil, localStatusOK
 }
 
 func (c *Client) localFsSearch(req map[string]any) (any, *APIError, int) {
 	root, sErr := c.resolveLocalPathChecked(getString(req, "root"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	glob := getString(req, "glob_pattern")
 	if glob == "" {
@@ -320,12 +319,12 @@ func (c *Client) localFsSearch(req map[string]any) (any, *APIError, int) {
 		return nil
 	})
 	if err != nil {
-		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, localStatusInternalServerError
 	}
 	sort.Slice(matches, func(i, j int) bool {
 		return getString(matches[i], "relative_path") < getString(matches[j], "relative_path")
 	})
-	return map[string]any{"matches": matches}, nil, http.StatusOK
+	return map[string]any{"matches": matches}, nil, localStatusOK
 }
 
 func localGlobToRegexp(glob string) *regexp.Regexp {
@@ -362,7 +361,7 @@ func localGlobToRegexp(glob string) *regexp.Regexp {
 func (c *Client) localFsGrep(req map[string]any) (any, *APIError, int) {
 	root, sErr := c.resolveLocalPathChecked(getString(req, "root"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	pattern := getString(req, "pattern")
 	isRegex := getBool(req, "is_regex")
@@ -376,7 +375,7 @@ func (c *Client) localFsGrep(req map[string]any) (any, *APIError, int) {
 		limit = int(n)
 	}
 	if pattern == "" {
-		return nil, &APIError{Code: "PATTERN_REQUIRED", Message: "pattern is required"}, http.StatusBadRequest
+		return nil, &APIError{Code: "PATTERN_REQUIRED", Message: "pattern is required"}, localStatusBadRequest
 	}
 
 	var pathGlobFiles []string
@@ -418,9 +417,9 @@ func (c *Client) localFsGrep(req map[string]any) (any, *APIError, int) {
 	}
 	if serr != nil {
 		if os.IsNotExist(serr) {
-			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Path does not exist: %s", root)}, http.StatusNotFound
+			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Path does not exist: %s", root)}, localStatusNotFound
 		}
-		return nil, &APIError{Code: "FS_ERROR", Message: serr.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: serr.Error()}, localStatusInternalServerError
 	}
 
 	var re *regexp.Regexp
@@ -448,7 +447,7 @@ func (c *Client) localFsGrep(req map[string]any) (any, *APIError, int) {
 				if literalFallback {
 					res["literal_fallback"] = true
 				}
-				return res, nil, http.StatusOK
+				return res, nil, localStatusOK
 			}
 		}
 	}
@@ -585,7 +584,7 @@ func (c *Client) localFsGrep(req map[string]any) (any, *APIError, int) {
 	if literalFallback {
 		res["literal_fallback"] = true
 	}
-	return res, nil, http.StatusOK
+	return res, nil, localStatusOK
 }
 
 func localRunRipgrepJSON(rgPath, root string, isDir bool, pattern string, isRegex, literalIgnoreCase bool, fileGlob string, ctxLines, limit int) ([]map[string]any, bool) {
@@ -670,14 +669,14 @@ func localRunRipgrepJSON(rgPath, root string, isDir bool, pattern string, isRege
 func (c *Client) localFsRead(req map[string]any) (any, *APIError, int) {
 	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, &APIError{Code: "FILE_NOT_FOUND", Message: fmt.Sprintf("File does not exist: %s", full)}, http.StatusNotFound
+			return nil, &APIError{Code: "FILE_NOT_FOUND", Message: fmt.Sprintf("File does not exist: %s", full)}, localStatusNotFound
 		}
-		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, localStatusInternalServerError
 	}
 	sum := sha256.Sum256(raw)
 	shaHex := hex.EncodeToString(sum[:])
@@ -689,7 +688,7 @@ func (c *Client) localFsRead(req map[string]any) (any, *APIError, int) {
 	}
 	norm := strings.ReplaceAll(strings.ReplaceAll(string(trimmedRaw), "\r\n", "\n"), "\r", "\n")
 	if norm == "" {
-		return map[string]any{"path": full, "content": "", "total_lines": 0, "sha256": shaHex, "eol": eol}, nil, http.StatusOK
+		return map[string]any{"path": full, "content": "", "total_lines": 0, "sha256": shaHex, "eol": eol}, nil, localStatusOK
 	}
 	lines := strings.Split(strings.TrimSuffix(norm, "\n"), "\n")
 	total := len(lines)
@@ -712,13 +711,13 @@ func (c *Client) localFsRead(req map[string]any) (any, *APIError, int) {
 				Code:    "LINE_OUT_OF_RANGE",
 				Message: fmt.Sprintf("start_line %d is beyond total_lines %d", st, total),
 				Hint:    "Call cat without line arguments first to inspect total_lines.",
-			}, http.StatusBadRequest
+			}, localStatusBadRequest
 		}
 		if en <= 0 || en > total {
 			en = total
 		}
 		if en < st {
-			return nil, &APIError{Code: "LINE_OUT_OF_RANGE", Message: fmt.Sprintf("end_line %d < start_line %d", en, st)}, http.StatusBadRequest
+			return nil, &APIError{Code: "LINE_OUT_OF_RANGE", Message: fmt.Sprintf("end_line %d < start_line %d", en, st)}, localStatusBadRequest
 		}
 		content = strings.Join(lines[st-1:en], "\n") + "\n"
 	}
@@ -728,13 +727,13 @@ func (c *Client) localFsRead(req map[string]any) (any, *APIError, int) {
 		"total_lines": total,
 		"sha256":      shaHex,
 		"eol":         eol,
-	}, nil, http.StatusOK
+	}, nil, localStatusOK
 }
 
 func (c *Client) localFsWrite(req map[string]any) (any, *APIError, int) {
 	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	content := getString(req, "content")
 	eolReq := strings.ToLower(getString(req, "eol"))
@@ -756,16 +755,16 @@ func (c *Client) localFsWrite(req map[string]any) (any, *APIError, int) {
 
 	data := []byte(outText)
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return nil, &APIError{Code: "WRITE_FAILED", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "WRITE_FAILED", Message: err.Error()}, localStatusInternalServerError
 	}
 	tmp := full + ".lsh.tmp"
 	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return nil, &APIError{Code: "WRITE_FAILED", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "WRITE_FAILED", Message: err.Error()}, localStatusInternalServerError
 	}
 	if err := localRetryIO(func() error { return os.Rename(tmp, full) }); err != nil {
 		_ = os.Remove(tmp)
 		if werr := localRetryIO(func() error { return os.WriteFile(full, data, 0o644) }); werr != nil {
-			return nil, &APIError{Code: "WRITE_FAILED", Message: werr.Error()}, http.StatusInternalServerError
+			return nil, &APIError{Code: "WRITE_FAILED", Message: werr.Error()}, localStatusInternalServerError
 		}
 	}
 	sum := sha256.Sum256(data)
@@ -774,13 +773,13 @@ func (c *Client) localFsWrite(req map[string]any) (any, *APIError, int) {
 		"changed":       true,
 		"bytes_written": len(data),
 		"sha256":        hex.EncodeToString(sum[:]),
-	}, nil, http.StatusOK
+	}, nil, localStatusOK
 }
 
 func (c *Client) localFsEdit(req map[string]any) (any, *APIError, int) {
 	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	oldStr := getString(req, "old_string")
 	newStr := getString(req, "new_string")
@@ -788,14 +787,14 @@ func (c *Client) localFsEdit(req map[string]any) (any, *APIError, int) {
 	dryRun := getBool(req, "dry_run")
 
 	if oldStr == "" {
-		return nil, &APIError{Code: "OLD_STRING_REQUIRED", Message: "old_string must not be empty"}, http.StatusBadRequest
+		return nil, &APIError{Code: "OLD_STRING_REQUIRED", Message: "old_string must not be empty"}, localStatusBadRequest
 	}
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, &APIError{Code: "FILE_NOT_FOUND", Message: fmt.Sprintf("File does not exist: %s", full)}, http.StatusNotFound
+			return nil, &APIError{Code: "FILE_NOT_FOUND", Message: fmt.Sprintf("File does not exist: %s", full)}, localStatusNotFound
 		}
-		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "FS_ERROR", Message: err.Error()}, localStatusInternalServerError
 	}
 	hasBOM := bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	if hasBOM {
@@ -818,12 +817,12 @@ func (c *Client) localFsEdit(req map[string]any) (any, *APIError, int) {
 	case count > 1 && replaceAll:
 		updated = strings.ReplaceAll(normText, normOld, normNew)
 	case count > 1:
-		return nil, &APIError{Code: "EDIT_MATCH_NOT_UNIQUE", Message: fmt.Sprintf("old_string matched %d locations; provide more context or pass --all", count)}, http.StatusConflict
+		return nil, &APIError{Code: "EDIT_MATCH_NOT_UNIQUE", Message: fmt.Sprintf("old_string matched %d locations; provide more context or pass --all", count)}, localStatusConflict
 	default:
 		if res, ok, fcount := localTryTrimmedLineReplace(normText, normOld, normNew); ok {
 			updated = res
 		} else if fcount > 1 {
-			return nil, &APIError{Code: "EDIT_MATCH_NOT_UNIQUE", Message: fmt.Sprintf("old_string matched %d locations (whitespace-trimmed)", fcount)}, http.StatusConflict
+			return nil, &APIError{Code: "EDIT_MATCH_NOT_UNIQUE", Message: fmt.Sprintf("old_string matched %d locations (whitespace-trimmed)", fcount)}, localStatusConflict
 		} else {
 			nearby := localBuildNearbyContext(normText, normOld)
 			det, _ := json.Marshal(map[string]any{"match_count": 0, "nearby_context": nearby})
@@ -832,7 +831,7 @@ func (c *Client) localFsEdit(req map[string]any) (any, *APIError, int) {
 				Message: fmt.Sprintf("old_string was not found in %s", full),
 				Hint:    "Check nearby lines and retry.",
 				Details: det,
-			}, http.StatusBadRequest
+			}, localStatusBadRequest
 		}
 	}
 
@@ -847,7 +846,7 @@ func (c *Client) localFsEdit(req map[string]any) (any, *APIError, int) {
 	}
 	if !dryRun {
 		if err := os.WriteFile(full, outBytes, 0o644); err != nil {
-			return nil, &APIError{Code: "WRITE_FAILED", Message: err.Error()}, http.StatusInternalServerError
+			return nil, &APIError{Code: "WRITE_FAILED", Message: err.Error()}, localStatusInternalServerError
 		}
 	}
 	sum := sha256.Sum256(outBytes)
@@ -856,7 +855,7 @@ func (c *Client) localFsEdit(req map[string]any) (any, *APIError, int) {
 		"changed": updated != text,
 		"dry_run": dryRun,
 		"sha256":  hex.EncodeToString(sum[:]),
-	}, nil, http.StatusOK
+	}, nil, localStatusOK
 }
 
 func localTryTrimmedLineReplace(normText, normOld, normNew string) (string, bool, int) {
@@ -990,17 +989,17 @@ func localBuildNearbyContext(normText, normOld string) []map[string]any {
 func (c *Client) localFsDelete(req map[string]any) (any, *APIError, int) {
 	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	if _, err := os.Stat(full); err != nil {
 		if os.IsNotExist(err) {
-			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Path does not exist: %s", full)}, http.StatusNotFound
+			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Path does not exist: %s", full)}, localStatusNotFound
 		}
 	}
 	if err := os.RemoveAll(full); err != nil {
-		return nil, &APIError{Code: "DELETE_FAILED", Message: err.Error()}, http.StatusInternalServerError
+		return nil, &APIError{Code: "DELETE_FAILED", Message: err.Error()}, localStatusInternalServerError
 	}
-	return map[string]any{"path": full, "deleted": true}, nil, http.StatusOK
+	return map[string]any{"path": full, "deleted": true}, nil, localStatusOK
 }
 
 func (c *Client) localFsBatch(req map[string]any) (any, *APIError, int) {
@@ -1044,7 +1043,7 @@ func (c *Client) localFsBatch(req map[string]any) (any, *APIError, int) {
 			results = append(results, map[string]any{"index": i, "op": op, "ok": true, "data": data})
 		}
 	}
-	return map[string]any{"all_ok": allOk, "results": results}, nil, http.StatusOK
+	return map[string]any{"all_ok": allOk, "results": results}, nil, localStatusOK
 }
 
 // --------------------------------------------------------------------------- Local Parallel Check & Shell Exec
@@ -1052,7 +1051,7 @@ func (c *Client) localFsBatch(req map[string]any) (any, *APIError, int) {
 func (c *Client) localExecCheck(req map[string]any) (any, *APIError, int) {
 	fileName := strings.TrimSpace(getString(req, "file"))
 	if fileName == "" {
-		return nil, &APIError{Code: "FILE_REQUIRED", Message: "file is required"}, http.StatusBadRequest
+		return nil, &APIError{Code: "FILE_REQUIRED", Message: "file is required"}, localStatusBadRequest
 	}
 	cwd := c.resolveLocalPath(getString(req, "cwd"))
 	timeoutMs := 15000
@@ -1067,7 +1066,7 @@ func (c *Client) localExecCheck(req map[string]any) (any, *APIError, int) {
 	}
 	rawCases, _ := req["cases"].([]any)
 	if len(rawCases) == 0 {
-		return nil, &APIError{Code: "CASES_REQUIRED", Message: "cases must not be empty"}, http.StatusBadRequest
+		return nil, &APIError{Code: "CASES_REQUIRED", Message: "cases must not be empty"}, localStatusBadRequest
 	}
 	baseEnv := getMap(req, "env")
 
@@ -1134,22 +1133,22 @@ func (c *Client) localExecCheck(req map[string]any) (any, *APIError, int) {
 		}(i, cm)
 	}
 	wg.Wait()
-	return map[string]any{"outcomes": outcomes}, nil, http.StatusOK
+	return map[string]any{"outcomes": outcomes}, nil, localStatusOK
 }
 
 func (c *Client) localShellExec(req map[string]any) (any, *APIError, int) {
 	command := strings.TrimSpace(getString(req, "command"))
 	if command == "" {
-		return nil, &APIError{Code: "COMMAND_REQUIRED", Message: "command is required"}, http.StatusBadRequest
+		return nil, &APIError{Code: "COMMAND_REQUIRED", Message: "command is required"}, localStatusBadRequest
 	}
 	if c.ExecPolicy != nil {
 		if err := c.ExecPolicy.Check(command); err != nil {
-			return nil, &APIError{Code: "EXEC_DENIED", Message: err.Error()}, http.StatusForbidden
+			return nil, &APIError{Code: "EXEC_DENIED", Message: err.Error()}, localStatusForbidden
 		}
 	}
 	cwd, sErr := c.resolveLocalPathChecked(getString(req, "cwd"))
 	if sErr != nil {
-		return nil, sErr, http.StatusForbidden
+		return nil, sErr, localStatusForbidden
 	}
 	shell := strings.ToLower(strings.TrimSpace(getString(req, "shell")))
 	timeoutSec := 120
@@ -1238,7 +1237,7 @@ func (c *Client) localShellExec(req map[string]any) (any, *APIError, int) {
 		"stdout":    outBuf.String(),
 		"stderr":    errBuf.String(),
 		"timed_out": timedOut,
-	}, nil, http.StatusOK
+	}, nil, localStatusOK
 }
 
 func (c *Client) localShellStart(req map[string]any) (any, *APIError, int) {
@@ -1256,21 +1255,21 @@ func (c *Client) localShellStart(req map[string]any) (any, *APIError, int) {
 	c.localJobs.mu.Lock()
 	c.localJobs.jobs[jobID] = m
 	c.localJobs.mu.Unlock()
-	return map[string]any{"job_id": jobID, "state": "exited"}, nil, http.StatusOK
+	return map[string]any{"job_id": jobID, "state": "exited"}, nil, localStatusOK
 }
 
 func (c *Client) localShellStatus(req map[string]any) (any, *APIError, int) {
 	jobID := getString(req, "job_id")
 	if c.localJobs == nil {
-		return nil, &APIError{Code: "JOB_NOT_FOUND", Message: "unknown local job " + jobID}, http.StatusNotFound
+		return nil, &APIError{Code: "JOB_NOT_FOUND", Message: "unknown local job " + jobID}, localStatusNotFound
 	}
 	c.localJobs.mu.Lock()
 	m, ok := c.localJobs.jobs[jobID]
 	c.localJobs.mu.Unlock()
 	if !ok {
-		return nil, &APIError{Code: "JOB_NOT_FOUND", Message: "unknown local job " + jobID}, http.StatusNotFound
+		return nil, &APIError{Code: "JOB_NOT_FOUND", Message: "unknown local job " + jobID}, localStatusNotFound
 	}
-	return m, nil, http.StatusOK
+	return m, nil, localStatusOK
 }
 
 func localMinInt(a, b int) int {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 )
@@ -17,7 +16,7 @@ func cmdCp(c *Client, opts *GlobalOptions, args []string) int {
 	if len(pos) != 2 {
 		return failError(c, usageErr("cp requires <src> <dst>"))
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/copy", map[string]any{
+	data, err := callData(c, localMethodPost, "/api/v1/fs/copy", map[string]any{
 		"src":       resolveRemotePath(opts.Cwd, pos[0]),
 		"dst":       resolveRemotePath(opts.Cwd, pos[1]),
 		"overwrite": !*noClobber,
@@ -45,7 +44,7 @@ func cmdMv(c *Client, opts *GlobalOptions, args []string) int {
 	if len(pos) != 2 {
 		return failError(c, usageErr("mv requires <src> <dst>"))
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/move", map[string]any{
+	data, err := callData(c, localMethodPost, "/api/v1/fs/move", map[string]any{
 		"src":       resolveRemotePath(opts.Cwd, pos[0]),
 		"dst":       resolveRemotePath(opts.Cwd, pos[1]),
 		"overwrite": !*noClobber,
@@ -71,7 +70,7 @@ func cmdMkdir(c *Client, opts *GlobalOptions, args []string) int {
 	}
 	var all []map[string]any
 	for _, p := range pos {
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/mkdir", map[string]any{
+		data, err := callData(c, localMethodPost, "/api/v1/fs/mkdir", map[string]any{
 			"path": resolveRemotePath(opts.Cwd, p),
 		})
 		if err != nil {
@@ -108,7 +107,7 @@ func cmdStat(c *Client, opts *GlobalOptions, args []string) int {
 	}
 	var all []map[string]any
 	for _, p := range pos {
-		data, err := callData(c, http.MethodPost, "/api/v1/fs/stat", map[string]any{
+		data, err := callData(c, localMethodPost, "/api/v1/fs/stat", map[string]any{
 			"path": resolveRemotePath(opts.Cwd, p),
 		})
 		if err != nil {
@@ -163,7 +162,7 @@ func cmdWhich(c *Client, opts *GlobalOptions, args []string) int {
 	if len(pos) == 0 {
 		return failError(c, usageErr("which requires at least one <command>"))
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/sys/which", map[string]any{"names": pos})
+	data, err := callData(c, localMethodPost, "/api/v1/sys/which", map[string]any{"names": pos})
 	if err != nil {
 		return failError(c, err)
 	}
@@ -191,7 +190,7 @@ func cmdWhich(c *Client, opts *GlobalOptions, args []string) int {
 }
 
 func cmdSysinfo(c *Client, opts *GlobalOptions, args []string) int {
-	data, err := callData(c, http.MethodGet, "/api/v1/sysinfo", nil)
+	data, err := callData(c, localMethodGet, "/api/v1/sysinfo", nil)
 	if err != nil {
 		return failError(c, err)
 	}

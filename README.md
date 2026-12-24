@@ -179,3 +179,21 @@ lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
 - **Optional External OIDC/JWKS**: Pass `--oauth-issuer`, `--oauth-audience`, `--oauth-jwks-url`, and `--oauth-allow-sub` to delegate auth to Auth0 / Keycloak / Cloudflare Access / Authentik.
 - **Workspace Sandbox & Policy**: `--root` blocks `../` and symlink escapes (including unified diff targets in `lsh_patch`), strips `LSH_OAUTH_*`/`LSH_MCP_*` env vars from subprocesses, enforces optional `exec_allow`/`exec_deny` regex rules (CLI or `.lsh.toml` `[mcp]`), validates `Origin`, rate-limits per IP/client, and emits secret-redacted JSON audit logs.
 
+---
+
+## Building & Release Packaging
+
+```powershell
+# Full build (default: includes MCP stdio + Streamable HTTP + OAuth 2.1)
+$env:CGO_ENABLED="0"; go build -trimpath -ldflags "-s -w" -o lsh.exe .
+
+# Lite build (pure local CLI + JS filters, excludes MCP & net/http)
+$env:CGO_ENABLED="0"; go build -trimpath -ldflags "-s -w" -tags nomcp -o lsh-nomcp.exe .
+
+# Package all platforms (windows/linux/darwin x amd64/arm64 x full/nomcp) into dist/*.zip + SHA256SUMS.txt
+pwsh -File scripts/release.ps1
+# or on Linux/macOS:
+./scripts/release.sh
+```
+
+

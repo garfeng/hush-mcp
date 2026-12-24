@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,7 +73,7 @@ func runCtx(c *Client, target string, depth, maxChars, maxFileChars int, noFiles
 	if target != "" {
 		body["path"] = target
 	}
-	data, err := callData(c, http.MethodPost, "/api/v1/fs/list", body)
+	data, err := callData(c, localMethodPost, "/api/v1/fs/list", body)
 	if err != nil {
 		return "", nil, err
 	}
