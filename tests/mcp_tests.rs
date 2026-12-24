@@ -1,0 +1,606 @@
+#![cfg(feature = "mcp")]
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use lsh::mcp::audit::{McpAuditEvent, McpAuditLogger};
+use lsh::mcp::handshake::{is_wait_handshake_alias, McpHandshakeManager};
+use lsh::mcp::oauth::{compute_pkce_s256, AuthPrincipal, SCOPE_READ};
+use lsh::mcp::store::McpClientStore;
+use lsh::mcp::tools::McpToolRuntime;
+use lsh::mcp::{
+    build_http_router, create_http_state, handle_jsonrpc_request, handle_repl_command,
+    validate_http_startup_guardrails, McpServerConfig,
+};
+use lsh::sandbox::{sanitize_subprocess_env, validate_unified_diff_paths, McpExecPolicy};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tower::ServiceExt;
+
+static MCP_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir(prefix: &str) -> PathBuf {
+    let n = MCP_TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let p = std::env::temp_dir().join(format!(
+        "lsh_mcp_test_{}_{}_{}",
+        prefix,
+        std::process::id(),
+        n
+    ));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+impl Write for SharedBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn body_string(resp: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+fn form_encode(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", url_enc(k), url_enc(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn url_enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn extract_csrf(html: &str) -> String {
+    let marker = r#"name="csrf_token" value=""#;
+    let start = html.find(marker).expect("csrf_token missing") + marker.len();
+    let end = html[start..].find('"').unwrap();
+    html[start..start + end].to_string()
+}
+
+fn extract_query_param(url: &str, key: &str) -> Option<String> {
+    let (_, q) = url.split_once('?')?;
+    for pair in q.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
+    let dir = temp_dir("stdio");
+    fs::write(dir.join("hello.txt"), "world\n").unwrap();
+
+    let audit = Arc::new(McpAuditLogger::stderr());
+    let runtime = McpToolRuntime {
+        workspace_root: dir.clone(),
+        readonly: false,
+        exec_policy: Arc::new(McpExecPolicy::default()),
+        history_dir: dir.join(".hist").display().to_string(),
+        audit: audit.clone(),
+    };
+
+    let init = handle_jsonrpc_request(
+        &runtime,
+        &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("lsh"));
+
+    let list = handle_jsonrpc_request(
+        &runtime,
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 5);
+    assert!(tools.iter().all(|t| t.get("annotations").is_some()));
+
+    let ctx_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lsh_ctx","arguments":{}}}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(ctx_res["result"]["isError"], json!(false));
+    assert!(ctx_res["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("hello.txt"));
+
+    let ro_runtime = McpToolRuntime {
+        readonly: true,
+        ..runtime.clone()
+    };
+    let ro_list = handle_jsonrpc_request(
+        &ro_runtime,
+        &json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    let ro_names: Vec<&str> = ro_list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!ro_names.contains(&"lsh_patch"));
+    assert!(!ro_names.contains(&"lsh_run"));
+    assert_eq!(ro_names.len(), 3);
+
+    let denied_patch = handle_jsonrpc_request(
+        &ro_runtime,
+        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lsh_patch","arguments":{"patch":"x"}}}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(denied_patch["result"]["isError"], json!(true));
+
+    let read_only_principal = AuthPrincipal {
+        client_id: "c1".into(),
+        subject: "c1".into(),
+        scopes: vec![SCOPE_READ.into()],
+    };
+    let scoped_list = runtime.list_tools(Some(&read_only_principal));
+    assert_eq!(scoped_list["tools"].as_array().unwrap().len(), 3);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_mcp_oauth_full_flow_persistence_restart_revoke_and_guardrails() {
+    let dir = temp_dir("oauth_full");
+    let store_path = dir.join("mcp_authorized_clients.json");
+    let pub_url = format!("{}://{}:8787", "http", "127.0.0.1");
+    let redir_uri = format!("{}://{}:9999/cb", "http", "127.0.0.1");
+
+    let mut cfg = McpServerConfig::default();
+    cfg.http_addr = Some("127.0.0.1:8787".into());
+    cfg.oauth_enabled = true;
+    cfg.public_url = Some(pub_url.clone());
+    cfg.root = dir.clone();
+    cfg.store_path = Some(store_path.clone());
+    cfg.no_initial_handshake = true;
+    cfg.rate_limit_rpm = 100;
+
+    let audit = Arc::new(McpAuditLogger::stderr());
+    let state = create_http_state(&cfg, audit.clone()).unwrap();
+    assert!(!state.handshake.is_open(), "--no-initial-handshake must start closed");
+
+    let app = build_http_router(state.clone());
+
+    let r_prm = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/oauth-protected-resource")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_prm.status(), StatusCode::OK);
+    let prm: Value = serde_json::from_str(&body_string(r_prm).await).unwrap();
+    assert!(prm["resource"].as_str().unwrap().ends_with("/mcp"));
+
+    let r_asm = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/.well-known/oauth-authorization-server")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_asm.status(), StatusCode::OK);
+
+    let r_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_unauth.status(), StatusCode::UNAUTHORIZED);
+    assert!(r_unauth.headers().contains_key("www-authenticate"));
+
+    let r_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "client_name": "Test Client",
+                        "redirect_uris": [redir_uri]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_reg.status(), StatusCode::CREATED);
+    let reg: Value = serde_json::from_str(&body_string(r_reg).await).unwrap();
+    let client_id = reg["client_id"].as_str().unwrap().to_string();
+
+    assert!(is_wait_handshake_alias("wait hand shape"));
+    assert!(is_wait_handshake_alias("wait_handshake"));
+    let repl_out = handle_repl_command(&state, "wait handshake");
+    assert!(repl_out.contains("One-time Handshake Key:"));
+    let hs_key = repl_out
+        .split("One-time Handshake Key:")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(state.handshake.is_open());
+
+    let verifier = "a".repeat(64);
+    let challenge = compute_pkce_s256(&verifier);
+    let auth_url = format!(
+        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=xyz&scope=lsh:read%20lsh:write",
+        url_enc(&client_id),
+        url_enc(&redir_uri),
+        url_enc(&challenge)
+    );
+    let r_get = app
+        .clone()
+        .oneshot(Request::builder().uri(&auth_url).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r_get.status(), StatusCode::OK);
+    let html = body_string(r_get).await;
+    let csrf = extract_csrf(&html);
+
+    let post_body = form_encode(&[
+        ("csrf_token", &csrf),
+        ("handshake_key", &hs_key),
+        ("decision", "approve"),
+    ]);
+    let r_post = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/authorize")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(post_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(r_post.status().is_redirection());
+    assert!(!state.handshake.is_open(), "handshake key must be single-use");
+    let loc = r_post.headers().get("location").unwrap().to_str().unwrap();
+    let code = extract_query_param(loc, "code").unwrap();
+
+    let tok_body = form_encode(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("client_id", &client_id),
+        ("redirect_uri", &redir_uri),
+        ("code_verifier", &verifier),
+    ]);
+    let r_tok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(tok_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_tok.status(), StatusCode::OK);
+    let tok: Value = serde_json::from_str(&body_string(r_tok).await).unwrap();
+    let access_token = tok["access_token"].as_str().unwrap().to_string();
+    let refresh_token = tok["refresh_token"].as_str().unwrap().to_string();
+
+    let disk_raw = fs::read_to_string(&store_path).unwrap();
+    assert!(
+        !disk_raw.contains(&refresh_token),
+        "raw refresh token must never be persisted"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "store file must be 0600 on Unix");
+    }
+
+    let r_bad_origin = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", access_token))
+                .header("origin", format!("{}://evil.invalid", "https"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_bad_origin.status(), StatusCode::FORBIDDEN);
+
+    let r_init = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", access_token))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_init.status(), StatusCode::OK);
+    let sid = r_init
+        .headers()
+        .get("mcp-session-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    let r_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", access_token))
+                .header("mcp-session-id", &sid)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_del.status(), StatusCode::NO_CONTENT);
+
+    let state2 = create_http_state(&cfg, audit.clone()).unwrap();
+    let app2 = build_http_router(state2.clone());
+
+    let r_after_restart = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", access_token))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_after_restart.status(), StatusCode::OK);
+
+    let ref_body = form_encode(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &refresh_token),
+        ("client_id", &client_id),
+    ]);
+    let r_ref = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(ref_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_ref.status(), StatusCode::OK);
+    let tok2: Value = serde_json::from_str(&body_string(r_ref).await).unwrap();
+    let access_token2 = tok2["access_token"].as_str().unwrap().to_string();
+    let refresh_token2 = tok2["refresh_token"].as_str().unwrap().to_string();
+
+    let rev_msg = handle_repl_command(&state2, &format!("revoke {}", client_id));
+    assert!(rev_msg.contains("Revoked"));
+
+    let r_revoked = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", access_token2))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_revoked.status(), StatusCode::UNAUTHORIZED);
+
+    let ref_body2 = form_encode(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &refresh_token2),
+        ("client_id", &client_id),
+    ]);
+    let r_ref_revoked = app2
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(ref_body2))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_ref_revoked.status(), StatusCode::UNAUTHORIZED);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_handshake_three_strikes_timeout_and_default_initial_window() {
+    let dir = temp_dir("hs_strikes");
+    let audit = Arc::new(McpAuditLogger::stderr());
+    let mgr = McpHandshakeManager::new(Duration::from_secs(60), 3, audit.clone());
+    let (_k, _) = mgr.open_window();
+    assert!(mgr.is_open());
+
+    assert!(!mgr.verify_and_consume("WRONG-1111-1111").0);
+    assert!(mgr.is_open());
+    assert!(!mgr.verify_and_consume("WRONG-2222-2222").0);
+    assert!(mgr.is_open());
+    let (ok3, msg3) = mgr.verify_and_consume("WRONG-3333-3333");
+    assert!(!ok3);
+    assert!(msg3.contains("closed"));
+    assert!(!mgr.is_open());
+
+    let short_mgr = McpHandshakeManager::new(Duration::from_millis(30), 3, audit.clone());
+    let (short_key, _) = short_mgr.open_window();
+    std::thread::sleep(Duration::from_millis(60));
+    assert!(!short_mgr.is_open());
+    assert!(!short_mgr.verify_and_consume(&short_key).0);
+
+    let mut cfg = McpServerConfig::default();
+    cfg.http_addr = Some("127.0.0.1:8787".into());
+    cfg.oauth_enabled = true;
+    cfg.store_path = Some(dir.join("clients.json"));
+    let st = create_http_state(&cfg, audit).unwrap();
+    assert!(st.handshake.is_open());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_startup_guardrails() {
+    let mut cfg = McpServerConfig::default();
+    cfg.http_addr = Some("0.0.0.0:8787".into());
+    assert!(validate_http_startup_guardrails(&cfg).is_err());
+
+    cfg.oauth_enabled = true;
+    cfg.public_url = Some(format!("{}://mcp.example.com", "http"));
+    assert!(validate_http_startup_guardrails(&cfg).is_err());
+
+    cfg.public_url = Some(format!("{}://mcp.example.com", "https"));
+    assert!(validate_http_startup_guardrails(&cfg).is_err());
+
+    cfg.trust_reverse_proxy = true;
+    assert!(validate_http_startup_guardrails(&cfg).is_ok());
+
+    let mut local = McpServerConfig::default();
+    local.http_addr = Some("127.0.0.1:8787".into());
+    assert!(validate_http_startup_guardrails(&local).is_ok());
+}
+
+#[test]
+fn test_mcp_sandbox_symlink_diff_env_policy_and_audit_redaction() {
+    let root = temp_dir("sandbox_root");
+    let outside = temp_dir("sandbox_outside");
+    fs::write(outside.join("secret.txt"), "top secret\n").unwrap();
+
+    let escape_patch = "--- a/../outside.txt\n+++ b/../outside.txt\n@@ -1 +1 @@\n-a\n+b\n";
+    assert!(validate_unified_diff_paths(&root, &root, escape_patch, 1).is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
+        let sym_patch = "--- a/link.txt\n+++ b/link.txt\n@@ -1 +1 @@\n-top secret\n+hacked\n";
+        assert!(validate_unified_diff_paths(&root, &root, sym_patch, 1).is_err());
+    }
+
+    let cleaned = sanitize_subprocess_env(vec![
+        ("PATH".into(), "/usr/bin".into()),
+        ("OPENAI_API_KEY".into(), "sk-123".into()),
+        ("MY_CUSTOM_SECRET".into(), "xyz".into()),
+        ("GITHUB_TOKEN".into(), "ghp_abc".into()),
+    ]);
+    assert_eq!(cleaned.len(), 1);
+    assert_eq!(cleaned[0].0, "PATH");
+
+    fs::write(
+        root.join(".lsh.toml"),
+        "[mcp]\nexec_allow = [\"cargo\", \"git status\"]\nexec_deny = [\"rm\"]\n",
+    )
+    .unwrap();
+    let policy = McpExecPolicy::load_with_workspace(&root, vec![], vec![]);
+    assert!(policy.check_command("cargo test").is_ok());
+    assert!(policy.check_command("git status").is_ok());
+    assert!(policy.check_command("rm -rf /").is_err());
+    assert!(policy.check_command("curl evil").is_err());
+
+    let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let audit = McpAuditLogger::new(Box::new(SharedBuf(buf.clone())));
+    audit.register_secret("super_secret_token_999");
+    audit.log(McpAuditEvent {
+        event: "test".into(),
+        detail: "Authorization: Bearer abc.def.ghi handshake_key=ABCD-EFGH-2345 token=super_secret_token_999".into(),
+        ..Default::default()
+    });
+    let logged = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    assert!(!logged.contains("abc.def.ghi"));
+    assert!(!logged.contains("ABCD-EFGH-2345"));
+    assert!(!logged.contains("super_secret_token_999"));
+    assert!(logged.contains("[REDACTED]"));
+
+    let _ = McpClientStore::load_or_create(&root.join("s.json")).unwrap();
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&outside);
+}

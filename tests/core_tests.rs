@@ -1,0 +1,453 @@
+use lsh::batch::execute_batch;
+use lsh::batch_dsl::parse_batch_input;
+use lsh::check::{run_check_cases, CheckCase};
+use lsh::ctx::build_workspace_ctx;
+use lsh::denoise::{denoise_command_output, normalize_cr_overwrites, strip_ansi};
+use lsh::fs_ops::{
+    copy_path, delete_path, edit_file_replace, find_files, grep_search, list_dir, mkdir_path,
+    move_path, read_file_lines, stat_path, sysinfo, tree_dir, which_cmds, write_file_atomic,
+    GrepOptions,
+};
+use lsh::history::{
+    apply_client_output_policy, is_valid_history_id, new_random_history_id, run_history_command,
+    save_history_full,
+};
+use lsh::init::run_init;
+use lsh::jsfilter::{
+    cmd_filter_install, cmd_filter_test, eval_single_js_filter, run_js_filters, JsFilterInput,
+    EMBEDDED_JS_FILTERS,
+};
+use lsh::map::build_repo_map;
+use lsh::patch::{apply_patch, PatchOptions};
+use lsh::shell::{build_command_string, exec_shell_raw, ShellExecRequest};
+use lsh::stats::{record_stat, run_stats};
+use lsh::types::{ExecContext, GlobalOptions, ViewOptions};
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_dir(prefix: &str) -> PathBuf {
+    let n = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let p = std::env::temp_dir().join(format!(
+        "lsh_test_{}_{}_{}",
+        prefix,
+        std::process::id(),
+        n
+    ));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+fn ctx_for(dir: &PathBuf) -> ExecContext {
+    let mut opts = GlobalOptions::default();
+    opts.cwd = dir.display().to_string();
+    opts.history_dir = dir.join(".lsh_hist").display().to_string();
+    ExecContext::new(opts)
+}
+
+#[test]
+fn test_cli_version_help_agent_guide() {
+    assert_eq!(lsh::run(&["version".to_string()]), 0);
+    assert_eq!(lsh::run(&["--json".to_string(), "version".to_string()]), 0);
+    assert_eq!(lsh::run(&["help".to_string()]), 0);
+    assert_eq!(lsh::run(&["agent-guide".to_string()]), 0);
+    assert!(lsh::cli::AGENT_USAGE_MD.contains("lsh"));
+}
+
+#[test]
+fn test_fs_ops_crud_find_grep_cat_tree_stat_which_sysinfo() {
+    let dir = temp_dir("fs_ops");
+    let ctx = ctx_for(&dir);
+
+    mkdir_path(&ctx, "sub/nested").unwrap();
+    write_file_atomic(
+        &ctx,
+        "sub/nested/hello.rs",
+        "fn greet() {\n    println!(\"hello world\");\n}\n",
+        None,
+        false,
+    )
+    .unwrap();
+    write_file_atomic(&ctx, "notes.txt", "alpha\nbeta\ngamma\ndelta\n", None, false).unwrap();
+
+    // ls & tree
+    let (ls_text, _) = list_dir(&ctx, ".", 2, false, 100).unwrap();
+    assert!(ls_text.contains("notes.txt"));
+    let (tree_text, _) = tree_dir(&ctx, ".", 3, 50, false).unwrap();
+    assert!(tree_text.contains("hello.rs"));
+
+    // find + fuzzy
+    let (find_text, _) = find_files(&ctx, ".", "*.rs", "", "", 5, 50).unwrap();
+    assert!(find_text.contains("hello.rs"));
+    let (fuzzy_text, _) = find_files(&ctx, ".", "", "hlrs", "", 5, 50).unwrap();
+    assert!(fuzzy_text.contains("hello.rs"));
+
+    // cat slice
+    let (cat_text, _) = read_file_lines(&ctx, "notes.txt", Some(2), Some(3), true).unwrap();
+    assert!(cat_text.contains("beta"));
+    assert!(cat_text.contains("gamma"));
+    assert!(!cat_text.contains("alpha"));
+
+    // grep default regex + invalid regex fallback + fixed flag
+    let mut gopts = GrepOptions::default();
+    gopts.pattern = "greet\\(\\)".to_string();
+    let (g1, _) = grep_search(&ctx, &gopts).unwrap();
+    assert!(g1.contains("hello.rs"));
+
+    // Invalid regex falls back to literal without crashing
+    gopts.pattern = "hello[unclosed".to_string();
+    let _ = grep_search(&ctx, &gopts).unwrap();
+
+    // Fixed literal match
+    gopts.pattern = "println!(\"hello world\")".to_string();
+    gopts.fixed = true;
+    let (g2, _) = grep_search(&ctx, &gopts).unwrap();
+    assert!(g2.contains("hello.rs"));
+
+    // edit, cp, mv, stat, rm
+    edit_file_replace(&ctx, "notes.txt", "beta", "BETA_EDITED", false, None, false, false)
+        .unwrap();
+    let updated = fs::read_to_string(dir.join("notes.txt")).unwrap();
+    assert!(updated.contains("BETA_EDITED"));
+
+    copy_path(&ctx, "notes.txt", "notes_copy.txt").unwrap();
+    assert!(dir.join("notes_copy.txt").exists());
+    move_path(&ctx, "notes_copy.txt", "notes_moved.txt").unwrap();
+    assert!(dir.join("notes_moved.txt").exists());
+    let (stat_text, _) = stat_path(&ctx, "notes_moved.txt").unwrap();
+    assert!(stat_text.contains("notes_moved.txt"));
+    delete_path(&ctx, "notes_moved.txt").unwrap();
+    assert!(!dir.join("notes_moved.txt").exists());
+
+    // which & sysinfo
+    let (sys_text, _) = sysinfo(&ctx);
+    assert!(!sys_text.is_empty());
+    let (which_text, _) = which_cmds(&["git".to_string()]);
+    assert!(which_text.to_ascii_lowercase().contains("git"));
+
+    // readonly blocks mutations
+    let mut ro_ctx = ctx_for(&dir);
+    ro_ctx.opts.readonly = true;
+    assert!(write_file_atomic(&ro_ctx, "blocked.txt", "x", None, false).is_err());
+    assert!(delete_path(&ro_ctx, "notes.txt").is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ctx_and_map_symbols() {
+    let dir = temp_dir("ctx_map");
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        "pub struct Engine;\npub fn compute_answer() -> i32 { 42 }\n",
+    )
+    .unwrap();
+
+    let ctx = ctx_for(&dir);
+    let (ctx_text, _) = build_workspace_ctx(&ctx, ".", 2, 50, true).unwrap();
+    assert!(ctx_text.contains("Cargo.toml"));
+    assert!(ctx_text.contains("rust") || ctx_text.contains("cargo"));
+
+    let (map_text, _) = build_repo_map(&ctx, ".", 20, 20).unwrap();
+    assert!(map_text.contains("compute_answer"));
+    assert!(map_text.contains("Engine"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_patch_dry_run_apply_reverse_and_atomic_reject() {
+    let dir = temp_dir("patch");
+    Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    fs::write(dir.join("a.txt"), "line1\nline2\nline3\n").unwrap();
+
+    let good_patch =
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+line2_patched\n line3\n";
+    let ctx = ctx_for(&dir);
+
+    let mut opts = PatchOptions {
+        patch: good_patch.to_string(),
+        dry_run: true,
+        ..Default::default()
+    };
+    let (_, j1) = apply_patch(&ctx, &opts).unwrap();
+    assert_eq!(j1["dry_run"], json!(true));
+    assert_eq!(
+        fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "line1\nline2\nline3\n"
+    );
+
+    opts.dry_run = false;
+    let (_, j2) = apply_patch(&ctx, &opts).unwrap();
+    assert_eq!(j2["applied"], json!(true));
+    assert!(fs::read_to_string(dir.join("a.txt"))
+        .unwrap()
+        .contains("line2_patched"));
+
+    opts.reverse = true;
+    apply_patch(&ctx, &opts).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "line1\nline2\nline3\n"
+    );
+
+    let bad_patch =
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n line1\n-NONEXISTENT\n+oops\n line3\n";
+    let bad_opts = PatchOptions {
+        patch: bad_patch.to_string(),
+        ..Default::default()
+    };
+    assert!(apply_patch(&ctx, &bad_opts).is_err());
+    assert_eq!(
+        fs::read_to_string(dir.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "line1\nline2\nline3\n"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_history_id_policy_and_offline_views() {
+    let dir = temp_dir("history");
+    let id = new_random_history_id();
+    assert_eq!(id.len(), 22);
+    assert!(is_valid_history_id(&id));
+
+    let hist_dir = dir.join("hist");
+    let mut big = String::new();
+    for i in 1..=300 {
+        big.push_str(&format!("line {:03}: payload item alpha_{}\n", i, i));
+    }
+    let (saved_id, _) = save_history_full(&hist_dir, &big, "echo big", "").unwrap();
+    assert_eq!(saved_id.len(), 22);
+
+    let mut opts = GlobalOptions::default();
+    opts.history_dir = hist_dir.display().to_string();
+
+    let (tail_out, _) = run_history_command(
+        &opts,
+        &["tail".into(), saved_id.clone(), "-n".into(), "5".into()],
+    )
+    .unwrap();
+    assert!(tail_out.contains("line 300"));
+    assert!(!tail_out.contains("line 001"));
+
+    let (head_out, _) = run_history_command(
+        &opts,
+        &["head".into(), saved_id.clone(), "-n".into(), "3".into()],
+    )
+    .unwrap();
+    assert!(head_out.contains("line 001"));
+    assert!(!head_out.contains("line 300"));
+
+    let (grep_out, _) = run_history_command(
+        &opts,
+        &["grep".into(), "alpha_150".into(), saved_id.clone()],
+    )
+    .unwrap();
+    assert!(grep_out.contains("line 150"));
+
+    let (cat_out, _) = run_history_command(
+        &opts,
+        &[
+            "cat".into(),
+            saved_id.clone(),
+            "--start".into(),
+            "10".into(),
+            "--end".into(),
+            "12".into(),
+        ],
+    )
+    .unwrap();
+    assert!(cat_out.contains("line 010"));
+    assert!(cat_out.contains("line 012"));
+
+    let (list_out, _) = run_history_command(&opts, &["list".into()]).unwrap();
+    assert!(list_out.contains(&saved_id));
+
+    let mut data = Map::new();
+    data.insert("stdout".into(), Value::String(big.clone()));
+    data.insert("stderr".into(), Value::String(String::new()));
+    let mut view_opts = opts.clone();
+    view_opts.view = ViewOptions {
+        mode: "grep".into(),
+        pattern: "alpha_250".into(),
+        ..Default::default()
+    };
+    apply_client_output_policy(&view_opts, &mut data).unwrap();
+    let filtered = data["stdout"].as_str().unwrap();
+    assert!(filtered.contains("alpha_250"));
+    assert!(!filtered.contains("alpha_1\n"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_batch_dsl_and_execution() {
+    let dir = temp_dir("batch");
+    fs::write(dir.join("sample.txt"), "hello batch\nsecond line\n").unwrap();
+    let ctx = ctx_for(&dir);
+
+    let dsl = "@ls .\n@cat sample.txt:1-1\n@grep hello .\n@cat nonexistent_file_xyz\n@tree .\n";
+    let steps = parse_batch_input(dsl).unwrap();
+    assert_eq!(steps.len(), 5);
+
+    let (formatted, jval, all_ok) = execute_batch(&ctx, dsl, None).unwrap();
+    assert!(!all_ok);
+    assert_eq!(jval["executed_steps"], json!(5));
+    assert!(formatted.contains("hello batch"));
+    assert!(formatted.contains("sample.txt"));
+
+    let json_dsl = r#"[{"op":"ls","path":"."},{"op":"cat","path":"sample.txt","start":1,"end":2}]"#;
+    let (_, j2, ok2) = execute_batch(&ctx, json_dsl, None).unwrap();
+    assert!(ok2);
+    assert_eq!(j2["executed_steps"], json!(2));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_denoise_layers_and_quickjs_sandbox() {
+    let dir = temp_dir("denoise");
+    assert_eq!(strip_ansi("\x1b[31mERROR\x1b[0m"), "ERROR");
+    assert_eq!(normalize_cr_overwrites("10%\r50%\r100% done"), "100% done");
+
+    fs::write(
+        dir.join(".lsh.toml"),
+        "[[filter]]\nname = \"mytool\"\ncmd = \"^mytool\"\ndrop = [\"^DEBUG:\"]\n",
+    )
+    .unwrap();
+    let res = denoise_command_output(
+        "mytool build",
+        "DEBUG: noisy line\nINFO: real output\n",
+        "",
+        &dir.display().to_string(),
+        0,
+        15,
+        "",
+        16384,
+    );
+    assert!(!res.text.contains("DEBUG: noisy"));
+    assert!(res.text.contains("INFO: real output"));
+
+    // All 8 embedded JS filters present
+    assert_eq!(EMBEDDED_JS_FILTERS.len(), 8);
+
+    let combined = "   Compiling demo v0.1.0\nrunning 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+    let js_in = JsFilterInput {
+        cmd: "cargo test".into(),
+        stdout: "running 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n".into(),
+        stderr: "   Compiling demo v0.1.0\n    Finished test profile\n".into(),
+        combined: combined.into(),
+        lines: combined.lines().map(|l| l.to_string()).collect(),
+        cwd: dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 42,
+    };
+    let out = run_js_filters(&js_in, &dir);
+    assert!(out.is_some());
+    assert_eq!(out.unwrap().filter_name, "cargo.js");
+
+    // 50ms infinite-loop timeout protection
+    let inf_code = "function match(ctx) { return true; }\nfunction filter(ctx) { while (true) {} }";
+    let start = std::time::Instant::now();
+    let res_inf = eval_single_js_filter("inf.js", inf_code, &js_in, 50);
+    assert!(res_inf.is_err());
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+
+    // Helper API lsh.stripAnsi
+    let helper_code = r#"
+function match(ctx) { return true; }
+function filter(ctx) {
+    return { text: lsh.stripAnsi("\x1b[32mok\x1b[0m"), summary: "ok" };
+}
+"#;
+    let res_ok = eval_single_js_filter("helper.js", helper_code, &js_in, 50).unwrap();
+    assert_eq!(res_ok.unwrap().text, "ok");
+
+    // filter test & local install
+    let custom_js = dir.join("custom.js");
+    fs::write(&custom_js, helper_code).unwrap();
+    let (test_txt, _) = cmd_filter_test(&custom_js, "demo", 0, "hi", &dir).unwrap();
+    assert!(test_txt.contains("ok"));
+
+    let (inst_txt, _) = cmd_filter_install(&custom_js, true, &dir).unwrap();
+    assert!(inst_txt.contains("custom.js"));
+    assert!(dir.join(".lsh").join("filters").join("custom.js").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_init_card_under_25_lines_and_stats_and_check() {
+    let dir = temp_dir("init_stats_check");
+    let ctx = ctx_for(&dir);
+
+    let (card, _) = run_init(&ctx, "print", true).unwrap();
+    assert!(
+        card.lines().count() <= 25,
+        "init rule card exceeded 25 lines: {}",
+        card.lines().count()
+    );
+
+    let (dry_msg, _) = run_init(&ctx, "claude", true).unwrap();
+    assert!(dry_msg.contains("CLAUDE.md") || dry_msg.contains("dry"));
+
+    record_stat("cargo test", 10000, 500, "cargo.js", 0);
+    let (_stats_txt, stats_json) = run_stats(7).unwrap();
+    assert!(stats_json.is_object());
+
+    let cases = vec![
+        CheckCase {
+            label: "pass_case".into(),
+            command: "git --version".into(),
+        },
+        CheckCase {
+            label: "fail_case".into(),
+            command: "git --definitely-not-a-real-git-flag-xyz".into(),
+        },
+    ];
+    let (chk_txt, chk_json, all_passed) = run_check_cases(&ctx, &cases).unwrap();
+    assert!(!all_passed);
+    assert!(chk_txt.contains("pass_case"));
+    assert_eq!(chk_json["ok"], json!(false));
+    let case_arr = chk_json["cases"].as_array().unwrap();
+    assert_eq!(case_arr.len(), 2);
+    assert_eq!(case_arr[0]["ok"], json!(true));
+    assert_eq!(case_arr[1]["ok"], json!(false));
+
+    let cmd_str = build_command_string(&["echo".into(), "hello world".into()], "sh");
+    assert!(cmd_str.contains("hello world"));
+    let req = ShellExecRequest {
+        command: "echo lsh_shell_ok".into(),
+        shell: None,
+        cwd: None,
+        env: HashMap::new(),
+        timeout_sec: Some(15),
+    };
+    let res = exec_shell_raw(&ctx, &req, None).unwrap();
+    assert_eq!(res["exit_code"], json!(0));
+    assert!(res["stdout"].as_str().unwrap().contains("lsh_shell_ok"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
