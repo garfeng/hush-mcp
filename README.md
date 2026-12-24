@@ -68,7 +68,7 @@ max_lines = 40
 
 ---
 
-## Programmable JS Filters (`grafana/sobek`, Zero-CGO Sandbox)
+## Programmable JS Filters (QuickJS `rquickjs`, Zero-IO Sandbox)
 
 For multi-line stack merging, stateful aggregation, or JSON/XML report parsing, bind a sandboxed ES6+ JS filter in `.lsh.toml` or drop `*.js` into `.lsh/filters/` (project) / `~/.lsh/filters/` (user).
 
@@ -137,7 +137,7 @@ lsh filter test .lsh/filters/mybuild.js --cmd "mybuild" --exit-code 1 --file sam
 
 ## MCP Server (`lsh mcp`)
 
-`lsh` ships a built-in, zero-CGO MCP Server exposing **5 orthogonal tools** with standard MCP `ToolAnnotations` (`lsh_ctx`, `lsh_history`, `lsh_batch`, `lsh_run`, `lsh_patch`), reusing the 16K budget, `history_id`, First-Match-Wins denoisers, `lsh stats`, and `notifications/progress` heartbeats. In `--readonly` mode (or without `lsh:write` scope), `lsh_patch` is hidden from `tools/list` and blocked.
+`lsh` ships a built-in Rust MCP Server (enabled by default; stripped cleanly with `--no-default-features`) exposing **5 orthogonal tools** with standard MCP `ToolAnnotations` (`lsh_ctx`, `lsh_history`, `lsh_batch`, `lsh_run`, `lsh_patch`), reusing the 16K budget, `history_id`, First-Match-Wins denoisers, `lsh stats`, and `notifications/progress` heartbeats. In `--readonly` mode (or without `lsh:write` scope), `lsh_patch` and `lsh_run` are hidden from `tools/list` and blocked.
 
 ### 1. Local stdio Mode (Default — Zero Network, Zero Auth)
 
@@ -184,11 +184,11 @@ lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
 ## Building & Release Packaging
 
 ```powershell
-# Full build (default: includes MCP stdio + Streamable HTTP + OAuth 2.1)
-$env:CGO_ENABLED="0"; go build -trimpath -ldflags "-s -w" -o lsh.exe .
+# Full build (default: includes MCP stdio + Streamable HTTP + OAuth 2.1 + QuickJS)
+cargo zigbuild --release --target x86_64-pc-windows-gnu
 
-# Lite build (pure local CLI + JS filters, excludes MCP & net/http)
-$env:CGO_ENABLED="0"; go build -trimpath -ldflags "-s -w" -tags nomcp -o lsh-nomcp.exe .
+# Lite build (pure local CLI + QuickJS filters, excludes MCP/HTTP/TLS)
+cargo zigbuild --release --target x86_64-pc-windows-gnu --no-default-features
 
 # Package all platforms (windows/linux/darwin x amd64/arm64 x full/nomcp) into dist/*.zip + SHA256SUMS.txt
 pwsh -File scripts/release.ps1

@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-VERSION="${1:-$(sed -n 's/.*cliVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' client.go | head -n1)}"
+VERSION="${1:-$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)}"
 VERSION="${VERSION:-dev}"
 OUT_DIR="${2:-$REPO_ROOT/dist}"
 
@@ -12,31 +12,30 @@ rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"
 
 TARGETS=(
-  "windows amd64 .exe"
-  "windows arm64 .exe"
-  "linux amd64"
-  "linux arm64"
-  "darwin amd64"
-  "darwin arm64"
+  "windows amd64 x86_64-pc-windows-gnu x86_64-pc-windows-gnu .exe"
+  "windows arm64 aarch64-pc-windows-gnullvm aarch64-pc-windows-gnullvm .exe"
+  "linux amd64 x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu.2.28"
+  "linux arm64 aarch64-unknown-linux-gnu aarch64-unknown-linux-gnu.2.28"
+  "darwin amd64 x86_64-apple-darwin x86_64-apple-darwin"
+  "darwin arm64 aarch64-apple-darwin aarch64-apple-darwin"
 )
 EDITIONS=(
   "full:"
-  "nomcp:nomcp"
+  "nomcp:--no-default-features"
 )
 
 SUM_FILE="$OUT_DIR/SHA256SUMS.txt"
 : > "$SUM_FILE"
 
-export CGO_ENABLED=0
 for t in "${TARGETS[@]}"; do
-  read -r os arch ext <<< "$t"
+  read -r os arch rust_target zig_target ext <<< "$t"
   ext="${ext:-}"
   for ed in "${EDITIONS[@]}"; do
     label="${ed%%:*}"
-    tags="${ed#*:}"
+    extra_flag="${ed#*:}"
     suffix=""
-    if [ -n "$tags" ]; then
-      suffix="-$tags"
+    if [ -n "$extra_flag" ]; then
+      suffix="-nomcp"
     fi
 
     name="lsh-v${VERSION}-${os}-${arch}${suffix}"
@@ -44,12 +43,13 @@ for t in "${TARGETS[@]}"; do
     zip_path="$OUT_DIR/${name}.zip"
     mkdir -p "$stage"
 
-    if [ -n "$tags" ]; then
-      GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -tags "$tags" -o "$stage/lsh${ext}" .
+    if [ -n "$extra_flag" ]; then
+      cargo zigbuild --release --target "$zig_target" $extra_flag
     else
-      GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$stage/lsh${ext}" .
+      cargo zigbuild --release --target "$zig_target"
     fi
 
+    cp "target/${rust_target}/release/lsh${ext}" "$stage/lsh${ext}"
     cp README.md AGENT_USAGE.md "$stage/"
     cp -r filters "$stage/filters"
 
