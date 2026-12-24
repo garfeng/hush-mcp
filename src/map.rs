@@ -1,7 +1,7 @@
 use crate::error::ApiError;
 use crate::fs_ops::{is_ignored_dir_name, rel_display};
 use crate::types::ExecContext;
-use regex::Regex;
+use regex_lite::Regex;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;

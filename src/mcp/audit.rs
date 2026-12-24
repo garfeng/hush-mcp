@@ -1,5 +1,5 @@
 use chrono::Utc;
-use regex::Regex;
+use regex_lite::Regex;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::io::{self, Write};

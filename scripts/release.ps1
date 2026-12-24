@@ -22,6 +22,7 @@ try {
         $zigDir = (Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\zig.zig*\zig-x86_64-windows-*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
         if ($zigDir) { $env:PATH = "$zigDir;$env:PATH" }
     }
+    if (-not $env:CFLAGS) { $env:CFLAGS = "-Oz" }
 
     if (-not $Version) {
         $cargoToml = Get-Content -Raw (Join-Path $RepoRoot "Cargo.toml")

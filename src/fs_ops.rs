@@ -2,7 +2,7 @@ use crate::error::ApiError;
 use crate::sandbox::clean_path;
 use crate::types::ExecContext;
 use chrono::{DateTime, Utc};
-use regex::RegexBuilder;
+use regex_lite::RegexBuilder;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;

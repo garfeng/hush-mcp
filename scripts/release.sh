@@ -7,6 +7,7 @@ cd "$REPO_ROOT"
 VERSION="${1:-$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)}"
 VERSION="${VERSION:-dev}"
 OUT_DIR="${2:-$REPO_ROOT/dist}"
+export CFLAGS="${CFLAGS:--Oz}"
 
 rm -rf "$OUT_DIR"
 mkdir -p "$OUT_DIR"

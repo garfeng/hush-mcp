@@ -5,7 +5,7 @@ use crate::history::{
 use crate::jsfilter::{run_js_filters, JsFilterInput};
 use crate::sandbox::parse_toml_string_array;
 use crate::types::{home_dir, GlobalOptions};
-use regex::Regex;
+use regex_lite::Regex;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;

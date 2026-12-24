@@ -1,6 +1,6 @@
 use crate::error::ApiError;
 use crate::types::ViewOptions;
-use regex::{Regex, RegexBuilder};
+use regex_lite::{Regex, RegexBuilder};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
