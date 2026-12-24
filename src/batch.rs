@@ -454,7 +454,7 @@ pub fn format_batch_results_with_options(
     opts: &GlobalOptions,
 ) -> String {
     let full = format_batch_results_with_headers(results, total_steps, None);
-    if opts.full_output {
+    if opts.full_output || opts.raw_output || opts.filter_mode.eq_ignore_ascii_case("raw") {
         return full;
     }
     let max_inline = if opts.max_chars > 0 {

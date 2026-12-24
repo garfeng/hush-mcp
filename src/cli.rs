@@ -1013,6 +1013,10 @@ fn cmd_batch(ctx: &ExecContext, args: &[String]) -> i32 {
                 local_ctx.opts.full_output = true;
                 i += 1;
             }
+            "--raw" => {
+                local_ctx.opts.raw_output = true;
+                i += 1;
+            }
             "--json" => {
                 local_ctx.opts.json_mode = true;
                 i += 1;

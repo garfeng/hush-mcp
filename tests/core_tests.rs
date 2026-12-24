@@ -533,6 +533,16 @@ function filter(ctx) {
     assert!(!batch_out.contains("SECRET_NOISE_1"));
     assert!(!batch_out.contains("SECRET_NOISE_2"));
 
+    // Batch with --raw bypasses both per-step JS filters and outer 16K budget truncation
+    fs::write(dir.join("big_doc.txt"), &huge).unwrap();
+    let mut raw_batch_ctx = ctx_for(&dir);
+    raw_batch_ctx.opts.raw_output = true;
+    let (raw_batch_out, _, raw_batch_ok) =
+        execute_batch(&raw_batch_ctx, "@cat doc1.txt\n@cat big_doc.txt\n", None).unwrap();
+    assert!(raw_batch_ok);
+    assert!(raw_batch_out.contains("SECRET_NOISE_1"));
+    assert!(raw_batch_out.len() >= huge.len());
+
     let _ = fs::remove_dir_all(&dir);
 }
 

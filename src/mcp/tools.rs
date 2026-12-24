@@ -95,7 +95,8 @@ impl McpToolRuntime {
                         "path": { "type": "string", "description": "Subdirectory relative to workspace root (default '.')" },
                         "depth": { "type": "integer", "description": "Directory tree depth (default 2)" },
                         "max_entries": { "type": "integer", "description": "Maximum tree entries (default 120)" },
-                        "include_map": { "type": "boolean", "description": "Include code symbol skeleton map" }
+                        "include_map": { "type": "boolean", "description": "Include code symbol skeleton map" },
+                        "full": { "type": "boolean", "description": "Disable filtering and truncation, return raw output" }
                     }
                 },
                 "annotations": {
@@ -292,7 +293,8 @@ impl McpToolRuntime {
     }
 
     fn exec_ctx(&self, args: &Value, readonly_override: bool) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let ctx = self.build_exec_context(readonly_override, None, 0, false, None);
+        let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ctx = self.build_exec_context(readonly_override, None, 0, full, None);
         let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
         let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
         let max_entries = args
