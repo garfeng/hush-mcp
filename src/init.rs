@@ -17,6 +17,7 @@ pub const AGENT_RULE_CARD: &str = "\
 - When output is filtered/truncated, inspect raw logs via `lsh history tail|grep|cat|full <id>`.
 - Pass `--full` or `--raw` to bypass JS filters and 16K truncation (or `--tail N` / `--grep PAT` for views).
 - Apply multi-file edits atomically with `lsh patch` (supports `--dry-run`, `-R`, `--3way`).
+- Hit lsh friction? Log: `lsh feedback \"<note>\"`.
 - Run `lsh agent-guide` for the complete reference.
 ";
 

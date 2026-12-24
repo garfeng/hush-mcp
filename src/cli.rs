@@ -3,6 +3,7 @@ use crate::check::{run_check_cases, CheckCase};
 use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::{format_edit_nearby_context, ApiError};
+use crate::feedback::record_feedback;
 use crate::fs_ops::{
     copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
     merge_split_path_slices, mkdir_path, move_path, read_file_lines, stat_path, sysinfo, tree_dir,
@@ -103,6 +104,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "batch" => cmd_batch(&ctx, sub_args),
         "history" => cmd_history(&ctx, sub_args),
         "stats" => cmd_stats(&ctx, sub_args),
+        "feedback" => cmd_feedback(&ctx, sub_args),
         "init" => cmd_init(&ctx, sub_args),
         "filter" => cmd_filter(&ctx, sub_args),
         "mcp" => {
@@ -1095,6 +1097,29 @@ fn cmd_stats(ctx: &ExecContext, args: &[String]) -> i32 {
     }
 }
 
+fn cmd_feedback(ctx: &ExecContext, args: &[String]) -> i32 {
+    let msg = if !args.is_empty() {
+        args.join(" ")
+    } else if !io::stdin().is_terminal() {
+        let mut buf = String::new();
+        let _ = io::stdin().read_to_string(&mut buf);
+        buf
+    } else {
+        String::new()
+    };
+    match record_feedback(ctx, &msg) {
+        Ok((text, val)) => {
+            if ctx.opts.json_mode {
+                ctx.emit_json(&val);
+            } else {
+                print!("{}", text);
+            }
+            0
+        }
+        Err(e) => ctx.fail_error(&e),
+    }
+}
+
 fn cmd_init(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut target = "print".to_string();
     let mut dry_run = false;
@@ -1326,7 +1351,7 @@ Built-in Commands:\n\
   ctx, map, tree, ls, find, grep, cat, head, tail, stat, which, sysinfo\n\
   write, edit, rm, cp, mv, mkdir, patch\n\
   batch, check, build, test, run/exec\n\
-  history, stats, init, filter <test|install>, mcp, agent-guide, status, version, help\n\
+  history, stats, feedback, init, filter <test|install>, mcp, agent-guide, status, version, help\n\
 \n\
 Filters (priority-ordered QuickJS chain, no TOML):\n\
   .lsh/filters/*.js > ~/.lsh/filters/*.js > <exe_dir>/filters/*.js\n\

@@ -613,3 +613,48 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_feedback_command_and_readonly() {
+    use lsh::feedback::record_feedback_to_path;
+
+    let dir = temp_dir("feedback");
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"fb_demo\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let fb_path = dir.join("feedback.jsonl");
+    let ctx = ctx_for(&dir);
+
+    let (txt, val) = record_feedback_to_path(
+        &ctx,
+        "model=test; rust repo; gripe: truncation hid last error line; suggest keeping tail 20",
+        &fb_path,
+    )
+    .unwrap();
+    assert!(txt.contains("Feedback recorded:"));
+    assert!(txt.contains("feedback.jsonl"));
+    assert!(txt.contains("garfeng/lsh"));
+    assert_eq!(val["recorded"], json!(true));
+    assert_eq!(val["record"]["project_type"], json!("rust"));
+
+    let content = fs::read_to_string(&fb_path).unwrap();
+    let parsed: Value = serde_json::from_str(content.trim()).unwrap();
+    assert_eq!(parsed["os"], json!(std::env::consts::OS));
+    assert_eq!(parsed["arch"], json!(std::env::consts::ARCH));
+    assert!(parsed["message"]
+        .as_str()
+        .unwrap()
+        .contains("truncation hid last error line"));
+
+    // Empty message rejected
+    assert!(record_feedback_to_path(&ctx, "   ", &fb_path).is_err());
+
+    // Readonly mode blocks feedback write
+    let mut ro_ctx = ctx_for(&dir);
+    ro_ctx.opts.readonly = true;
+    assert!(record_feedback_to_path(&ro_ctx, "blocked gripe", &fb_path).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}

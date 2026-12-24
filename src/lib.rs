@@ -5,6 +5,7 @@ pub mod cli;
 pub mod ctx;
 pub mod denoise;
 pub mod error;
+pub mod feedback;
 pub mod fs_ops;
 pub mod history;
 pub mod init;
