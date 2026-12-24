@@ -1,0 +1,450 @@
+use crate::error::ApiError;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// Strip Windows verbatim prefix `\\?\` from canonicalized paths.
+pub fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{}", rest));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p
+}
+
+/// Lexically normalize a path (resolving `.` and `..` without hitting the filesystem).
+pub fn clean_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            Component::Normal(c) => out.push(c),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
+/// Resolve symlinks along the path even if the final file or leaf directories do not exist yet.
+pub fn resolve_real_path(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        clean_path(path)
+    } else if let Ok(cur) = std::env::current_dir() {
+        clean_path(&cur.join(path))
+    } else {
+        clean_path(path)
+    };
+
+    if let Ok(canon) = fs::canonicalize(&abs) {
+        return strip_verbatim_prefix(canon);
+    }
+
+    // Walk up until we find an existing ancestor, canonicalize it, then re-append remaining components.
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            let mut base = strip_verbatim_prefix(canon);
+            for part in tail.into_iter().rev() {
+                base.push(part);
+            }
+            return clean_path(&base);
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) if parent != cur => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => break,
+        }
+    }
+    abs
+}
+
+/// Returns true iff `target` is equal to `root` or strictly inside `root`.
+pub fn is_path_within_root(root: &Path, target: &Path) -> bool {
+    let r = resolve_real_path(root);
+    let t = resolve_real_path(target);
+
+    let r_comps: Vec<String> = r
+        .components()
+        .map(|c| normalize_component(c.as_os_str().to_string_lossy().as_ref()))
+        .collect();
+    let t_comps: Vec<String> = t
+        .components()
+        .map(|c| normalize_component(c.as_os_str().to_string_lossy().as_ref()))
+        .collect();
+
+    if t_comps.len() < r_comps.len() {
+        return false;
+    }
+    r_comps.iter().zip(t_comps.iter()).all(|(a, b)| a == b)
+}
+
+fn normalize_component(s: &str) -> String {
+    #[cfg(windows)]
+    {
+        s.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s.to_string()
+    }
+}
+
+pub fn validate_sandbox_path(root: &Path, target: &Path) -> Result<PathBuf, ApiError> {
+    let resolved = resolve_real_path(target);
+    if !is_path_within_root(root, &resolved) {
+        return Err(ApiError::new(
+            "SANDBOX_VIOLATION",
+            format!(
+                "path '{}' escapes sandbox root '{}'",
+                target.display(),
+                root.display()
+            ),
+        ));
+    }
+    Ok(resolved)
+}
+
+/// Pre-check every path referenced in a unified diff so `git apply` cannot escape `root`
+/// via `..`, absolute paths, or symlinks inside the workspace.
+pub fn validate_unified_diff_paths(
+    root: &Path,
+    cwd: &Path,
+    patch: &str,
+    strip: usize,
+) -> Result<(), ApiError> {
+    let mut paths: Vec<String> = Vec::new();
+    for line in patch.lines() {
+        let line = line.trim_end_matches('\r');
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() >= 2 {
+                paths.push(unquote_diff_path(parts[0]));
+                paths.push(unquote_diff_path(parts[1]));
+            }
+        } else if let Some(rest) = line.strip_prefix("--- ") {
+            let p = rest.split('\t').next().unwrap_or("").trim();
+            if p != "/dev/null" && !p.is_empty() {
+                paths.push(unquote_diff_path(p));
+            }
+        } else if let Some(rest) = line.strip_prefix("+++ ") {
+            let p = rest.split('\t').next().unwrap_or("").trim();
+            if p != "/dev/null" && !p.is_empty() {
+                paths.push(unquote_diff_path(p));
+            }
+        } else if let Some(rest) = line.strip_prefix("rename from ") {
+            paths.push(unquote_diff_path(rest.trim()));
+        } else if let Some(rest) = line.strip_prefix("rename to ") {
+            paths.push(unquote_diff_path(rest.trim()));
+        } else if let Some(rest) = line.strip_prefix("copy from ") {
+            paths.push(unquote_diff_path(rest.trim()));
+        } else if let Some(rest) = line.strip_prefix("copy to ") {
+            paths.push(unquote_diff_path(rest.trim()));
+        }
+    }
+
+    for raw in paths {
+        if raw.is_empty() || raw == "/dev/null" {
+            continue;
+        }
+        let stripped = strip_path_components(&raw, strip);
+        if stripped.is_empty() {
+            return Err(ApiError::new(
+                "SANDBOX_VIOLATION",
+                format!("patch path '{}' is empty after -p{}", raw, strip),
+            ));
+        }
+        let p = Path::new(&stripped);
+        if p.is_absolute()
+            || stripped.starts_with('/')
+            || stripped.starts_with('\\')
+            || (stripped.len() >= 2 && stripped.as_bytes()[1] == b':')
+        {
+            return Err(ApiError::new(
+                "SANDBOX_VIOLATION",
+                format!("patch path '{}' must be relative", raw),
+            ));
+        }
+        for comp in p.components() {
+            if matches!(comp, Component::ParentDir) {
+                return Err(ApiError::new(
+                    "SANDBOX_VIOLATION",
+                    format!("patch path '{}' contains parent traversal '..'", raw),
+                ));
+            }
+        }
+        let joined = cwd.join(p);
+        // Check symlink escape on both existing target and its parent directories.
+        validate_sandbox_path(root, &joined)?;
+        // Also check if target itself is a symlink pointing outside root.
+        if let Ok(meta) = fs::symlink_metadata(&joined) {
+            if meta.file_type().is_symlink() {
+                validate_sandbox_path(root, &joined)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unquote_diff_path(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1]
+            .replace(r"\\", r"\")
+            .replace(r#"\""#, "\"")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn strip_path_components(p: &str, strip: usize) -> String {
+    if strip == 0 {
+        return p.to_string();
+    }
+    let norm = p.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').collect();
+    if parts.len() <= strip {
+        return String::new();
+    }
+    parts[strip..].join("/")
+}
+
+/// Remove sensitive environment variables before spawning MCP subprocesses.
+pub fn sanitize_subprocess_env(env: Vec<(String, String)>) -> Vec<(String, String)> {
+    const EXACT_DENY: &[&str] = &[
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "GITLAB_TOKEN",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AZURE_CLIENT_SECRET",
+        "NPM_TOKEN",
+        "PYPI_API_TOKEN",
+        "CARGO_REGISTRY_TOKEN",
+        "DOCKER_PASSWORD",
+        "SSH_AUTH_SOCK",
+        "DATABASE_URL",
+        "REDIS_URL",
+    ];
+    let exact_set: HashSet<&str> = EXACT_DENY.iter().copied().collect();
+
+    const SENSITIVE_SUBSTRS: &[&str] = &[
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "API_KEY",
+        "APIKEY",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+        "AUTH_KEY",
+        "COOKIE",
+        "BEARER",
+    ];
+
+    env.into_iter()
+        .filter(|(k, _)| {
+            let upper = k.to_ascii_uppercase();
+            if exact_set.contains(upper.as_str()) {
+                return false;
+            }
+            for sub in SENSITIVE_SUBSTRS {
+                if upper.contains(sub) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct McpExecPolicy {
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+impl McpExecPolicy {
+    pub fn new(allow: Vec<String>, deny: Vec<String>) -> Self {
+        Self {
+            allow: allow
+                .into_iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            deny: deny
+                .into_iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        }
+    }
+
+    pub fn load_with_workspace(
+        workspace: &Path,
+        cli_allow: Vec<String>,
+        cli_deny: Vec<String>,
+    ) -> Self {
+        let mut allow = Vec::new();
+        let mut deny = Vec::new();
+        let toml_path = workspace.join(".lsh.toml");
+        if let Ok(content) = fs::read_to_string(&toml_path) {
+            let (file_allow, file_deny) = parse_mcp_policy_from_toml(&content);
+            allow.extend(file_allow);
+            deny.extend(file_deny);
+        }
+        allow.extend(cli_allow);
+        deny.extend(cli_deny);
+        Self::new(allow, deny)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.allow.is_empty() && self.deny.is_empty()
+    }
+
+    pub fn check_command(&self, command: &str) -> Result<(), ApiError> {
+        if self.is_empty() {
+            return Ok(());
+        }
+        let lower = command.trim().to_ascii_lowercase();
+        let first_word = extract_first_command_token(&lower);
+
+        for d in &self.deny {
+            if matches_policy_entry(&lower, &first_word, d) {
+                return Err(ApiError::new(
+                    "POLICY_DENIED",
+                    format!("command blocked by exec_deny rule '{}'", d),
+                ));
+            }
+        }
+        if !self.allow.is_empty() {
+            let allowed = self
+                .allow
+                .iter()
+                .any(|a| matches_policy_entry(&lower, &first_word, a));
+            if !allowed {
+                return Err(ApiError::new(
+                    "POLICY_DENIED",
+                    format!(
+                        "command '{}' is not in exec_allow list",
+                        if first_word.is_empty() { &lower } else { &first_word }
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn extract_first_command_token(cmd: &str) -> String {
+    let tok = cmd.split_whitespace().next().unwrap_or("");
+    let tok = tok.trim_matches(|c| c == '"' || c == '\'');
+    let base = tok
+        .rsplit(|c| c == '/' || c == '\\')
+        .next()
+        .unwrap_or(tok);
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .unwrap_or(base)
+        .to_string()
+}
+
+fn matches_policy_entry(full_lower: &str, first_word: &str, rule: &str) -> bool {
+    if rule == "*" {
+        return true;
+    }
+    if rule.contains(' ') {
+        return full_lower == rule || full_lower.starts_with(&format!("{} ", rule));
+    }
+    first_word == rule || full_lower == rule || full_lower.starts_with(&format!("{} ", rule))
+}
+
+/// Minimal parser for `[mcp]` section `exec_allow = [...]` and `exec_deny = [...]` in `.lsh.toml`.
+pub fn parse_mcp_policy_from_toml(content: &str) -> (Vec<String>, Vec<String>) {
+    let mut in_mcp = false;
+    let mut allow = Vec::new();
+    let mut deny = Vec::new();
+    for raw in content.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let sec = line[1..line.len() - 1].trim();
+            in_mcp = sec == "mcp";
+            continue;
+        }
+        if !in_mcp {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key == "exec_allow" {
+                allow.extend(parse_toml_string_array(val));
+            } else if key == "exec_deny" {
+                deny.extend(parse_toml_string_array(val));
+            }
+        }
+    }
+    (allow, deny)
+}
+
+pub fn parse_toml_string_array(raw: &str) -> Vec<String> {
+    let s = raw.trim();
+    let inner = s
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .unwrap_or(s);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote == Some('"') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+                out.push(cur.clone());
+                cur.clear();
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        }
+    }
+    out
+}
