@@ -493,12 +493,23 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
                 gopts.files_only = true;
                 i += 1;
             }
+            "-n" | "--line-number" => {
+                i += 1;
+            }
             "-g" | "--glob" if i + 1 < args.len() => {
                 gopts.glob = args[i + 1].clone();
                 i += 2;
             }
             "-C" | "--context" if i + 1 < args.len() => {
                 gopts.context = args[i + 1].parse().unwrap_or(0);
+                i += 2;
+            }
+            "-A" | "--after-context" if i + 1 < args.len() => {
+                gopts.after_context = args[i + 1].parse().unwrap_or(0);
+                i += 2;
+            }
+            "-B" | "--before-context" if i + 1 < args.len() => {
+                gopts.before_context = args[i + 1].parse().unwrap_or(0);
                 i += 2;
             }
             "-m" | "--limit" if i + 1 < args.len() => {

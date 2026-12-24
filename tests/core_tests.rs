@@ -817,3 +817,64 @@ fn test_audit_p2_batch_flags_and_init_update() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_feedback_regressions_per_step_budget_grep_context_paths_and_find_substring() {
+    let dir = temp_dir("feedback_regressions");
+    let nested = dir.join("src").join("Core").join("Operators");
+    fs::create_dir_all(&nested).unwrap();
+
+    // 1. @grep -A / -B / -C and workspace-relative path prefix
+    let target_file = nested.join("OperatorCallTuner.cs");
+    fs::write(
+        &target_file,
+        "line1_before2\nline2_before1\nline3_MATCH_HERE\nline4_after1\nline5_after2\n",
+    )
+    .unwrap();
+    let other_file = nested.join("LivePreviewEngine.cs");
+    fs::write(&other_file, "class LivePreviewEngine {}\n").unwrap();
+
+    let ctx = ctx_for(&dir);
+
+    let (grep_ab, _, ok) = execute_batch(
+        &ctx,
+        "@grep -A 1 -B 1 MATCH_HERE src/Core/Operators\n@grep MATCH_HERE src/Core/Operators/OperatorCallTuner.cs\n",
+        None,
+    )
+    .unwrap();
+    assert!(ok, "grep -A/-B batch failed: {}", grep_ab);
+    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:2-line2_before1"));
+    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:3:line3_MATCH_HERE"));
+    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:4-line4_after1"));
+    assert!(!grep_ab.contains("line1_before2"));
+    assert!(!grep_ab.contains("line5_after2"));
+    // Single-file grep also preserves workspace-relative directory prefix
+    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:3:line3_MATCH_HERE"));
+
+    // 2. @find bare-word substring matching (case-insensitive) without wildcards or --fuzzy
+    let (find_out, _, ok) = execute_batch(
+        &ctx,
+        "@find LivePreview src\n@find operatorcall src\n",
+        None,
+    )
+    .unwrap();
+    assert!(ok, "find substring batch failed: {}", find_out);
+    assert!(find_out.contains("LivePreviewEngine.cs"));
+    assert!(find_out.contains("OperatorCallTuner.cs"));
+
+    // 3. Per-step 16K budget: two 10K steps must BOTH remain intact (20K total > 16K) without cross-step slicing
+    let big1 = "A".repeat(10_000) + "\nEND_STEP_ONE\n";
+    let big2 = "B".repeat(10_000) + "\nEND_STEP_TWO\n";
+    fs::write(dir.join("big1.txt"), &big1).unwrap();
+    fs::write(dir.join("big2.txt"), &big2).unwrap();
+
+    let (batch_out, _, ok) = execute_batch(&ctx, "@cat big1.txt\n@cat big2.txt\n", None).unwrap();
+    assert!(ok);
+    assert!(batch_out.len() > 20_000, "expected >20K total across two 10K steps, got {}", batch_out.len());
+    assert!(batch_out.contains("END_STEP_ONE"));
+    assert!(batch_out.contains("END_STEP_TWO"));
+    assert!(batch_out.contains("[1] cat big1.txt"));
+    assert!(batch_out.contains("[2] cat big2.txt"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

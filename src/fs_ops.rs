@@ -412,7 +412,15 @@ pub fn find_files(
         let name = entry.file_name().to_string_lossy().to_string();
 
         if !pattern.is_empty() {
-            let matched = glob_match(pattern, &name) || glob_match(pattern, &rel);
+            let has_wildcards =
+                pattern.contains('*') || pattern.contains('?') || pattern.contains('[');
+            let matched = if has_wildcards {
+                glob_match(pattern, &name) || glob_match(pattern, &rel)
+            } else {
+                let pat_l = pattern.to_ascii_lowercase();
+                name.to_ascii_lowercase().contains(&pat_l)
+                    || rel.to_ascii_lowercase().contains(&pat_l)
+            };
             if !matched {
                 continue;
             }
@@ -515,6 +523,8 @@ pub struct GrepOptions {
     pub ignore_case: bool,
     pub fixed: bool,
     pub context: usize,
+    pub before_context: usize,
+    pub after_context: usize,
     pub limit: usize,
     pub files_only: bool,
 }
@@ -528,6 +538,8 @@ impl Default for GrepOptions {
             ignore_case: false,
             fixed: false,
             context: 0,
+            before_context: 0,
+            after_context: 0,
             limit: 200,
             files_only: false,
         }
@@ -546,9 +558,13 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
         )));
     }
 
+    let before_ctx = opts.before_context.max(opts.context);
+    let after_ctx = opts.after_context.max(opts.context);
+    let base_cwd = ctx.effective_cwd();
+
     // Try ripgrep acceleration when available and not in strict symlink sandbox edge cases
-    if ctx.sandbox_root.is_none() && opts.context == 0 {
-        if let Ok(res) = try_ripgrep(&root, opts) {
+    if ctx.sandbox_root.is_none() && before_ctx == 0 && after_ctx == 0 {
+        if let Ok(res) = try_ripgrep(&base_cwd, &root, opts) {
             return Ok(res);
         }
     }
@@ -601,13 +617,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 continue;
             }
         }
-        let rel = if root.is_file() {
-            file.file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| file.display().to_string())
-        } else {
-            rel_display(&root, &file)
-        };
+        let rel = rel_display(&base_cwd, &file);
         if !opts.glob.is_empty() {
             let fname = file
                 .file_name()
@@ -647,16 +657,14 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 }
                 break;
             }
-            if opts.context > 0 {
-                let lo = i.saturating_sub(opts.context);
-                let hi = (i + opts.context + 1).min(lines.len());
+            if before_ctx > 0 || after_ctx > 0 {
+                let lo = i.saturating_sub(before_ctx);
+                let hi = (i + after_ctx + 1).min(lines.len());
                 for j in lo..hi {
                     let sep = if j == i { ':' } else { '-' };
                     text.push_str(&format!("{}:{}{}{}\n", rel, j + 1, sep, lines[j]));
                 }
-                if opts.context > 0 {
-                    text.push_str("--\n");
-                }
+                text.push_str("--\n");
             } else {
                 text.push_str(&format!("{}:{}:{}\n", rel, i + 1, line));
             }
@@ -682,7 +690,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     ))
 }
 
-fn try_ripgrep(root: &Path, opts: &GrepOptions) -> Result<(String, Value), ApiError> {
+fn try_ripgrep(base_cwd: &Path, root: &Path, opts: &GrepOptions) -> Result<(String, Value), ApiError> {
     let mut cmd = Command::new("rg");
     cmd.arg("--json").arg("--no-heading");
     if opts.ignore_case {
@@ -715,14 +723,7 @@ fn try_ripgrep(root: &Path, opts: &GrepOptions) -> Result<(String, Value), ApiEr
         }
         let data = &v["data"];
         let path_str = data["path"]["text"].as_str().unwrap_or("");
-        let rel = if root.is_file() {
-            Path::new(path_str)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path_str.to_string())
-        } else {
-            rel_display(root, Path::new(path_str))
-        };
+        let rel = rel_display(base_cwd, Path::new(path_str));
         let line_no = data["line_number"].as_u64().unwrap_or(0);
         let line_txt = data["lines"]["text"]
             .as_str()

@@ -32,6 +32,10 @@ pub struct BatchStep {
     #[serde(default)]
     pub context: usize,
     #[serde(default)]
+    pub before_context: usize,
+    #[serde(default)]
+    pub after_context: usize,
+    #[serde(default)]
     pub start: Option<usize>,
     #[serde(default)]
     pub end: Option<usize>,
@@ -257,6 +261,14 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
                     }
                     "-C" | "--context" if i + 1 < tokens.len() => {
                         s.context = tokens[i + 1].parse().unwrap_or(0);
+                        i += 2;
+                    }
+                    "-A" | "--after-context" if i + 1 < tokens.len() => {
+                        s.after_context = tokens[i + 1].parse().unwrap_or(0);
+                        i += 2;
+                    }
+                    "-B" | "--before-context" if i + 1 < tokens.len() => {
+                        s.before_context = tokens[i + 1].parse().unwrap_or(0);
                         i += 2;
                     }
                     "-m" | "--limit" if i + 1 < tokens.len() => {

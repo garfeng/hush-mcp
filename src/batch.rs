@@ -6,15 +6,12 @@ use crate::fs_ops::{
     find_files, grep_search, list_dir, merge_split_path_slices, read_file_lines, stat_path,
     sysinfo, which_cmds, GrepOptions,
 };
-use crate::history::{
-    format_truncation_hint, resolve_history_dir, run_history_command, save_history_with_id,
-    truncate_head_tail,
-};
+use crate::history::{run_history_command, truncate_head_tail};
 use crate::map::build_repo_map;
 use crate::project::detect_project;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::record_stat_ext;
-use crate::types::{ExecContext, GlobalOptions, CLIENT_INLINE_CHARS};
+use crate::types::{ExecContext, GlobalOptions};
 use crate::view::parse_view_spec;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -161,6 +158,8 @@ fn run_single_step(
                 ignore_case: s.ignore_case,
                 fixed: s.fixed,
                 context: s.context,
+                before_context: s.before_context,
+                after_context: s.after_context,
                 limit: if s.limit == 0 { 200 } else { s.limit },
                 files_only: s.files_only,
             };
@@ -451,52 +450,11 @@ fn run_batch_shell_step(
 pub fn format_batch_results_with_options(
     results: &[BatchStepResult],
     total_steps: usize,
-    opts: &GlobalOptions,
+    _opts: &GlobalOptions,
 ) -> String {
-    let full = format_batch_results_with_headers(results, total_steps, None);
-    if opts.full_output || opts.raw_output || opts.filter_mode.eq_ignore_ascii_case("raw") {
-        return full;
-    }
-    let max_inline = if opts.max_chars > 0 {
-        opts.max_chars
-    } else {
-        CLIENT_INLINE_CHARS
-    };
-    if full.chars().count() <= max_inline {
-        return full;
-    }
-
-    let hist_hint = if let Ok(dir) = resolve_history_dir(opts) {
-        if let Ok((id, _)) = save_history_with_id(&dir, &full, "batch") {
-            format!("[{}]", format_truncation_hint(&id))
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
-
-    let empty_overrides = vec![String::new(); results.len()];
-    let overhead = format_batch_results_with_headers(results, total_steps, Some(&empty_overrides));
-    let extra = if hist_hint.is_empty() {
-        0
-    } else {
-        hist_hint.chars().count() + 1
-    };
-    let budget = max_inline
-        .saturating_sub(overhead.chars().count())
-        .saturating_sub(extra)
-        .saturating_sub(16)
-        .max(400);
-
-    let outputs: Vec<String> = results.iter().map(|r| r.output.clone()).collect();
-    let budgeted = budget_outputs(&outputs, budget);
-    let mut formatted = format_batch_results_with_headers(results, total_steps, Some(&budgeted));
-    if !hist_hint.is_empty() {
-        formatted.push_str(&hist_hint);
-        formatted.push('\n');
-    }
-    formatted
+    // Each step already enforces its own independent 16K (or max_chars) budget and
+    // archives its own history_id via process_output(); do not re-slice across step boundaries.
+    format_batch_results_with_headers(results, total_steps, None)
 }
 
 fn format_batch_results_with_headers(
