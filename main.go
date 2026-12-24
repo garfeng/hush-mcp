@@ -40,6 +40,7 @@ const (
 	topCmdInit       = "init"
 	topCmdStats      = "stats"
 	topCmdFilter     = "filter"
+	topCmdMCP        = "mcp"
 	topCmdExec       = "exec"
 	topCmdRun        = "run"
 )
@@ -55,6 +56,7 @@ func init() {
 		topCmdInit:       cmdInit,
 		topCmdStats:      cmdStats,
 		topCmdFilter:     cmdFilter,
+		topCmdMCP:        cmdMCP,
 	}
 }
 
@@ -394,6 +396,8 @@ Options (before command): --full (disable denoising/truncation), --readonly, --m
            --shell pwsh|powershell|cmd, --job-timeout SEC, --env K=V, --text, --json
 Batch/Cfg: lsh batch [--full] [--json] (stdin @directives) | lsh init --target <agent>
            lsh filter test|install ... | lsh stats [--days N] [--json]
+MCP:       lsh mcp [--readonly] [--root DIR] | lsh mcp --http <addr> --root <dir> --public-url <https://...>
+           lsh mcp clients [list | revoke <client_id|all>]
 Files:     lsh tree [dir] | ls [path] | find [--fuzzy Q] [-t file|dir|any] [-d N] [glob] [dir]
            lsh cat <file[:start-end]> | head -n N <file> | tail -n N <file> | grep [-i] [-l] [-F] <pattern> <dir>
            lsh patch [--dry-run] [-R] [--file diff] (atomic git apply) | rm/cp/mv/mkdir
@@ -473,6 +477,9 @@ Built-in local commands:
   batch [--full] [--json] '<@script>'            1-call single-line read/exec pipeline (no batch writes)
   init --target <agent> [--dry-run]              inject compact rule (claude|cursor|codex|antigravity|gemini|print)
   stats [--days N] [--json]                      show token savings, turns saved, and top denoised commands
+  mcp [--readonly] [--root DIR]                  run local stdio MCP server (5 orthogonal tools, zero network)
+  mcp --http <addr> --root <dir> --public-url <https://...>  run remote Streamable HTTP MCP + OAuth 2.1 server
+  mcp clients [list | revoke <client_id|all>]    list or revoke persisted MCP OAuth clients
   filter test <script.js> [--cmd C] [--exit-code N] [--file F]  test custom JS output filter
   filter install [file.js|file.toml...] [--from DIR] [--force]  install filters to ~/.lsh/filters/
   patch [--dry-run] [-R] [--3way] [--file F]     atomic unified diff apply via git apply (--check first)
