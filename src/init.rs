@@ -1,5 +1,4 @@
 use crate::error::ApiError;
-use crate::jsfilter::sync_bundled_filters_to_user;
 use crate::types::ExecContext;
 use serde_json::{json, Value};
 use std::fs;
@@ -55,21 +54,10 @@ pub fn run_init(
 
     let dest: PathBuf = ctx.resolve_path(rel_dest)?;
     if dry_run {
-        let copied = sync_bundled_filters_to_user(true).unwrap_or_default();
-        let filter_note = if copied.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "[dry-run] would copy {} filter(s) to ~/.lsh/filters/ (without overwriting): {}\n",
-                copied.len(),
-                copied.join(", ")
-            )
-        };
         let msg = format!(
-            "[dry-run] would write {} ({} lines)\n{}{}",
+            "[dry-run] would write {} ({} lines)\n{}",
             dest.display(),
             AGENT_RULE_CARD.lines().count(),
-            filter_note,
             AGENT_RULE_CARD
         );
         return Ok((
@@ -79,7 +67,6 @@ pub fn run_init(
                 "path": dest.display().to_string(),
                 "dry_run": true,
                 "lines": AGENT_RULE_CARD.lines().count(),
-                "filters_copied": copied,
             }),
         ));
     }
@@ -99,21 +86,10 @@ pub fn run_init(
     };
     fs::write(&dest, updated.as_bytes())?;
 
-    let copied = sync_bundled_filters_to_user(false)?;
-    let filter_note = if copied.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "copied {} default filter(s) to ~/.lsh/filters/: {}\n",
-            copied.len(),
-            copied.join(", ")
-        )
-    };
     let msg = format!(
-        "initialized {} ({} lines)\n{}",
+        "initialized {} ({} lines)\n",
         dest.display(),
-        AGENT_RULE_CARD.lines().count(),
-        filter_note
+        AGENT_RULE_CARD.lines().count()
     );
     Ok((
         msg,
@@ -122,7 +98,6 @@ pub fn run_init(
             "path": dest.display().to_string(),
             "dry_run": false,
             "lines": AGENT_RULE_CARD.lines().count(),
-            "filters_copied": copied,
         }),
     ))
 }

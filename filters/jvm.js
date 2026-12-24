@@ -1,4 +1,5 @@
 function match(ctx) {
+  if (ctx.builtin) return false;
   return /(?:^|[\s/\\])(?:mvn|mvnw|gradle|gradlew)(?:\.cmd|\.bat)?(?:\s|$)/i.test(ctx.cmd);
 }
 

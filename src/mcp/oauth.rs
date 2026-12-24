@@ -218,6 +218,17 @@ impl McpOAuthServer {
                 json!({"error": "unsupported_operation", "error_description": "external OIDC mode does not support local registration"}),
             ));
         }
+        if !self.handshake.is_open() {
+            self.audit.log(McpAuditEvent {
+                event: "oauth_register_denied_window_closed".to_string(),
+                denied_reason: "pairing window is closed".to_string(),
+                ..Default::default()
+            });
+            return Err((
+                403,
+                json!({"error": "access_denied", "error_description": "pairing window is closed; run 'wait handshake' in the lsh mcp terminal first"}),
+            ));
+        }
         let redirect_uris: Vec<String> = req
             .get("redirect_uris")
             .and_then(|v| v.as_array())
@@ -280,6 +291,17 @@ impl McpOAuthServer {
         &self,
         params: &HashMap<String, String>,
     ) -> Result<String, (u16, String)> {
+        if !self.handshake.is_open() {
+            self.audit.log(McpAuditEvent {
+                event: "oauth_authorize_denied_window_closed".to_string(),
+                denied_reason: "pairing window is closed".to_string(),
+                ..Default::default()
+            });
+            return Err((
+                403,
+                "Pairing window is closed. Run 'wait handshake' in the lsh mcp terminal first.".to_string(),
+            ));
+        }
         let client_id = params.get("client_id").map(|s| s.trim()).unwrap_or("");
         let redirect_uri = params.get("redirect_uri").map(|s| s.trim()).unwrap_or("");
         let response_type = params.get("response_type").map(|s| s.trim()).unwrap_or("");

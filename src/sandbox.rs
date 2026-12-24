@@ -329,11 +329,14 @@ impl McpExecPolicy {
         if self.is_empty() {
             return Ok(());
         }
-        let lower = command.trim().to_ascii_lowercase();
-        let first_word = extract_first_command_token(&lower);
+        let trimmed = command.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let segments = split_shell_segments(&lower);
 
         for d in &self.deny {
-            if matches_policy_entry(&lower, &first_word, d) {
+            if matches_policy_entry(&lower, d)
+                || segments.iter().any(|seg| matches_policy_entry(seg, d))
+            {
                 return Err(ApiError::new(
                     "POLICY_DENIED",
                     format!("command blocked by exec_deny rule '{}'", d),
@@ -341,11 +344,17 @@ impl McpExecPolicy {
             }
         }
         if !self.allow.is_empty() {
-            let allowed = self
+            let full_regex_allowed = self
                 .allow
                 .iter()
-                .any(|a| matches_policy_entry(&lower, &first_word, a));
-            if !allowed {
+                .filter(|a| is_regex_rule(a))
+                .any(|a| matches_policy_entry(&lower, a));
+            let all_segments_allowed = !segments.is_empty()
+                && segments
+                    .iter()
+                    .all(|seg| self.allow.iter().any(|a| matches_policy_entry(seg, a)));
+            if !full_regex_allowed && !all_segments_allowed {
+                let first_word = extract_first_command_token(&lower);
                 return Err(ApiError::new(
                     "POLICY_DENIED",
                     format!(
@@ -357,6 +366,66 @@ impl McpExecPolicy {
         }
         Ok(())
     }
+}
+
+fn is_regex_rule(rule: &str) -> bool {
+    rule.chars()
+        .any(|c| matches!(c, '^' | '$' | '\\' | '(' | ')' | '[' | ']' | '|' | '+' | '?' | '.'))
+}
+
+fn split_shell_segments(cmd: &str) -> Vec<String> {
+    let mut segs = Vec::new();
+    let mut cur = String::new();
+    let bytes = cmd.as_bytes();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' && !in_double {
+            in_single = !in_single;
+            cur.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+            cur.push(b as char);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if b == b';' || b == b'\n' || b == b'\r' {
+                let t = cur.trim().to_string();
+                if !t.is_empty() {
+                    segs.push(t);
+                }
+                cur.clear();
+                i += 1;
+                continue;
+            }
+            if b == b'|' || b == b'&' {
+                let t = cur.trim().to_string();
+                if !t.is_empty() {
+                    segs.push(t);
+                }
+                cur.clear();
+                if i + 1 < bytes.len() && bytes[i + 1] == b {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        cur.push(b as char);
+        i += 1;
+    }
+    let t = cur.trim().to_string();
+    if !t.is_empty() {
+        segs.push(t);
+    }
+    segs
 }
 
 fn extract_first_command_token(cmd: &str) -> String {
@@ -373,14 +442,20 @@ fn extract_first_command_token(cmd: &str) -> String {
         .to_string()
 }
 
-fn matches_policy_entry(full_lower: &str, first_word: &str, rule: &str) -> bool {
+fn matches_policy_entry(cmd_lower: &str, rule: &str) -> bool {
     if rule == "*" {
         return true;
     }
-    if rule.contains(' ') {
-        return full_lower == rule || full_lower.starts_with(&format!("{} ", rule));
+    if is_regex_rule(rule) {
+        if let Ok(re) = regex_lite::Regex::new(&format!("(?i){}", rule)) {
+            return re.is_match(cmd_lower);
+        }
     }
-    first_word == rule || full_lower == rule || full_lower.starts_with(&format!("{} ", rule))
+    let first_word = extract_first_command_token(cmd_lower);
+    if rule.contains(' ') {
+        return cmd_lower == rule || cmd_lower.starts_with(&format!("{} ", rule));
+    }
+    first_word == rule || cmd_lower == rule || cmd_lower.starts_with(&format!("{} ", rule))
 }
 
 /// Minimal parser for `[mcp]` section `exec_allow = [...]` and `exec_deny = [...]` in `.lsh.toml`.

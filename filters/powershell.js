@@ -1,4 +1,5 @@
 function match(ctx) {
+  if (ctx.builtin) return false;
   return /(?:^|[\s/\\])(?:pwsh|powershell)(?:\.exe)?(?:\s|$)|\.ps1(?:\s|$)/i.test(ctx.cmd);
 }
 

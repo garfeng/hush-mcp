@@ -1,4 +1,5 @@
 function match(ctx) {
+  if (ctx.builtin) return false;
   return /(?:^|[\s/\\])(?:tsc|jest|vitest|(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:test|build)|(?:vite|next)\s+build)(?:\s|$)/i.test(ctx.cmd);
 }
 

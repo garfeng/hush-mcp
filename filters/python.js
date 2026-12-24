@@ -1,4 +1,5 @@
 function match(ctx) {
+  if (ctx.builtin) return false;
   return /(?:^|[\s/\\])(?:pytest(?:\.exe)?|python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+-m\s+(?:pytest|unittest))(?:\s|$)/i.test(ctx.cmd);
 }
 

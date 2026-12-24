@@ -1,4 +1,5 @@
 function match(ctx) {
+  if (ctx.builtin) return false;
   return /(?:^|[\s/\\])(dotnet(?:\.exe)?\s+(build|test|publish|restore)|msbuild(?:\.exe)?)(?:\s|$)/i.test(ctx.cmd);
 }
 

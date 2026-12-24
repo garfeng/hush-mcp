@@ -729,6 +729,7 @@ pub struct HttpAppState {
     pub audit: Arc<McpAuditLogger>,
     pub sessions: Mutex<HashSet<String>>,
     pub allowed_origins: Vec<String>,
+    pub trust_reverse_proxy: bool,
     pub rate_limiter: RateLimiter,
     pub concurrency: Arc<Semaphore>,
 }
@@ -818,6 +819,7 @@ pub fn create_http_state(
         audit,
         sessions: Mutex::new(HashSet::new()),
         allowed_origins: cfg.allowed_origins.clone(),
+        trust_reverse_proxy: cfg.trust_reverse_proxy,
         rate_limiter: RateLimiter::new(cfg.rate_limit_rpm),
         concurrency: Arc::new(Semaphore::new(cfg.max_concurrent.max(1))),
     }))
@@ -1018,12 +1020,14 @@ fn run_repl_loop(state: Arc<HttpAppState>) {
 // Axum Handlers
 // ============================================================================
 
-fn extract_client_ip(headers: &HeaderMap, extensions: &Extensions) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff.split(',').next() {
-            let t = first.trim();
-            if !t.is_empty() {
-                return t.to_string();
+fn extract_client_ip(headers: &HeaderMap, extensions: &Extensions, trust_reverse_proxy: bool) -> String {
+    if trust_reverse_proxy {
+        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            if let Some(first) = xff.split(',').next() {
+                let t = first.trim();
+                if !t.is_empty() {
+                    return t.to_string();
+                }
             }
         }
     }
@@ -1126,8 +1130,17 @@ async fn well_known_asm(State(state): State<Arc<HttpAppState>>) -> Response {
 
 async fn oauth_register(
     State(state): State<Arc<HttpAppState>>,
+    headers: HeaderMap,
+    extensions: Extensions,
     Json(body): Json<Value>,
 ) -> Response {
+    if !check_origin(&state, &headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "invalid_origin"}))).into_response();
+    }
+    let ip = extract_client_ip(&headers, &extensions, state.trust_reverse_proxy);
+    if !state.rate_limiter.allow(&ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "rate_limited"}))).into_response();
+    }
     let Some(oauth) = &state.oauth else {
         return (StatusCode::NOT_FOUND, "OAuth not enabled").into_response();
     };
@@ -1143,8 +1156,17 @@ async fn oauth_register(
 
 async fn oauth_authorize_get(
     State(state): State<Arc<HttpAppState>>,
+    headers: HeaderMap,
+    extensions: Extensions,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
+    if !check_origin(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "disallowed Origin header").into_response();
+    }
+    let ip = extract_client_ip(&headers, &extensions, state.trust_reverse_proxy);
+    if !state.rate_limiter.allow(&ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
     let Some(oauth) = &state.oauth else {
         return (StatusCode::NOT_FOUND, "OAuth not enabled").into_response();
     };
@@ -1164,10 +1186,16 @@ async fn oauth_authorize_post(
     extensions: Extensions,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    if !check_origin(&state, &headers) {
+        return (StatusCode::FORBIDDEN, "disallowed Origin header").into_response();
+    }
     let Some(oauth) = &state.oauth else {
         return (StatusCode::NOT_FOUND, "OAuth not enabled").into_response();
     };
-    let ip = extract_client_ip(&headers, &extensions);
+    let ip = extract_client_ip(&headers, &extensions, state.trust_reverse_proxy);
+    if !state.rate_limiter.allow(&ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+    }
     match oauth.handle_authorize_post(&form, &ip) {
         Ok(redir) => Redirect::to(&redir).into_response(),
         Err((code, msg)) => (
@@ -1184,10 +1212,16 @@ async fn oauth_token(
     extensions: Extensions,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
+    if !check_origin(&state, &headers) {
+        return (StatusCode::FORBIDDEN, Json(json!({"error": "invalid_origin"}))).into_response();
+    }
     let Some(oauth) = &state.oauth else {
         return (StatusCode::NOT_FOUND, "OAuth not enabled").into_response();
     };
-    let ip = extract_client_ip(&headers, &extensions);
+    let ip = extract_client_ip(&headers, &extensions, state.trust_reverse_proxy);
+    if !state.rate_limiter.allow(&ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, Json(json!({"error": "rate_limited"}))).into_response();
+    }
     match oauth.handle_token(&form, &ip) {
         Ok(val) => (StatusCode::OK, Json(val)).into_response(),
         Err((code, err)) => (
@@ -1204,7 +1238,7 @@ async fn mcp_post(
     extensions: Extensions,
     Json(req): Json<Value>,
 ) -> Response {
-    let ip = extract_client_ip(&headers, &extensions);
+    let ip = extract_client_ip(&headers, &extensions, state.trust_reverse_proxy);
     if !check_origin(&state, &headers) {
         state.audit.log(McpAuditEvent {
             event: "origin_rejected".to_string(),
@@ -1271,7 +1305,7 @@ async fn mcp_get(
     headers: HeaderMap,
     extensions: Extensions,
 ) -> Response {
-    let ip = extract_client_ip(&headers, &extensions);
+    let ip = extract_client_ip(&headers, &extensions, state.trust_reverse_proxy);
     if !check_origin(&state, &headers) {
         return (StatusCode::FORBIDDEN, "disallowed Origin").into_response();
     }
@@ -1296,7 +1330,7 @@ async fn mcp_delete(
     headers: HeaderMap,
     extensions: Extensions,
 ) -> Response {
-    let ip = extract_client_ip(&headers, &extensions);
+    let ip = extract_client_ip(&headers, &extensions, state.trust_reverse_proxy);
     if !check_origin(&state, &headers) {
         return (StatusCode::FORBIDDEN, "disallowed Origin").into_response();
     }

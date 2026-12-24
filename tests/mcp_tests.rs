@@ -254,6 +254,51 @@ async fn test_mcp_oauth_full_flow_persistence_restart_revoke_and_guardrails() {
     assert_eq!(r_unauth.status(), StatusCode::UNAUTHORIZED);
     assert!(r_unauth.headers().contains_key("www-authenticate"));
 
+    // Pairing window is CLOSED: /oauth/register and GET /oauth/authorize must both return 403.
+    let r_reg_closed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "client_name": "Test Client",
+                        "redirect_uris": [redir_uri]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_reg_closed.status(), StatusCode::FORBIDDEN);
+
+    let r_auth_closed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/oauth/authorize?response_type=code&client_id=x")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_auth_closed.status(), StatusCode::FORBIDDEN);
+
+    assert!(is_wait_handshake_alias("wait hand shape"));
+    assert!(is_wait_handshake_alias("wait_handshake"));
+    let repl_out = handle_repl_command(&state, "wait handshake");
+    assert!(repl_out.contains("One-time Handshake Key:"));
+    let hs_key = repl_out
+        .split("One-time Handshake Key:")
+        .nth(1)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(state.handshake.is_open());
+
     let r_reg = app
         .clone()
         .oneshot(
@@ -275,18 +320,6 @@ async fn test_mcp_oauth_full_flow_persistence_restart_revoke_and_guardrails() {
     assert_eq!(r_reg.status(), StatusCode::CREATED);
     let reg: Value = serde_json::from_str(&body_string(r_reg).await).unwrap();
     let client_id = reg["client_id"].as_str().unwrap().to_string();
-
-    assert!(is_wait_handshake_alias("wait hand shape"));
-    assert!(is_wait_handshake_alias("wait_handshake"));
-    let repl_out = handle_repl_command(&state, "wait handshake");
-    assert!(repl_out.contains("One-time Handshake Key:"));
-    let hs_key = repl_out
-        .split("One-time Handshake Key:")
-        .nth(1)
-        .unwrap()
-        .trim()
-        .to_string();
-    assert!(state.handshake.is_open());
 
     let verifier = "a".repeat(64);
     let challenge = compute_pkce_s256(&verifier);

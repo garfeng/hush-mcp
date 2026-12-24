@@ -1,4 +1,5 @@
 function match(ctx) {
+  if (ctx.builtin) return false;
   return /(?:^|[\s/\\])go(?:\.exe)?\s+(build|test|vet|run)(?:\s|$)/i.test(ctx.cmd);
 }
 

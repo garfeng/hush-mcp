@@ -98,13 +98,21 @@ pub fn exec_shell_raw(
 
     let mut cmd = match shell.as_str() {
         "pwsh" => {
+            let wrapped = format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [Console]::OutputEncoding; {}; if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}",
+                req.command
+            );
             let mut c = Command::new("pwsh");
-            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &req.command]);
+            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &wrapped]);
             c
         }
         "powershell" => {
+            let wrapped = format!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [Console]::OutputEncoding; {}; if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}",
+                req.command
+            );
             let mut c = Command::new("powershell");
-            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &req.command]);
+            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &wrapped]);
             c
         }
         "cmd" => {

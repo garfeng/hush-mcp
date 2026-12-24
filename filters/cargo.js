@@ -1,4 +1,5 @@
 function match(ctx) {
+  if (ctx.builtin) return false;
   return /(?:^|[\s/\\])cargo(?:\.exe)?\s+(build|test|check|clippy|run)(?:\s|$)/i.test(ctx.cmd);
 }
 

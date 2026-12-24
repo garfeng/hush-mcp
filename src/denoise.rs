@@ -345,8 +345,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
     let emitted_lines = text.lines().count();
     let compressed = truncated
         || emitted_lines < raw_line_count
-        || text.trim_end() != combined.trim_end()
-        || (!req.builtin && text.len() < raw_bytes);
+        || text.trim_end() != combined.trim_end();
 
     let is_generic_fallback = filter_name == "default.js" || filter_name == "fallback";
     let custom_rule_matched = !is_generic_fallback && filter_name != "builtin.js";
