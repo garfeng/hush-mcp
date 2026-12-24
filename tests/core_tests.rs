@@ -328,15 +328,45 @@ fn test_batch_dsl_and_execution() {
 
 #[test]
 fn test_denoise_layers_and_quickjs_sandbox() {
+    use lsh::denoise::{process_output, OutputRequest};
+    use lsh::jsfilter::{collect_js_filters, parse_js_filter_priority};
+
     let dir = temp_dir("denoise");
     assert_eq!(strip_ansi("\x1b[31mERROR\x1b[0m"), "ERROR");
     assert_eq!(normalize_cr_overwrites("10%\r50%\r100% done"), "100% done");
 
+    // All 10 embedded JS filters present (8 language + builtin.js + default.js)
+    assert_eq!(EMBEDDED_JS_FILTERS.len(), 10);
+
+    // Priority parsing & chain ordering: positive > default (0) > builtin.js (-999999) > default.js (-1000000)
+    assert_eq!(parse_js_filter_priority("const priority = 100;"), 100);
+    assert_eq!(parse_js_filter_priority("// @priority -50\nfunction match() {}"), -50);
+    assert_eq!(parse_js_filter_priority("const priority = -Infinity;"), i64::MIN);
+    assert_eq!(parse_js_filter_priority("function match() { return false; }"), 0);
+
+    let filters_dir = dir.join(".lsh").join("filters");
+    fs::create_dir_all(&filters_dir).unwrap();
     fs::write(
-        dir.join(".lsh.toml"),
-        "[[filter]]\nname = \"mytool\"\ncmd = \"^mytool\"\ndrop = [\"^DEBUG:\"]\n",
+        filters_dir.join("mytool.js"),
+        r#"const priority = 50;
+function match(ctx) { return /^mytool\b/.test(ctx.cmd); }
+function filter(ctx) {
+    var kept = ctx.lines.filter(function(l) { return !/^DEBUG:/.test(l); });
+    return { text: kept.join("\n"), summary: "mytool filtered" };
+}
+"#,
     )
     .unwrap();
+
+    let collected = collect_js_filters(&dir);
+    assert_eq!(collected[0].name, "mytool.js");
+    assert_eq!(collected[0].priority, 50);
+    let builtin_pos = collected.iter().position(|f| f.name == "builtin.js").unwrap();
+    let default_pos = collected.iter().position(|f| f.name == "default.js").unwrap();
+    assert!(builtin_pos < default_pos);
+    assert_eq!(collected[builtin_pos].priority, -999999);
+    assert_eq!(collected[default_pos].priority, -1000000);
+
     let res = denoise_command_output(
         "mytool build",
         "DEBUG: noisy line\nINFO: real output\n",
@@ -349,9 +379,7 @@ fn test_denoise_layers_and_quickjs_sandbox() {
     );
     assert!(!res.text.contains("DEBUG: noisy"));
     assert!(res.text.contains("INFO: real output"));
-
-    // All 8 embedded JS filters present
-    assert_eq!(EMBEDDED_JS_FILTERS.len(), 8);
+    assert_eq!(res.filter_name, "mytool.js");
 
     let combined = "   Compiling demo v0.1.0\nrunning 2 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
     let js_in = JsFilterInput {
@@ -363,6 +391,8 @@ fn test_denoise_layers_and_quickjs_sandbox() {
         cwd: dir.display().to_string(),
         exit_code: 0,
         duration_ms: 42,
+        builtin: false,
+        max_chars: 16384,
     };
     let out = run_js_filters(&js_in, &dir);
     assert!(out.is_some());
@@ -394,49 +424,114 @@ function filter(ctx) {
     let (inst_txt, _) = cmd_filter_install(&custom_js, true, &dir).unwrap();
     assert!(inst_txt.contains("custom.js"));
     assert!(dir.join(".lsh").join("filters").join("custom.js").exists());
-    // Remove catch-all custom.js before testing generic fallback + TOML rule
     let _ = fs::remove_file(dir.join(".lsh").join("filters").join("custom.js"));
 
-    // Small (<16K) output compressed by generic filter MUST archive history and include both
+    // Small (<16K) output compressed by default.js MUST archive history and include both
     // the exact history_id and the `.lsh/filters/<cmd>.js` hint.
     let mut h_opts = GlobalOptions::default();
     h_opts.history_dir = dir.join("hist").display().to_string();
     let small_noisy = "repeat line\nrepeat line\nrepeat line\nrepeat line\nfinal ok\n";
-    let (gen_res, gen_hid) = lsh::denoise::denoise_with_history(
-        "weirdtool run",
-        small_noisy,
-        "",
-        &dir.display().to_string(),
-        0,
-        12,
-        &h_opts,
-        "cli",
-        16384,
-    );
+    let gen_res = process_output(OutputRequest {
+        command: "weirdtool run",
+        stdout: small_noisy,
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 12,
+        builtin: false,
+        opts: &h_opts,
+        source_tag: "cli",
+        record_stats: false,
+    });
     assert!(gen_res.compressed);
     assert!(!gen_res.custom_rule_matched);
-    assert_eq!(gen_hid.len(), 22);
-    assert!(gen_res.text.contains(&gen_hid));
+    assert_eq!(gen_res.filter_name, "default.js");
+    assert_eq!(gen_res.history_id.len(), 22);
+    assert!(gen_res.text.contains(&gen_res.history_id));
     assert!(gen_res.text.contains(".lsh/filters/weirdtool-run.js"));
-    let (full_back, _) = run_history_command(&h_opts, &["full".into(), gen_hid]).unwrap();
+    let (full_back, _) = run_history_command(&h_opts, &["full".into(), gen_res.history_id]).unwrap();
     assert!(full_back.contains("repeat line\nrepeat line\nrepeat line\nrepeat line"));
 
-    // Small (<16K) output compressed by a custom filter MUST also archive history & emit hint.
-    let (cust_res, cust_hid) = lsh::denoise::denoise_with_history(
-        "mytool build",
-        "DEBUG: noisy line\nINFO: real output\n",
-        "",
-        &dir.display().to_string(),
-        0,
-        10,
-        &h_opts,
-        "cli",
-        16384,
-    );
+    // Custom JS filter compression also archives history & emits single-line footer without generic hint
+    let cust_res = process_output(OutputRequest {
+        command: "mytool build",
+        stdout: "DEBUG: noisy line\nINFO: real output\n",
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 10,
+        builtin: false,
+        opts: &h_opts,
+        source_tag: "cli",
+        record_stats: false,
+    });
     assert!(cust_res.compressed);
     assert!(cust_res.custom_rule_matched);
-    assert_eq!(cust_hid.len(), 22);
-    assert!(cust_res.text.contains(&cust_hid));
+    assert_eq!(cust_res.history_id.len(), 22);
+    assert!(cust_res.text.contains(&cust_res.history_id));
+    assert!(!cust_res.text.contains(".lsh/filters/mytool-build.js"));
+
+    // >16K distinct output is truncated inside default.js via lsh.truncate and bypassed by --full
+    let huge: String = (0..1200)
+        .map(|i| format!("row {:04}: payload_0123456789abcdef\n", i))
+        .collect(); // >38KB of distinct lines
+    let trunc_res = process_output(OutputRequest {
+        command: "dump big",
+        stdout: &huge,
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 5,
+        builtin: false,
+        opts: &h_opts,
+        source_tag: "cli",
+        record_stats: false,
+    });
+    assert!(trunc_res.truncated);
+    assert_eq!(trunc_res.history_id.len(), 22);
+    assert!(trunc_res.text.contains("[truncated ->"));
+
+    let mut full_opts = h_opts.clone();
+    full_opts.full_output = true;
+    let bypass_res = process_output(OutputRequest {
+        command: "mytool build",
+        stdout: &huge,
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 5,
+        builtin: false,
+        opts: &full_opts,
+        source_tag: "cli",
+        record_stats: false,
+    });
+    assert!(!bypass_res.truncated);
+    assert!(!bypass_res.compressed);
+    assert_eq!(bypass_res.filter_name, "raw");
+    assert_eq!(bypass_res.text.len(), huge.len());
+
+    // Built-in commands (including batch @cat) run through the SAME JS filter chain!
+    fs::write(
+        filters_dir.join("cat.js"),
+        r#"const priority = 10;
+function match(ctx) { return ctx.builtin && /^cat\b/.test(ctx.cmd); }
+function filter(ctx) {
+    var kept = ctx.lines.filter(function(l) { return l.indexOf("SECRET_NOISE") < 0; });
+    return { text: kept.join("\n"), summary: "cat denoised" };
+}
+"#,
+    )
+    .unwrap();
+    fs::write(dir.join("doc1.txt"), "keep_a\nSECRET_NOISE_1\nkeep_b\n").unwrap();
+    fs::write(dir.join("doc2.txt"), "keep_c\nSECRET_NOISE_2\nkeep_d\n").unwrap();
+    let batch_ctx = ctx_for(&dir);
+    let (batch_out, _, batch_ok) =
+        execute_batch(&batch_ctx, "@cat doc1.txt\n@cat doc2.txt\n", None).unwrap();
+    assert!(batch_ok);
+    assert!(batch_out.contains("keep_a"));
+    assert!(batch_out.contains("keep_c"));
+    assert!(!batch_out.contains("SECRET_NOISE_1"));
+    assert!(!batch_out.contains("SECRET_NOISE_2"));
 
     let _ = fs::remove_dir_all(&dir);
 }

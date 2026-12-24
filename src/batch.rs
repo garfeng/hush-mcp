@@ -1,14 +1,14 @@
 use crate::batch_dsl::{parse_batch_input, BatchStep};
 use crate::ctx::build_workspace_ctx;
-use crate::denoise::{denoise_with_history, detect_misplaced_view_flag_hint};
+use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
 use crate::fs_ops::{
     find_files, grep_search, list_dir, merge_split_path_slices, read_file_lines, stat_path,
     sysinfo, tree_dir, which_cmds, GrepOptions,
 };
 use crate::history::{
-    apply_client_output_policy, combine_client_output, format_truncation_hint, resolve_history_dir,
-    run_history_command, save_history_with_id, truncate_head_tail,
+    format_truncation_hint, resolve_history_dir, run_history_command, save_history_with_id,
+    truncate_head_tail,
 };
 use crate::map::build_repo_map;
 use crate::project::detect_project;
@@ -263,6 +263,48 @@ fn run_single_step(
             res.error = format!("unsupported batch op '{}'", op);
         }
     }
+
+    // Route every built-in batch step (except `history`) through the exact same JS filter pipeline
+    if res.ok && op != "history" && !res.output.is_empty() {
+        let mut step_opts = ctx.opts.clone();
+        if s.full {
+            step_opts.full_output = true;
+        }
+        if s.raw {
+            step_opts.raw_output = true;
+        }
+        if s.max_chars > 0 {
+            step_opts.max_chars = s.max_chars;
+        }
+        if let Some(vo) = s.view_opts {
+            if vo.active() {
+                step_opts.view = vo;
+            }
+        } else if !s.view.is_empty() {
+            if let Ok(parsed) = parse_view_spec(&s.view) {
+                step_opts.view = parsed;
+            }
+        }
+        let cwd_str = ctx.effective_cwd().display().to_string();
+        let processed = process_output(OutputRequest {
+            command: &res.summary,
+            stdout: &res.output,
+            stderr: "",
+            cwd: &cwd_str,
+            exit_code: 0,
+            duration_ms: res.duration_ms,
+            builtin: true,
+            opts: &step_opts,
+            source_tag: "batch",
+            record_stats: false,
+        });
+        res.raw_bytes = processed.raw_bytes;
+        res.truncated = processed.truncated;
+        res.history_id = processed.history_id;
+        res.output = processed.text;
+    } else {
+        res.raw_bytes = res.output.len();
+    }
     res
 }
 
@@ -325,7 +367,7 @@ fn run_batch_shell_step(
         },
     };
 
-    let mut data = match exec_shell_raw(ctx, &req, cancel) {
+    let data = match exec_shell_raw(ctx, &req, cancel) {
         Ok(d) => d,
         Err(e) => {
             res.error = e.to_string();
@@ -348,9 +390,7 @@ fn run_batch_shell_step(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let combined = combine_client_output(&raw_stdout, &raw_stderr);
     res.duration_ms = duration_ms;
-    res.raw_bytes = combined.len();
 
     let label: String = if command_text.chars().count() > 60 {
         format!("{}...", command_text.chars().take(57).collect::<String>())
@@ -361,6 +401,9 @@ fn run_batch_shell_step(
     let mut step_opts = ctx.opts.clone();
     if s.full {
         step_opts.full_output = true;
+    }
+    if s.raw {
+        step_opts.raw_output = true;
     }
     if s.max_chars > 0 {
         step_opts.max_chars = s.max_chars;
@@ -375,73 +418,30 @@ fn run_batch_shell_step(
         }
     }
 
-    if step_opts.view.active() || step_opts.full_output || s.raw || step_opts.max_chars > 0 {
-        let _ = apply_client_output_policy(&step_opts, &mut data);
-        res.ok = exit_code == 0;
-        res.truncated = data
-            .get("truncated")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        res.history_id = data
-            .get("history_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        res.summary = format!("run `{}`: exit={}", label, exit_code);
-        let mut out = combine_client_output(
-            data.get("stdout").and_then(|v| v.as_str()).unwrap_or(""),
-            data.get("stderr").and_then(|v| v.as_str()).unwrap_or(""),
-        )
-        .trim()
-        .to_string();
-        if let Some(hint) = data.get("truncation_hint").and_then(|v| v.as_str()) {
-            if !hint.is_empty() {
-                out.push_str(&format!("\n[{}]", hint));
-            }
-        }
-        res.output = out;
-        if !res.ok && res.output.is_empty() {
-            res.error = format!("exit={}", exit_code);
-        }
-        return res;
-    }
-
-    // 3-layer denoising pipeline
-    let max_inline = if step_opts.max_chars > 0 {
-        step_opts.max_chars
-    } else {
-        CLIENT_INLINE_CHARS
-    };
     let cwd_str = data
         .get("cwd")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let (mut den, history_id) = denoise_with_history(
-        &command_text,
-        &raw_stdout,
-        &raw_stderr,
-        &cwd_str,
+    let processed = process_output(OutputRequest {
+        command: &command_text,
+        stdout: &raw_stdout,
+        stderr: &raw_stderr,
+        cwd: &cwd_str,
         exit_code,
         duration_ms,
-        &step_opts,
-        "batch",
-        max_inline,
-    );
-    let hint = detect_misplaced_view_flag_hint(&command_text, exit_code);
-    if !hint.is_empty() {
-        if !den.text.is_empty() {
-            den.text.push('\n');
-        }
-        den.text.push_str(&hint);
-    }
+        builtin: false,
+        opts: &step_opts,
+        source_tag: "batch",
+        record_stats: false,
+    });
 
     res.ok = exit_code == 0;
-    res.truncated = den.truncated;
-    res.history_id = history_id;
-    res.raw_bytes = combined.len();
-    res.summary = format!("run `{}`: {}", label, den.summary);
-    res.output = den.text;
+    res.truncated = processed.truncated;
+    res.history_id = processed.history_id;
+    res.raw_bytes = processed.raw_bytes;
+    res.summary = format!("run `{}`: {}", label, processed.summary);
+    res.output = processed.text;
     if !res.ok && res.output.is_empty() {
         res.error = format!("exit={}", exit_code);
     }

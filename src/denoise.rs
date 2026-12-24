@@ -3,12 +3,10 @@ use crate::history::{
     truncate_head_tail,
 };
 use crate::jsfilter::{run_js_filters, JsFilterInput};
-use crate::sandbox::parse_toml_string_array;
-use crate::types::{home_dir, GlobalOptions};
+use crate::stats::record_stat_ext;
+use crate::types::{GlobalOptions, CLIENT_INLINE_CHARS};
+use crate::view::apply_view;
 use regex_lite::Regex;
-use std::collections::HashMap;
-use std::fs;
-use std::path::Path;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
@@ -21,14 +19,21 @@ pub struct DenoiseResult {
     pub custom_rule_matched: bool,
     pub raw_lines: usize,
     pub emitted_lines: usize,
+    pub history_id: String,
+    pub raw_bytes: usize,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct DeclarativeFilterRule {
-    pub name: String,
-    pub cmd_pattern: String,
-    pub drop_patterns: Vec<String>,
-    pub keep_patterns: Vec<String>,
+pub struct OutputRequest<'a> {
+    pub command: &'a str,
+    pub stdout: &'a str,
+    pub stderr: &'a str,
+    pub cwd: &'a str,
+    pub exit_code: i32,
+    pub duration_ms: i64,
+    pub builtin: bool,
+    pub opts: &'a GlobalOptions,
+    pub source_tag: &'a str,
+    pub record_stats: bool,
 }
 
 pub fn strip_ansi(input: &str) -> String {
@@ -78,232 +83,7 @@ pub fn relativize_path_in_line(line: &str, cwd: &str) -> String {
     out
 }
 
-/// Collapse consecutive duplicate lines and redundant blank lines.
-fn dedup_lines(lines: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
-    let mut prev: Option<&str> = None;
-    let mut repeat_count = 0usize;
-    let mut blank_run = 0usize;
-
-    let flush_repeat = |out: &mut Vec<String>, count: &mut usize| {
-        if *count > 0 {
-            out.push(format!("  ... (repeated {} more times)", *count));
-            *count = 0;
-        }
-    };
-
-    for line in lines {
-        if line.trim().is_empty() {
-            flush_repeat(&mut out, &mut repeat_count);
-            blank_run += 1;
-            if blank_run <= 1 {
-                out.push(String::new());
-            }
-            prev = Some("");
-            continue;
-        }
-        blank_run = 0;
-        if prev == Some(line.as_str()) {
-            repeat_count += 1;
-            continue;
-        }
-        flush_repeat(&mut out, &mut repeat_count);
-        out.push(line.clone());
-        prev = Some(line.as_str());
-    }
-    flush_repeat(&mut out, &mut repeat_count);
-    out
-}
-
-/// Load declarative Layer-2 rules from `.lsh.toml` and `~/.lsh/filters/*.toml`.
-pub fn load_declarative_rules(cwd: &Path) -> Vec<DeclarativeFilterRule> {
-    let mut rules = Vec::new();
-    let ws_toml = cwd.join(".lsh.toml");
-    if let Ok(content) = fs::read_to_string(&ws_toml) {
-        rules.extend(parse_declarative_toml(&content));
-    }
-    if let Some(h) = home_dir() {
-        let dir = h.join(".lsh").join("filters");
-        if let Ok(entries) = fs::read_dir(&dir) {
-            let mut files: Vec<_> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
-                .collect();
-            files.sort();
-            for f in files {
-                if let Ok(content) = fs::read_to_string(&f) {
-                    rules.extend(parse_declarative_toml(&content));
-                }
-            }
-        }
-    }
-    rules
-}
-
-fn parse_declarative_toml(content: &str) -> Vec<DeclarativeFilterRule> {
-    let mut rules = Vec::new();
-    let mut cur: Option<DeclarativeFilterRule> = None;
-
-    for raw in content.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == "[[filters]]" || line == "[[filter]]" {
-            if let Some(r) = cur.take() {
-                if !r.cmd_pattern.is_empty() {
-                    rules.push(r);
-                }
-            }
-            cur = Some(DeclarativeFilterRule::default());
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            if let Some(r) = cur.take() {
-                if !r.cmd_pattern.is_empty() {
-                    rules.push(r);
-                }
-            }
-            continue;
-        }
-        if let Some(ref mut r) = cur {
-            if let Some((k, v)) = line.split_once('=') {
-                let key = k.trim();
-                let val = v.trim();
-                match key {
-                    "name" => r.name = val.trim_matches(&['"', '\''][..]).to_string(),
-                    "cmd" | "match" | "command" => {
-                        r.cmd_pattern = val.trim_matches(&['"', '\''][..]).to_string()
-                    }
-                    "drop" => r.drop_patterns = parse_toml_string_array(val),
-                    "keep" => r.keep_patterns = parse_toml_string_array(val),
-                    _ => {}
-                }
-            }
-        }
-    }
-    if let Some(r) = cur {
-        if !r.cmd_pattern.is_empty() {
-            rules.push(r);
-        }
-    }
-    rules
-}
-
-fn apply_declarative_rule(
-    rules: &[DeclarativeFilterRule],
-    cmd: &str,
-    lines: &[String],
-) -> Option<(String, Vec<String>)> {
-    for r in rules {
-        let Ok(re) = Regex::new(&r.cmd_pattern) else {
-            continue;
-        };
-        if !re.is_match(cmd) {
-            continue;
-        }
-        let drop_res: Vec<Regex> = r
-            .drop_patterns
-            .iter()
-            .filter_map(|p| Regex::new(p).ok())
-            .collect();
-        let keep_res: Vec<Regex> = r
-            .keep_patterns
-            .iter()
-            .filter_map(|p| Regex::new(p).ok())
-            .collect();
-
-        let filtered: Vec<String> = lines
-            .iter()
-            .filter(|l| {
-                if !keep_res.is_empty() && !keep_res.iter().any(|kr| kr.is_match(l)) {
-                    return false;
-                }
-                !drop_res.iter().any(|dr| dr.is_match(l))
-            })
-            .cloned()
-            .collect();
-        let name = if r.name.is_empty() {
-            "toml-rule".to_string()
-        } else {
-            r.name.clone()
-        };
-        return Some((name, filtered));
-    }
-    None
-}
-
-/// Layer 3 generic compiler/test diagnostic extraction when exit_code != 0.
-fn extract_generic_diagnostics(lines: &[String]) -> Option<Vec<String>> {
-    static DIAG_RE: OnceLock<Regex> = OnceLock::new();
-    let diag_re = DIAG_RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)(?:^.+?:\d+(?::\d+)?:\s*(?:error|fatal|warning)|^(?:error|fatal|panic|traceback|exception|fail(?:ed)?)\b|\b(?:CS\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b)",
-        )
-        .unwrap()
-    });
-
-    let mut include = vec![false; lines.len()];
-    let mut hits = 0usize;
-    for (i, line) in lines.iter().enumerate() {
-        if diag_re.is_match(line) {
-            hits += 1;
-            let lo = i.saturating_sub(1);
-            let hi = (i + 3).min(lines.len());
-            for slot in &mut include[lo..hi] {
-                *slot = true;
-            }
-        }
-    }
-    if hits == 0 {
-        return None;
-    }
-    let kept: Vec<String> = lines
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| include[*i])
-        .map(|(_, l)| l.clone())
-        .collect();
-    Some(kept)
-}
-
-/// Aggregate repeated compiler warnings into a compact count when > 5 warnings occur.
-fn aggregate_warnings(lines: &[String]) -> Vec<String> {
-    static WARN_RE: OnceLock<Regex> = OnceLock::new();
-    let warn_re = WARN_RE.get_or_init(|| Regex::new(r"(?i)\bwarning(?:\s+[A-Z0-9]+)?\s*:").unwrap());
-    let mut warn_counts: HashMap<String, usize> = HashMap::new();
-    let mut non_warn = Vec::new();
-    let mut total_warns = 0usize;
-
-    for l in lines {
-        if warn_re.is_match(l) {
-            total_warns += 1;
-            let key = l
-                .split(':')
-                .last()
-                .unwrap_or(l)
-                .trim()
-                .chars()
-                .take(80)
-                .collect::<String>();
-            *warn_counts.entry(key).or_insert(0) += 1;
-        } else {
-            non_warn.push(l.clone());
-        }
-    }
-    if total_warns <= 6 {
-        return lines.to_vec();
-    }
-    non_warn.push(format!(
-        "[aggregated {} warnings across {} distinct types]",
-        total_warns,
-        warn_counts.len()
-    ));
-    non_warn
-}
-
-/// Suggest a clean `.lsh/filters/<name>.js` filename stem from a shell command.
+/// Suggest a clean `.lsh/filters/<name>.js` filename stem from a command string.
 pub fn suggest_filter_name(command: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     for tok in command.split_whitespace() {
@@ -336,139 +116,229 @@ pub fn suggest_filter_name(command: &str) -> String {
     }
 }
 
-/// Hint emitted when no custom JS/TOML rule matched and generic filtering compressed or truncated output.
-pub fn format_generic_filter_hint(command: &str, history_id: &str) -> String {
+/// Build at most ONE concise footer hint line for the processed output.
+pub fn format_single_footer(
+    command: &str,
+    filter_name: &str,
+    history_id: &str,
+    truncated: bool,
+    compressed: bool,
+    is_generic_fallback: bool,
+) -> String {
+    if !truncated && !compressed {
+        return String::new();
+    }
     let sug = suggest_filter_name(command);
-    if !history_id.is_empty() {
+    let custom_suffix = if is_generic_fallback {
+        format!("; write .lsh/filters/{}.js for tailored filtering", sug)
+    } else {
+        String::new()
+    };
+
+    if truncated {
+        if !history_id.is_empty() {
+            format!(
+                "[truncated -> lsh history tail -n 80 {} | lsh history grep -C 2 <pat> {} | lsh history full {} (or --full){}]",
+                history_id, history_id, history_id, custom_suffix
+            )
+        } else {
+            format!(
+                "[{}{}]",
+                format_truncation_hint(""),
+                custom_suffix
+            )
+        }
+    } else if !history_id.is_empty() {
         format!(
-            "[generic filter: no custom rule matched -> lsh history full {} (or --full) for raw output; write .lsh/filters/{}.js for tailored filtering]",
-            history_id, sug
+            "[filtered by {} -> lsh history full {} (or --full){}]",
+            filter_name, history_id, custom_suffix
         )
     } else {
         format!(
-            "[generic filter: no custom rule matched -> pass --full for raw output; write .lsh/filters/{}.js for tailored filtering]",
-            sug
+            "[filtered by {} -> pass --full for raw output{}]",
+            filter_name, custom_suffix
         )
     }
 }
 
-/// Hint emitted when a custom JS/TOML filter compressed output below max_inline and history was saved.
-pub fn format_filtered_history_hint(filter_name: &str, history_id: &str) -> String {
-    format!(
-        "[filtered by {} -> lsh history full {} (or --full) for raw output]",
-        filter_name, history_id
-    )
-}
+/// Single unified output pipeline for ALL lsh commands (built-in, shell, batch steps, and MCP):
+///
+/// 1. Bypass (`--full` / `--no-truncate` / `--raw` / `--filter raw` without explicit view):
+///    skip JS filter chain and truncation, return raw output verbatim.
+/// 2. Explicit view (`--grep` / `--tail` / `--head` / `--fuzzy` / `--view`):
+///    apply view, enforce max_chars cap unless `--full`, archive raw history, attach 1-line footer.
+/// 3. Priority-ordered JS filter chain (workspace > user > embedded language > builtin.js > default.js):
+///    execute the highest-priority matching JS filter; enforce Rust 16K hard safety guardrail;
+///    archive raw history whenever content was reduced or truncated; attach at most 1 footer line;
+///    record stats.
+pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
+    let raw_combined = combine_client_output(req.stdout, req.stderr);
+    let raw_bytes = raw_combined.len();
+    let raw_line_count = raw_combined.lines().count();
+    let max_inline = if req.opts.max_chars > 0 {
+        req.opts.max_chars
+    } else {
+        CLIENT_INLINE_CHARS
+    };
 
-/// Append truncation / generic-filter / custom-filter history hints once `history_id` is finalized.
-pub fn attach_denoise_hints(res: &mut DenoiseResult, command: &str, history_id: &str) {
-    if res.truncated {
-        let hint = format_truncation_hint(history_id);
-        if !res.text.is_empty() {
-            res.text.push('\n');
+    // 1. Bypass path (--full / --raw / --filter raw without explicit view)
+    let bypass = !req.opts.view.active()
+        && (req.opts.full_output
+            || req.opts.raw_output
+            || req.opts.filter_mode.eq_ignore_ascii_case("raw"));
+    if bypass {
+        let res = DenoiseResult {
+            text: raw_combined,
+            summary: format!(
+                "exit={} ({})",
+                req.exit_code,
+                format_duration_ms(req.duration_ms)
+            ),
+            filter_name: "raw".to_string(),
+            truncated: false,
+            compressed: false,
+            custom_rule_matched: false,
+            raw_lines: raw_line_count,
+            emitted_lines: raw_line_count,
+            history_id: String::new(),
+            raw_bytes,
+        };
+        if req.record_stats && !req.builtin {
+            record_stat_ext(
+                req.command,
+                raw_bytes,
+                res.text.len(),
+                &res.filter_name,
+                req.exit_code,
+                req.source_tag,
+                0,
+            );
         }
-        res.text.push_str(&format!("[{}]", hint));
+        return res;
     }
-    if !res.custom_rule_matched && (res.truncated || res.compressed) {
-        if !res.text.is_empty() {
-            res.text.push('\n');
-        }
-        res.text.push_str(&format_generic_filter_hint(command, history_id));
-    } else if res.custom_rule_matched && !res.truncated && res.compressed && !history_id.is_empty()
-    {
-        if !res.text.is_empty() {
-            res.text.push('\n');
-        }
-        res.text
-            .push_str(&format_filtered_history_hint(&res.filter_name, history_id));
-    }
-}
 
-fn denoise_command_output_core(
-    command: &str,
-    stdout: &str,
-    stderr: &str,
-    cwd: &str,
-    exit_code: i32,
-    duration_ms: i64,
-    max_inline: usize,
-) -> DenoiseResult {
-    let raw_combined = combine_client_output(stdout, stderr);
-    let clean_out = normalize_cr_overwrites(&strip_ansi(stdout));
-    let clean_err = normalize_cr_overwrites(&strip_ansi(stderr));
-    let combined = combine_client_output(&clean_out, &clean_err);
-    let raw_lines: Vec<String> = combined.lines().map(|l| l.to_string()).collect();
-    let raw_line_count = raw_lines.len();
-    let cwd_path = if cwd.trim().is_empty() {
+    // 2. Explicit first-call view (--grep / --tail / --head / --fuzzy / --view)
+    if req.opts.view.active() {
+        let view_text = apply_view(&raw_combined, &req.opts.view)
+            .map(|(t, _)| t)
+            .unwrap_or_else(|_| raw_combined.clone());
+        let mut text = view_text;
+        let mut truncated = false;
+        if !req.opts.full_output && max_inline > 0 && text.chars().count() > max_inline {
+            text = truncate_head_tail(&text, max_inline).0;
+            truncated = true;
+        }
+        let emitted_lines = text.lines().count();
+        let compressed = truncated || text.trim_end() != raw_combined.trim_end();
+        let filter_name = format!("view:{}", req.opts.view.mode);
+        let history_id = maybe_save_history(
+            req.opts,
+            &raw_combined,
+            req.command,
+            req.source_tag,
+            compressed || truncated || raw_combined.chars().count() > max_inline,
+        );
+        let footer = format_single_footer(
+            req.command,
+            &filter_name,
+            &history_id,
+            truncated,
+            compressed,
+            false,
+        );
+        if !footer.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&footer);
+        }
+        if req.record_stats {
+            record_stat_ext(
+                req.command,
+                raw_bytes,
+                text.len(),
+                &filter_name,
+                req.exit_code,
+                req.source_tag,
+                0,
+            );
+        }
+        return DenoiseResult {
+            text,
+            summary: format!("{} ({}L)", filter_name, emitted_lines),
+            filter_name,
+            truncated,
+            compressed,
+            custom_rule_matched: true,
+            raw_lines: raw_line_count,
+            emitted_lines,
+            history_id,
+            raw_bytes,
+        };
+    }
+
+    // 3. Single priority-ordered JS filter chain (applies identically to built-in & shell commands)
+    let (clean_out, clean_err, combined) = if req.builtin {
+        (
+            req.stdout.to_string(),
+            req.stderr.to_string(),
+            raw_combined.clone(),
+        )
+    } else {
+        let co = normalize_cr_overwrites(&strip_ansi(req.stdout));
+        let ce = normalize_cr_overwrites(&strip_ansi(req.stderr));
+        let comb = combine_client_output(&co, &ce);
+        (co, ce, comb)
+    };
+    let clean_lines: Vec<String> = combined.lines().map(|l| l.to_string()).collect();
+    let cwd_path = if req.cwd.trim().is_empty() {
         std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
     } else {
-        std::path::PathBuf::from(cwd)
+        std::path::PathBuf::from(req.cwd)
     };
 
-    // Layer 2a: QuickJS zero-IO sandbox filters (First-Match-Wins)
     let js_input = JsFilterInput {
-        cmd: command.to_string(),
-        stdout: clean_out.clone(),
-        stderr: clean_err.clone(),
+        cmd: req.command.to_string(),
+        stdout: clean_out,
+        stderr: clean_err,
         combined: combined.clone(),
-        lines: raw_lines.clone(),
+        lines: clean_lines,
         cwd: cwd_path.display().to_string(),
-        exit_code,
-        duration_ms,
+        exit_code: req.exit_code,
+        duration_ms: req.duration_ms,
+        builtin: req.builtin,
+        max_chars: max_inline,
     };
 
-    let (mut text, mut summary, filter_name, custom_rule_matched) =
+    let (mut text, mut summary, filter_name, mut truncated) =
         if let Some(js_res) = run_js_filters(&js_input, &cwd_path) {
             let sum = if js_res.summary.is_empty() {
-                format!("exit={} ({})", exit_code, format_duration_ms(duration_ms))
+                format!(
+                    "exit={} ({})",
+                    req.exit_code,
+                    format_duration_ms(req.duration_ms)
+                )
             } else {
                 js_res.summary
             };
-            (js_res.text, sum, js_res.filter_name, true)
+            (js_res.text, sum, js_res.filter_name, js_res.truncated)
         } else {
-            // Layer 1: generic cleanup + path relativization + dedup
-            let mut lines: Vec<String> = raw_lines
-                .iter()
-                .map(|l| relativize_path_in_line(l, &cwd_path.display().to_string()))
-                .collect();
-            lines = dedup_lines(&lines);
-
-            // Layer 2b: declarative TOML rules
-            let rules = load_declarative_rules(&cwd_path);
-            let mut fname = "layer1".to_string();
-            let mut custom_matched = false;
-            if let Some((rname, filtered)) = apply_declarative_rule(&rules, command, &lines) {
-                lines = filtered;
-                fname = rname;
-                custom_matched = true;
-            } else if exit_code != 0 {
-                // Layer 3: generic compiler diagnostic extraction
-                if let Some(diag) = extract_generic_diagnostics(&lines) {
-                    lines = diag;
-                    fname = "layer3-diag".to_string();
-                }
-            } else {
-                lines = aggregate_warnings(&lines);
-            }
-
-            let joined = lines.join("\n");
-            let sum = if exit_code == 0 {
-                format!("OK ({}L, {})", lines.len(), format_duration_ms(duration_ms))
-            } else {
+            // Hard fallback if even default.js failed (e.g. broken user override)
+            (
+                combined.clone(),
                 format!(
-                    "exit={} ({}L, {})",
-                    exit_code,
-                    lines.len(),
-                    format_duration_ms(duration_ms)
-                )
-            };
-            (joined, sum, fname, custom_matched)
+                    "exit={} ({})",
+                    req.exit_code,
+                    format_duration_ms(req.duration_ms)
+                ),
+                "fallback".to_string(),
+                false,
+            )
         };
 
-    let mut truncated = false;
+    // Final Rust 16K safety guardrail in case a custom/overridden JS filter returned > max_inline
     if max_inline > 0 && text.chars().count() > max_inline {
-        let (t, _) = truncate_head_tail(&text, max_inline);
-        text = t;
+        text = truncate_head_tail(&text, max_inline).0;
         truncated = true;
     }
 
@@ -476,10 +346,58 @@ fn denoise_command_output_core(
     let compressed = truncated
         || emitted_lines < raw_line_count
         || text.trim_end() != combined.trim_end()
-        || text.len() < raw_combined.len();
+        || (!req.builtin && text.len() < raw_bytes);
+
+    let is_generic_fallback = filter_name == "default.js" || filter_name == "fallback";
+    let custom_rule_matched = !is_generic_fallback && filter_name != "builtin.js";
+
+    let history_id = maybe_save_history(
+        req.opts,
+        &raw_combined,
+        req.command,
+        req.source_tag,
+        compressed || truncated || (max_inline > 0 && raw_combined.chars().count() > max_inline),
+    );
+
+    let footer = format_single_footer(
+        req.command,
+        &filter_name,
+        &history_id,
+        truncated,
+        compressed,
+        is_generic_fallback,
+    );
+    if !footer.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&footer);
+    }
+
+    if !req.builtin {
+        let misplaced = detect_misplaced_view_flag_hint(req.command, req.exit_code);
+        if !misplaced.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&misplaced);
+        }
+    }
 
     if summary.is_empty() {
-        summary = format!("exit={}", exit_code);
+        summary = format!("exit={}", req.exit_code);
+    }
+
+    if req.record_stats && (!req.builtin || compressed || truncated) {
+        record_stat_ext(
+            req.command,
+            raw_bytes,
+            text.len(),
+            &filter_name,
+            req.exit_code,
+            req.source_tag,
+            0,
+        );
     }
 
     DenoiseResult {
@@ -491,9 +409,30 @@ fn denoise_command_output_core(
         custom_rule_matched,
         raw_lines: raw_line_count,
         emitted_lines,
+        history_id,
+        raw_bytes,
     }
 }
 
+fn maybe_save_history(
+    opts: &GlobalOptions,
+    raw_combined: &str,
+    command: &str,
+    source_tag: &str,
+    should_save: bool,
+) -> String {
+    if !should_save || raw_combined.is_empty() {
+        return String::new();
+    }
+    if let Ok(dir) = resolve_history_dir(opts) {
+        if let Ok((id, _)) = save_history_full(&dir, raw_combined, command, source_tag) {
+            return id;
+        }
+    }
+    String::new()
+}
+
+/// Convenience wrapper kept for direct unit tests and simple callers.
 pub fn denoise_command_output(
     command: &str,
     stdout: &str,
@@ -501,59 +440,23 @@ pub fn denoise_command_output(
     cwd: &str,
     exit_code: i32,
     duration_ms: i64,
-    history_id: &str,
+    _history_id: &str,
     max_inline: usize,
 ) -> DenoiseResult {
-    let mut res = denoise_command_output_core(
+    let mut opts = GlobalOptions::default();
+    opts.max_chars = max_inline;
+    process_output(OutputRequest {
         command,
         stdout,
         stderr,
         cwd,
         exit_code,
         duration_ms,
-        max_inline,
-    );
-    attach_denoise_hints(&mut res, command, history_id);
-    res
-}
-
-/// Denoise output and guarantee raw history is archived whenever output exceeds `max_inline` OR
-/// denoising compressed/dropped content, then attach history/custom-filter hints with the real ID.
-pub fn denoise_with_history(
-    command: &str,
-    stdout: &str,
-    stderr: &str,
-    cwd: &str,
-    exit_code: i32,
-    duration_ms: i64,
-    opts: &GlobalOptions,
-    source_tag: &str,
-    max_inline: usize,
-) -> (DenoiseResult, String) {
-    let mut res = denoise_command_output_core(
-        command,
-        stdout,
-        stderr,
-        cwd,
-        exit_code,
-        duration_ms,
-        max_inline,
-    );
-    let combined = combine_client_output(stdout, stderr);
-    let mut history_id = String::new();
-    let needs_history = !combined.is_empty()
-        && ((max_inline > 0 && combined.chars().count() > max_inline)
-            || res.compressed
-            || res.truncated);
-    if needs_history {
-        if let Ok(dir) = resolve_history_dir(opts) {
-            if let Ok((id, _)) = save_history_full(&dir, &combined, command, source_tag) {
-                history_id = id;
-            }
-        }
-    }
-    attach_denoise_hints(&mut res, command, &history_id);
-    (res, history_id)
+        builtin: false,
+        opts: &opts,
+        source_tag: "cli",
+        record_stats: false,
+    })
 }
 
 pub fn format_duration_ms(duration_ms: i64) -> String {

@@ -1,26 +1,24 @@
 use crate::batch::execute_batch;
 use crate::check::{run_check_cases, CheckCase};
 use crate::ctx::build_workspace_ctx;
-use crate::denoise::{denoise_with_history, detect_misplaced_view_flag_hint};
+use crate::denoise::{process_output, OutputRequest};
 use crate::error::{format_edit_nearby_context, ApiError};
 use crate::fs_ops::{
     copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
     merge_split_path_slices, mkdir_path, move_path, read_file_lines, stat_path, sysinfo, tree_dir,
     which_cmds, write_file_atomic, GrepOptions,
 };
-use crate::history::{
-    apply_client_output_policy, combine_client_output, run_history_command,
-};
+use crate::history::run_history_command;
 use crate::init::run_init;
 use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
 use crate::map::build_repo_map;
 use crate::patch::{apply_patch, PatchOptions};
 use crate::project::detect_project;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
-use crate::stats::{record_stat, run_stats};
-use crate::types::{ExecContext, GlobalOptions, CLI_NAME, CLI_VERSION, CLIENT_INLINE_CHARS};
+use crate::stats::run_stats;
+use crate::types::{ExecContext, GlobalOptions, CLI_NAME, CLI_VERSION};
 use crate::view::parse_view_spec;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
@@ -90,12 +88,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         "which" => cmd_which(&ctx, sub_args),
         "sysinfo" => {
             let (text, val) = sysinfo(&ctx);
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
+            emit_builtin_output(&ctx, "sysinfo", &text, &val)
         }
         "write" => cmd_write(&ctx, sub_args),
         "edit" => cmd_edit(&ctx, sub_args),
@@ -248,6 +241,39 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
     Ok((opts, args[i..].to_vec()))
 }
 
+fn format_builtin_cmd(name: &str, args: &[String]) -> String {
+    if args.is_empty() {
+        name.to_string()
+    } else {
+        format!("{} {}", name, args.join(" "))
+    }
+}
+
+fn emit_builtin_output(ctx: &ExecContext, command: &str, text: &str, val: &Value) -> i32 {
+    if ctx.opts.json_mode {
+        ctx.emit_json(val);
+        return 0;
+    }
+    let cwd_str = ctx.effective_cwd().display().to_string();
+    let res = process_output(OutputRequest {
+        command,
+        stdout: text,
+        stderr: "",
+        cwd: &cwd_str,
+        exit_code: 0,
+        duration_ms: 0,
+        builtin: true,
+        opts: &ctx.opts,
+        source_tag: "cli",
+        record_stats: true,
+    });
+    print!("{}", res.text);
+    if !res.text.is_empty() && !res.text.ends_with('\n') {
+        println!();
+    }
+    0
+}
+
 fn cmd_ctx(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut path = String::new();
     let mut depth = 2usize;
@@ -275,14 +301,7 @@ fn cmd_ctx(ctx: &ExecContext, args: &[String]) -> i32 {
         }
     }
     match build_workspace_ctx(ctx, &path, depth, max_entries, include_map) {
-        Ok((text, val)) => {
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
-        }
+        Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("ctx", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
@@ -309,14 +328,7 @@ fn cmd_map(ctx: &ExecContext, args: &[String]) -> i32 {
         }
     }
     match build_repo_map(ctx, &path, max_files, max_syms) {
-        Ok((text, val)) => {
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
-        }
+        Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("map", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
@@ -348,14 +360,7 @@ fn cmd_tree(ctx: &ExecContext, args: &[String]) -> i32 {
         }
     }
     match tree_dir(ctx, &path, depth, max_entries, show_hidden) {
-        Ok((text, val)) => {
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
-        }
+        Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("tree", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
@@ -393,14 +398,7 @@ fn cmd_ls(ctx: &ExecContext, args: &[String]) -> i32 {
         }
     }
     match list_dir(ctx, &path, depth, show_hidden, limit) {
-        Ok((text, val)) => {
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
-        }
+        Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("ls", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
@@ -465,14 +463,7 @@ fn cmd_find(ctx: &ExecContext, args: &[String]) -> i32 {
         }
     }
     match find_files(ctx, &path, &pattern, &fuzzy, &kind, depth, limit) {
-        Ok((text, val)) => {
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
-        }
+        Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("find", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
@@ -525,14 +516,7 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
         gopts.path = pos[1].clone();
     }
     match grep_search(ctx, &gopts) {
-        Ok((text, val)) => {
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
-        }
+        Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("grep", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
@@ -581,7 +565,8 @@ fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
                     if paths.len() > 1 {
                         println!("=== {} ===", p);
                     }
-                    print!("{}", text);
+                    let cmd_str = format!("cat {}", p);
+                    emit_builtin_output(ctx, &cmd_str, &text, &val);
                 }
             }
             Err(e) => return ctx.fail_error(&e),
@@ -635,12 +620,9 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
             } else {
                 format!("{}\n", slice.join("\n"))
             };
-            if ctx.opts.json_mode {
-                ctx.emit_json(&json!({ "path": paths[0], "lines": slice.len(), "content": out }));
-            } else {
-                print!("{}", out);
-            }
-            0
+            let val = json!({ "path": paths[0], "lines": slice.len(), "content": out });
+            let name = if is_head { "head" } else { "tail" };
+            emit_builtin_output(ctx, &format_builtin_cmd(name, args), &out, &val)
         }
         Err(e) => ctx.fail_error(&e),
     }
@@ -651,14 +633,7 @@ fn cmd_stat(ctx: &ExecContext, args: &[String]) -> i32 {
         return ctx.fail_error(&ApiError::usage("usage: lsh stat <path>"));
     }
     match stat_path(ctx, &args[0]) {
-        Ok((text, val)) => {
-            if ctx.opts.json_mode {
-                ctx.emit_json(&val);
-            } else {
-                print!("{}", text);
-            }
-            0
-        }
+        Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("stat", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
@@ -668,12 +643,7 @@ fn cmd_which(ctx: &ExecContext, args: &[String]) -> i32 {
         return ctx.fail_error(&ApiError::usage("usage: lsh which <cmd> [cmd...]"));
     }
     let (text, val) = which_cmds(args);
-    if ctx.opts.json_mode {
-        ctx.emit_json(&val);
-    } else {
-        print!("{}", text);
-    }
-    0
+    emit_builtin_output(ctx, &format_builtin_cmd("which", args), &text, &val)
 }
 
 fn cmd_write(ctx: &ExecContext, args: &[String]) -> i32 {
@@ -1288,88 +1258,41 @@ pub fn run_wrapped_shell(ctx: &ExecContext, args: &[String]) -> i32 {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let combined = combine_client_output(&raw_stdout, &raw_stderr);
-
-    // Bypass denoising when --full, --raw, explicit view, or --filter raw
-    if ctx.opts.full_output
-        || ctx.opts.raw_output
-        || ctx.opts.view.active()
-        || ctx.opts.filter_mode.eq_ignore_ascii_case("raw")
-    {
-        let _ = apply_client_output_policy(&ctx.opts, &mut data);
-        if ctx.opts.json_mode {
-            ctx.emit_json(&serde_json::Value::Object(data));
-        } else {
-            let out = combine_client_output(
-                data.get("stdout").and_then(|v| v.as_str()).unwrap_or(""),
-                data.get("stderr").and_then(|v| v.as_str()).unwrap_or(""),
-            );
-            print!("{}", out);
-            if !out.is_empty() && !out.ends_with('\n') {
-                println!();
-            }
-            if let Some(hint) = data.get("truncation_hint").and_then(|v| v.as_str()) {
-                if !hint.is_empty() {
-                    eprintln!("[{}]", hint);
-                }
-            }
-        }
-        return exit_code;
-    }
-
-    let max_inline = if ctx.opts.max_chars > 0 {
-        ctx.opts.max_chars
-    } else {
-        CLIENT_INLINE_CHARS
-    };
     let cwd_str = data
         .get("cwd")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let (mut den, history_id) = denoise_with_history(
-        &command_text,
-        &raw_stdout,
-        &raw_stderr,
-        &cwd_str,
+    let processed = process_output(OutputRequest {
+        command: &command_text,
+        stdout: &raw_stdout,
+        stderr: &raw_stderr,
+        cwd: &cwd_str,
         exit_code,
         duration_ms,
-        &ctx.opts,
-        "cli",
-        max_inline,
-    );
-    let hint = detect_misplaced_view_flag_hint(&command_text, exit_code);
-    if !hint.is_empty() {
-        if !den.text.is_empty() {
-            den.text.push('\n');
-        }
-        den.text.push_str(&hint);
-    }
-
-    record_stat(
-        &command_text,
-        combined.len(),
-        den.text.len(),
-        &den.filter_name,
-        exit_code,
-    );
+        builtin: false,
+        opts: &ctx.opts,
+        source_tag: "cli",
+        record_stats: true,
+    });
 
     if ctx.opts.json_mode {
-        data.insert("denoised".to_string(), json!(true));
-        data.insert("filter".to_string(), json!(den.filter_name));
-        data.insert("summary".to_string(), json!(den.summary));
-        data.insert("output".to_string(), json!(den.text));
-        data.insert("truncated".to_string(), json!(den.truncated));
-        if !history_id.is_empty() {
-            data.insert("history_id".to_string(), json!(history_id));
+        data.insert("denoised".to_string(), json!(processed.filter_name != "raw"));
+        data.insert("filter".to_string(), json!(processed.filter_name));
+        data.insert("summary".to_string(), json!(processed.summary));
+        data.insert("output".to_string(), json!(processed.text));
+        data.insert("truncated".to_string(), json!(processed.truncated));
+        if !processed.history_id.is_empty() {
+            data.insert("history_id".to_string(), json!(processed.history_id));
         }
         ctx.emit_json(&serde_json::Value::Object(data));
-    } else {
-        if !den.text.is_empty() {
-            println!("{}", den.text);
-        } else if exit_code != 0 {
-            eprintln!("[exit={}] {}", exit_code, den.summary);
+    } else if !processed.text.is_empty() {
+        print!("{}", processed.text);
+        if !processed.text.ends_with('\n') {
+            println!();
         }
+    } else if exit_code != 0 {
+        eprintln!("[exit={}] {}", exit_code, processed.summary);
     }
     exit_code
 }

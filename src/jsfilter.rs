@@ -1,6 +1,7 @@
 use crate::denoise::{relativize_path_in_line, strip_ansi};
 use crate::error::ApiError;
-use crate::types::home_dir;
+use crate::history::truncate_head_tail;
+use crate::types::{home_dir, CLIENT_INLINE_CHARS};
 use rquickjs::{Context, Function, Object, Runtime, Value as JsValue};
 use serde_json::{json, Value};
 use std::fs;
@@ -18,6 +19,8 @@ pub const EMBEDDED_JS_FILTERS: &[(&str, &str)] = &[
     ("node.js", include_str!("../filters/node.js")),
     ("powershell.js", include_str!("../filters/powershell.js")),
     ("python.js", include_str!("../filters/python.js")),
+    ("builtin.js", include_str!("../filters/builtin.js")),
+    ("default.js", include_str!("../filters/default.js")),
 ];
 
 #[derive(Debug, Clone)]
@@ -30,6 +33,8 @@ pub struct JsFilterInput {
     pub cwd: String,
     pub exit_code: i32,
     pub duration_ms: i64,
+    pub builtin: bool,
+    pub max_chars: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +42,7 @@ pub struct JsFilterOutput {
     pub filter_name: String,
     pub text: String,
     pub summary: String,
+    pub truncated: bool,
 }
 
 /// Evaluate a single JS filter source inside a zero-IO QuickJS sandbox with a hard interrupt timeout.
@@ -69,11 +75,18 @@ pub fn eval_single_js_filter(
         .map_err(|e| e.to_string())?;
         let strip_fn = Function::new(js.clone(), |s: String| -> String { strip_ansi(&s) })
             .map_err(|e| e.to_string())?;
+        let truncate_fn = Function::new(js.clone(), |s: String, max_chars: usize| -> String {
+            truncate_head_tail(&s, max_chars).0
+        })
+        .map_err(|e| e.to_string())?;
         lsh_obj
             .set("relpath", relpath_fn)
             .map_err(|e| e.to_string())?;
         lsh_obj
             .set("stripAnsi", strip_fn)
+            .map_err(|e| e.to_string())?;
+        lsh_obj
+            .set("truncate", truncate_fn)
             .map_err(|e| e.to_string())?;
         globals.set("lsh", lsh_obj).map_err(|e| e.to_string())?;
 
@@ -87,6 +100,8 @@ pub fn eval_single_js_filter(
             "cwd": input.cwd,
             "exit_code": input.exit_code,
             "duration_ms": input.duration_ms,
+            "builtin": input.builtin,
+            "max_chars": input.max_chars,
         })
         .to_string();
         globals
@@ -102,8 +117,8 @@ pub fn eval_single_js_filter(
               if (!match(__ctx)) return null;\n\
               const __res = filter(__ctx);\n\
               if (__res === null || __res === undefined) return null;\n\
-              if (typeof __res === 'string') return JSON.stringify({{ text: __res, summary: '' }});\n\
-              return JSON.stringify({{ text: String(__res.text ?? ''), summary: String(__res.summary ?? '') }});\n\
+              if (typeof __res === 'string') return JSON.stringify({{ text: __res, summary: '', truncated: false }});\n\
+              return JSON.stringify({{ text: String(__res.text ?? ''), summary: String(__res.summary ?? ''), truncated: Boolean(__res.truncated) }});\n\
             }})();"
         );
 
@@ -136,10 +151,15 @@ pub fn eval_single_js_filter(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let truncated = parsed
+            .get("truncated")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         Ok(Some(JsFilterOutput {
             filter_name: name.to_string(),
             text,
             summary,
+            truncated,
         }))
     });
 
@@ -149,12 +169,73 @@ pub fn eval_single_js_filter(
     }
 }
 
-/// Collect candidate JS filters in priority order: workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > embedded.
-pub fn collect_js_filters(cwd: &Path) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
+#[derive(Debug, Clone)]
+pub struct JsFilterEntry {
+    pub name: String,
+    pub source: String,
+    pub priority: i64,
+    pub tier: u8, // 0 = workspace, 1 = user, 2 = embedded
+}
+
+/// Extract static numeric priority from a JS filter script (defaults to 0).
+/// Recognizes `const priority = N`, `var priority = N`, `let priority = N`,
+/// `priority = -Infinity`, or `// @priority N`.
+pub fn parse_js_filter_priority(source: &str) -> i64 {
+    for raw in source.lines().take(24) {
+        let line = raw.trim();
+        if let Some(rest) = line.strip_prefix("//") {
+            let r = rest.trim();
+            if let Some(after) = r.strip_prefix("@priority") {
+                let val = after.trim().trim_start_matches(':').trim();
+                if val.eq_ignore_ascii_case("-infinity") {
+                    return i64::MIN;
+                }
+                if let Ok(n) = val.parse::<i64>() {
+                    return n;
+                }
+            }
+            continue;
+        }
+        let cleaned = line.strip_prefix("export ").unwrap_or(line).trim();
+        let after_decl = cleaned
+            .strip_prefix("const ")
+            .or_else(|| cleaned.strip_prefix("let "))
+            .or_else(|| cleaned.strip_prefix("var "))
+            .unwrap_or(cleaned)
+            .trim();
+        if let Some(rest) = after_decl.strip_prefix("priority") {
+            let r = rest.trim();
+            if let Some(eq) = r.strip_prefix('=') {
+                let val = eq
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .split("//")
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if val.eq_ignore_ascii_case("-infinity") {
+                    return i64::MIN;
+                }
+                if let Ok(n) = val.parse::<i64>() {
+                    return n;
+                }
+            }
+        }
+    }
+    0
+}
+
+/// Collect all candidate JS filters into a single chain sorted by:
+/// 1. `priority` descending (higher runs first; default 0; builtin.js = -999999; default.js = -1000000)
+/// 2. `tier` ascending (workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > embedded)
+/// 3. `name` ascending
+/// Same filename in a higher tier overrides lower tier before sorting.
+pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
+    let mut out: Vec<JsFilterEntry> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    let mut load_dir = |dir: PathBuf| {
+    let mut load_dir = |dir: PathBuf, tier: u8| {
         let Ok(entries) = fs::read_dir(&dir) else {
             return;
         };
@@ -171,32 +252,169 @@ pub fn collect_js_filters(cwd: &Path) -> Vec<(String, String)> {
                 .unwrap_or_default();
             if seen.insert(name.clone()) {
                 if let Ok(src) = fs::read_to_string(&f) {
-                    out.push((name, src));
+                    let priority = parse_js_filter_priority(&src);
+                    out.push(JsFilterEntry {
+                        name,
+                        source: src,
+                        priority,
+                        tier,
+                    });
                 }
             }
         }
     };
 
-    load_dir(cwd.join(".lsh").join("filters"));
+    load_dir(cwd.join(".lsh").join("filters"), 0);
     if let Some(h) = home_dir() {
-        load_dir(h.join(".lsh").join("filters"));
+        load_dir(h.join(".lsh").join("filters"), 1);
     }
     for (name, src) in EMBEDDED_JS_FILTERS {
         if seen.insert((*name).to_string()) {
-            out.push(((*name).to_string(), (*src).to_string()));
+            let priority = parse_js_filter_priority(src);
+            out.push(JsFilterEntry {
+                name: (*name).to_string(),
+                source: (*src).to_string(),
+                priority,
+                tier: 2,
+            });
         }
     }
+
+    out.sort_by(|a, b| {
+        b.priority
+            .cmp(&a.priority)
+            .then_with(|| a.tier.cmp(&b.tier))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     out
 }
 
-/// First-Match-Wins QuickJS filter pipeline. Any error or timeout safely falls through to the next filter / layer.
+/// Evaluate a batch of trusted embedded filters in a single shared QuickJS runtime for low latency.
+fn eval_js_filter_batch(
+    entries: &[&JsFilterEntry],
+    input: &JsFilterInput,
+    timeout_ms: u64,
+) -> Option<JsFilterOutput> {
+    if entries.is_empty() {
+        return None;
+    }
+    let rt = Runtime::new().ok()?;
+    rt.set_memory_limit(16 * 1024 * 1024);
+    rt.set_max_stack_size(512 * 1024);
+    let budget = Duration::from_millis((timeout_ms * entries.len() as u64).max(50));
+    let deadline = Instant::now() + budget;
+    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+
+    let ctx = Context::full(&rt).ok()?;
+    let cwd_for_rel = input.cwd.clone();
+
+    ctx.with(|js| {
+        let globals = js.globals();
+        let lsh_obj = Object::new(js.clone()).ok()?;
+        let cwd_cap = cwd_for_rel.clone();
+        let relpath_fn = Function::new(js.clone(), move |s: String| -> String {
+            relativize_path_in_line(&s, &cwd_cap)
+        })
+        .ok()?;
+        let strip_fn = Function::new(js.clone(), |s: String| -> String { strip_ansi(&s) }).ok()?;
+        let truncate_fn = Function::new(js.clone(), |s: String, max_chars: usize| -> String {
+            truncate_head_tail(&s, max_chars).0
+        })
+        .ok()?;
+        lsh_obj.set("relpath", relpath_fn).ok()?;
+        lsh_obj.set("stripAnsi", strip_fn).ok()?;
+        lsh_obj.set("truncate", truncate_fn).ok()?;
+        globals.set("lsh", lsh_obj).ok()?;
+
+        let ctx_json = json!({
+            "cmd": input.cmd,
+            "stdout": input.stdout,
+            "stderr": input.stderr,
+            "combined": input.combined,
+            "lines": input.lines,
+            "cwd": input.cwd,
+            "exit_code": input.exit_code,
+            "duration_ms": input.duration_ms,
+            "builtin": input.builtin,
+            "max_chars": input.max_chars,
+        })
+        .to_string();
+        globals.set("__lsh_ctx_json", ctx_json).ok()?;
+        let _: JsValue = js.eval(b"const __ctx = JSON.parse(__lsh_ctx_json);").ok()?;
+
+        for entry in entries {
+            let runner = format!(
+                "(function() {{\n{}\n\
+                  if (typeof match !== 'function' || typeof filter !== 'function') return null;\n\
+                  if (!match(__ctx)) return null;\n\
+                  const __res = filter(__ctx);\n\
+                  if (__res === null || __res === undefined) return null;\n\
+                  if (typeof __res === 'string') return JSON.stringify({{ text: __res, summary: '', truncated: false }});\n\
+                  return JSON.stringify({{ text: String(__res.text ?? ''), summary: String(__res.summary ?? ''), truncated: Boolean(__res.truncated) }});\n\
+                }})();",
+                entry.source
+            );
+            let Ok(val) = js.eval::<JsValue, _>(runner.as_bytes()) else {
+                continue;
+            };
+            if val.is_null() || val.is_undefined() {
+                continue;
+            }
+            let s = val
+                .as_string()
+                .and_then(|st| st.to_string().ok())
+                .unwrap_or_default();
+            if s.is_empty() {
+                continue;
+            }
+            if let Ok(parsed) = serde_json::from_str::<Value>(&s) {
+                return Some(JsFilterOutput {
+                    filter_name: entry.name.clone(),
+                    text: parsed
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    summary: parsed
+                        .get("summary")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    truncated: parsed
+                        .get("truncated")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                });
+            }
+        }
+        None
+    })
+}
+
+/// Priority-ordered First-Match-Wins QuickJS filter chain.
+/// Contiguous embedded scripts share a single QuickJS runtime for speed; external user scripts
+/// run in isolated sandboxes with a strict 50ms timeout so a faulty user script never breaks the chain.
 pub fn run_js_filters(input: &JsFilterInput, cwd: &Path) -> Option<JsFilterOutput> {
     let filters = collect_js_filters(cwd);
-    for (name, src) in filters {
-        if let Ok(Some(res)) =
-            eval_single_js_filter(&name, &src, input, DEFAULT_JS_FILTER_TIMEOUT_MS)
-        {
-            return Some(res);
+    let mut i = 0;
+    while i < filters.len() {
+        if filters[i].tier == 2 {
+            let start = i;
+            while i < filters.len() && filters[i].tier == 2 {
+                i += 1;
+            }
+            let slice: Vec<&JsFilterEntry> = filters[start..i].iter().collect();
+            if let Some(res) = eval_js_filter_batch(&slice, input, DEFAULT_JS_FILTER_TIMEOUT_MS) {
+                return Some(res);
+            }
+        } else {
+            let f = &filters[i];
+            if let Ok(Some(res)) =
+                eval_single_js_filter(&f.name, &f.source, input, DEFAULT_JS_FILTER_TIMEOUT_MS)
+            {
+                return Some(res);
+            }
+            i += 1;
         }
     }
     None
@@ -232,6 +450,8 @@ pub fn cmd_filter_test(
         cwd: cwd.display().to_string(),
         exit_code,
         duration_ms: 0,
+        builtin: false,
+        max_chars: CLIENT_INLINE_CHARS,
     };
     let start = Instant::now();
     let res = eval_single_js_filter(&name, &src, &input, DEFAULT_JS_FILTER_TIMEOUT_MS)?;
