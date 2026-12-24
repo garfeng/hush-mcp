@@ -1,5 +1,5 @@
 use crate::error::ApiError;
-use crate::types::ExecContext;
+use crate::types::{home_dir, ExecContext};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -20,6 +20,120 @@ pub const AGENT_RULE_CARD: &str = "\
 - Run `lsh agent-guide` for the complete reference.
 ";
 
+const RULE_HEADER: &str = "# lsh Agent Shell Rules";
+
+const CURSOR_FRONTMATTER: &str = "\
+---
+description: lsh Agent Shell Rules
+alwaysApply: true
+---
+
+";
+
+const ANTIGRAVITY_FRONTMATTER: &str = "\
+---
+trigger: always_on
+---
+
+";
+
+fn target_frontmatter(target: &str) -> &'static str {
+    match target {
+        "cursor" => CURSOR_FRONTMATTER,
+        "antigravity" => ANTIGRAVITY_FRONTMATTER,
+        _ => "",
+    }
+}
+
+fn resolve_init_dest(ctx: &ExecContext, target: &str) -> Result<PathBuf, ApiError> {
+    let home_rel = match target {
+        "claude" => Some(".claude/CLAUDE.md"),
+        "gemini" => Some(".gemini/GEMINI.md"),
+        "antigravity" => Some(".gemini/config/rules/lsh.md"),
+        _ => None,
+    };
+    if let Some(rel) = home_rel {
+        let home = home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?;
+        let dest = home.join(rel);
+        if let Some(sb) = &ctx.sandbox_root {
+            if !crate::sandbox::is_path_within_root(sb, &dest) {
+                return Err(ApiError::new(
+                    "SANDBOX_VIOLATION",
+                    format!(
+                        "init target '{}' resolves outside sandbox root: {}",
+                        target,
+                        dest.display()
+                    ),
+                ));
+            }
+        }
+        return Ok(dest);
+    }
+
+    let workspace_rel = match target {
+        "cursor" => ".cursor/rules/lsh.mdc",
+        "codex" => "AGENTS.md",
+        _ => {
+            return Err(ApiError::usage(format!(
+                "unsupported --target '{}' (expected antigravity|claude|cursor|codex|gemini|print)",
+                target
+            )));
+        }
+    };
+    ctx.resolve_path(workspace_rel)
+}
+
+/// Replace an existing `# lsh Agent Shell Rules` section in-place (up to the next `# ` heading or EOF),
+/// or append/create with optional frontmatter.
+fn merge_rule_card(existing: &str, frontmatter: &str) -> String {
+    let card = AGENT_RULE_CARD.trim_end();
+    if existing.trim().is_empty() {
+        return format!("{}{}\n", frontmatter, card);
+    }
+
+    let norm = existing.replace("\r\n", "\n");
+    let lines: Vec<&str> = norm.lines().collect();
+    if let Some(start_idx) = lines.iter().position(|l| l.trim() == RULE_HEADER) {
+        let mut end_idx = lines.len();
+        for (i, line) in lines.iter().enumerate().skip(start_idx + 1) {
+            if line.starts_with("# ") {
+                end_idx = i;
+                break;
+            }
+        }
+        let mut out = String::new();
+        let prefix = lines[..start_idx].join("\n");
+        let suffix = lines[end_idx..].join("\n");
+        if !prefix.trim().is_empty() {
+            out.push_str(prefix.trim_end());
+            out.push_str("\n\n");
+        } else if !frontmatter.is_empty() {
+            out.push_str(frontmatter);
+        }
+        out.push_str(card);
+        out.push('\n');
+        if !suffix.trim().is_empty() {
+            out.push('\n');
+            out.push_str(suffix.trim_start_matches('\n'));
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        return out;
+    }
+
+    // No existing lsh section: append cleanly.
+    let mut out = String::new();
+    if !frontmatter.is_empty() && !norm.trim_start().starts_with("---") {
+        out.push_str(frontmatter);
+    }
+    out.push_str(norm.trim_end());
+    out.push_str("\n\n");
+    out.push_str(card);
+    out.push('\n');
+    out
+}
+
 pub fn run_init(
     ctx: &ExecContext,
     target: &str,
@@ -38,27 +152,16 @@ pub fn run_init(
         ));
     }
 
-    let rel_dest = match t.as_str() {
-        "claude" => "CLAUDE.md",
-        "cursor" => ".cursor/rules/lsh.mdc",
-        "codex" => "AGENTS.md",
-        "gemini" => "GEMINI.md",
-        "antigravity" => ".agent/rules/lsh.md",
-        _ => {
-            return Err(ApiError::usage(format!(
-                "unsupported --target '{}' (expected antigravity|claude|cursor|codex|gemini|print)",
-                target
-            )));
-        }
-    };
+    let dest = resolve_init_dest(ctx, &t)?;
+    let frontmatter = target_frontmatter(&t);
+    let rendered = format!("{}{}", frontmatter, AGENT_RULE_CARD);
 
-    let dest: PathBuf = ctx.resolve_path(rel_dest)?;
     if dry_run {
         let msg = format!(
             "[dry-run] would write {} ({} lines)\n{}",
             dest.display(),
             AGENT_RULE_CARD.lines().count(),
-            AGENT_RULE_CARD
+            rendered
         );
         return Ok((
             msg,
@@ -77,13 +180,7 @@ pub fn run_init(
     }
 
     let existing = fs::read_to_string(&dest).unwrap_or_default();
-    let updated = if existing.contains("# lsh Agent Shell Rules") {
-        existing
-    } else if existing.is_empty() {
-        AGENT_RULE_CARD.to_string()
-    } else {
-        format!("{}\n\n{}", existing.trim_end(), AGENT_RULE_CARD)
-    };
+    let updated = merge_rule_card(&existing, frontmatter);
     fs::write(&dest, updated.as_bytes())?;
 
     let msg = format!(

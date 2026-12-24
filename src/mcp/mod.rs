@@ -42,6 +42,7 @@ pub struct McpServerConfig {
     pub external_issuer: Option<String>,
     pub external_jwks_url: Option<String>,
     pub external_audience: Option<String>,
+    pub allowed_subs: Vec<String>,
     pub no_initial_handshake: bool,
     pub handshake_ttl_secs: u64,
     pub root: PathBuf,
@@ -68,6 +69,7 @@ impl Default for McpServerConfig {
             external_issuer: None,
             external_jwks_url: None,
             external_audience: None,
+            allowed_subs: Vec::new(),
             no_initial_handshake: false,
             handshake_ttl_secs: DEFAULT_HANDSHAKE_TTL.as_secs(),
             root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -190,7 +192,7 @@ pub fn run_mcp_cli(ctx: &ExecContext, args: &[String]) -> i32 {
     }
 }
 
-fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerConfig, ApiError> {
+pub fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerConfig, ApiError> {
     let mut cfg = McpServerConfig::default();
     cfg.root = resolve_real_path(&ctx.effective_cwd());
     cfg.readonly = ctx.opts.readonly;
@@ -237,7 +239,7 @@ fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerConfig,
                 cfg.trust_reverse_proxy = true;
                 i += 1;
             }
-            "--oidc-issuer" | "--external-issuer" => {
+            "--oidc-issuer" | "--external-issuer" | "--oauth-issuer" => {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| ApiError::usage("--oidc-issuer requires a URL"))?;
@@ -245,18 +247,30 @@ fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerConfig,
                 cfg.oauth_enabled = true;
                 i += 2;
             }
-            "--oidc-jwks-url" | "--external-jwks-url" => {
+            "--oidc-jwks-url" | "--external-jwks-url" | "--oauth-jwks-url" => {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| ApiError::usage("--oidc-jwks-url requires a URL"))?;
                 cfg.external_jwks_url = Some(val.clone());
                 i += 2;
             }
-            "--oidc-audience" | "--external-audience" => {
+            "--oidc-audience" | "--external-audience" | "--oauth-audience" => {
                 let val = args
                     .get(i + 1)
                     .ok_or_else(|| ApiError::usage("--oidc-audience requires a value"))?;
                 cfg.external_audience = Some(val.clone());
+                i += 2;
+            }
+            "--oauth-allow-sub" | "--oidc-allow-sub" => {
+                let val = args
+                    .get(i + 1)
+                    .ok_or_else(|| ApiError::usage("--oauth-allow-sub requires a subject or comma-separated list"))?;
+                for item in val.split(',') {
+                    if !item.trim().is_empty() {
+                        cfg.allowed_subs.push(item.trim().to_string());
+                    }
+                }
+                cfg.oauth_enabled = true;
                 i += 2;
             }
             "--no-initial-handshake" => {
@@ -502,6 +516,7 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
     let reader = BufReader::new(stdin.lock());
     let inflight: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
 
     for line_res in reader.lines() {
         let line = match line_res {
@@ -538,17 +553,23 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
             continue;
         }
 
-        let resp_opt = handle_jsonrpc_request(
-            &runtime,
-            &req,
-            None,
-            "stdio",
-            Some(&inflight),
-            Some(&stdout),
-        );
-        if let Some(resp) = resp_opt {
-            write_jsonrpc_line(&stdout, &resp);
-        }
+        // Reap completed worker threads periodically.
+        workers.retain(|h| !h.is_finished());
+
+        let rt = runtime.clone();
+        let inf = inflight.clone();
+        let out = stdout.clone();
+        workers.push(std::thread::spawn(move || {
+            let resp_opt =
+                handle_jsonrpc_request(&rt, &req, None, "stdio", Some(&inf), Some(&out));
+            if let Some(resp) = resp_opt {
+                write_jsonrpc_line(&out, &resp);
+            }
+        }));
+    }
+
+    for h in workers {
+        let _ = h.join();
     }
     Ok(())
 }
@@ -616,11 +637,16 @@ pub fn handle_jsonrpc_request(
                 .cloned()
                 .unwrap_or_else(|| json!({}));
 
-            let cancel = Arc::new(AtomicBool::new(false));
             let key = id_key(&req_id);
-            if let Some(map) = inflight {
-                map.lock().unwrap().insert(key.clone(), cancel.clone());
-            }
+            let cancel = if let Some(map) = inflight {
+                map.lock()
+                    .unwrap()
+                    .entry(key.clone())
+                    .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+                    .clone()
+            } else {
+                Arc::new(AtomicBool::new(false))
+            };
 
             let progress_token = params
                 .get("_meta")
@@ -728,6 +754,7 @@ pub struct HttpAppState {
     pub store: Arc<McpClientStore>,
     pub audit: Arc<McpAuditLogger>,
     pub sessions: Mutex<HashSet<String>>,
+    pub inflight: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     pub allowed_origins: Vec<String>,
     pub trust_reverse_proxy: bool,
     pub rate_limiter: RateLimiter,
@@ -790,12 +817,14 @@ pub fn create_http_state(
         });
         Some(Arc::new(McpOAuthServer::new(
             pub_url,
+            cfg.root.display().to_string(),
             store.clone(),
             handshake.clone(),
             audit.clone(),
             cfg.external_issuer.clone(),
             cfg.external_jwks_url.clone(),
             cfg.external_audience.clone(),
+            cfg.allowed_subs.clone(),
             cfg.readonly,
         )))
     } else {
@@ -818,6 +847,7 @@ pub fn create_http_state(
         store,
         audit,
         sessions: Mutex::new(HashSet::new()),
+        inflight: Arc::new(Mutex::new(HashMap::new())),
         allowed_origins: cfg.allowed_origins.clone(),
         trust_reverse_proxy: cfg.trust_reverse_proxy,
         rate_limiter: RateLimiter::new(cfg.rate_limit_rpm),
@@ -1198,11 +1228,32 @@ async fn oauth_authorize_post(
     }
     match oauth.handle_authorize_post(&form, &ip) {
         Ok(redir) => Redirect::to(&redir).into_response(),
-        Err((code, msg)) => (
-            StatusCode::from_u16(code).unwrap_or(StatusCode::FORBIDDEN),
-            msg,
-        )
-            .into_response(),
+        Err((code, msg, is_html)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::FORBIDDEN);
+            if is_html {
+                (status, Html(msg)).into_response()
+            } else {
+                (status, msg).into_response()
+            }
+        }
+    }
+}
+
+struct CancelOnDrop {
+    key: String,
+    flag: Arc<AtomicBool>,
+    inflight: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    completed: bool,
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.flag.store(true, Ordering::SeqCst);
+        }
+        if let Ok(mut map) = self.inflight.lock() {
+            map.remove(&self.key);
+        }
     }
 }
 
@@ -1256,10 +1307,6 @@ async fn mcp_post(
         Err(resp) => return resp,
     };
 
-    let Ok(_permit) = state.concurrency.clone().try_acquire_owned() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "too many concurrent requests").into_response();
-    };
-
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let mut session_id = headers
         .get("mcp-session-id")
@@ -1278,13 +1325,237 @@ async fn mcp_post(
         }
     }
 
+    // Immediate cancellation propagation without consuming a concurrency slot.
+    if method == "notifications/cancelled" {
+        if let Some(req_id) = req
+            .get("params")
+            .and_then(|p| p.get("requestId"))
+            .map(id_key)
+        {
+            if let Some(flag) = state.inflight.lock().unwrap().get(&req_id) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        return StatusCode::ACCEPTED.into_response();
+    }
+
+    // RFC 6750 / OAuth 2.1 insufficient_scope enforcement for tools/call.
+    if method == "tools/call" {
+        if let (Some(oauth), Some(p)) = (&state.oauth, &principal) {
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let tool_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let required = state.runtime.required_scope_for_call(tool_name, &tool_args);
+            let allowed = match required {
+                crate::mcp::oauth::SCOPE_WRITE => p.can_write(),
+                crate::mcp::oauth::SCOPE_EXEC => p.can_exec(),
+                _ => p.can_read(),
+            };
+            if !allowed {
+                let desc = format!("tool '{}' requires scope '{}'", tool_name, required);
+                state.audit.log(McpAuditEvent {
+                    event: "mcp_scope_denied".to_string(),
+                    client_id: p.client_id.clone(),
+                    client_ip: ip,
+                    tool: tool_name.to_string(),
+                    denied_reason: desc.clone(),
+                    ..Default::default()
+                });
+                let www = oauth.www_authenticate_insufficient_scope(required, &desc);
+                let mut resp = (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "insufficient_scope",
+                        "required_scope": required,
+                        "error_description": desc,
+                    })),
+                )
+                    .into_response();
+                if let Ok(v) = HeaderValue::from_str(&www) {
+                    resp.headers_mut()
+                        .insert(HeaderName::from_static("www-authenticate"), v);
+                }
+                return resp;
+            }
+        }
+    }
+
+    let Ok(permit) = state.concurrency.clone().try_acquire_owned() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many concurrent requests").into_response();
+    };
+
+    let wants_sse = headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("text/event-stream"))
+        .unwrap_or(false);
+
+    if method == "tools/call" && wants_sse {
+        if let Some(req_id) = req.get("id").cloned() {
+            use axum::response::sse::{Event, KeepAlive, Sse};
+            use futures_util::stream;
+            use std::convert::Infallible;
+
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let tool_name = params
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tool_args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let progress_token = params
+                .get("_meta")
+                .and_then(|m| m.get("progressToken"))
+                .cloned();
+
+            let key = id_key(&req_id);
+            let cancel = Arc::new(AtomicBool::new(false));
+            state
+                .inflight
+                .lock()
+                .unwrap()
+                .insert(key.clone(), cancel.clone());
+            let guard = CancelOnDrop {
+                key,
+                flag: cancel.clone(),
+                inflight: state.inflight.clone(),
+                completed: false,
+            };
+
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(16);
+            let runtime = state.runtime.clone();
+            let principal_clone = principal.clone();
+            let ip_clone = ip.clone();
+
+            tokio::spawn(async move {
+                let _permit = permit;
+                let tx_hb = tx.clone();
+                let hb_task = progress_token.map(|tok| {
+                    tokio::spawn(async move {
+                        let mut interval = tokio::time::interval(Duration::from_secs(5));
+                        interval.tick().await; // skip immediate tick
+                        let mut step = 1u64;
+                        loop {
+                            interval.tick().await;
+                            let notif = json!({
+                                "jsonrpc": "2.0",
+                                "method": "notifications/progress",
+                                "params": {
+                                    "progressToken": tok,
+                                    "progress": step,
+                                    "message": "running"
+                                }
+                            });
+                            if tx_hb
+                                .send(Ok(Event::default().event("message").data(notif.to_string())))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                            step += 1;
+                        }
+                    })
+                });
+
+                let result = tokio::task::spawn_blocking(move || {
+                    runtime.call_tool(
+                        &tool_name,
+                        &tool_args,
+                        principal_clone.as_ref(),
+                        &ip_clone,
+                        Some(cancel),
+                    )
+                })
+                .await;
+
+                if let Some(hb) = hb_task {
+                    hb.abort();
+                }
+
+                if let Ok(res_val) = result {
+                    let final_msg = json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": res_val
+                    });
+                    let _ = tx
+                        .send(Ok(Event::default()
+                            .event("message")
+                            .data(final_msg.to_string())))
+                        .await;
+                }
+            });
+
+            let sse_stream = stream::unfold((rx, Some(guard)), |(mut rx, mut guard)| async move {
+                match rx.recv().await {
+                    Some(ev) => Some((ev, (rx, guard))),
+                    None => {
+                        if let Some(ref mut g) = guard {
+                            g.completed = true;
+                        }
+                        None
+                    }
+                }
+            });
+
+            let mut response = Sse::new(sse_stream)
+                .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+                .into_response();
+            if let Some(sid) = session_id {
+                if let Ok(v) = HeaderValue::from_str(&sid) {
+                    response
+                        .headers_mut()
+                        .insert(HeaderName::from_static("mcp-session-id"), v);
+                }
+            }
+            return response;
+        }
+    }
+
+    let mut cancel_guard = if method == "tools/call" {
+        req.get("id").map(|req_id| {
+            let key = id_key(req_id);
+            let cancel = Arc::new(AtomicBool::new(false));
+            state
+                .inflight
+                .lock()
+                .unwrap()
+                .insert(key.clone(), cancel.clone());
+            CancelOnDrop {
+                key,
+                flag: cancel,
+                inflight: state.inflight.clone(),
+                completed: false,
+            }
+        })
+    } else {
+        None
+    };
+
     let runtime = state.runtime.clone();
+    let inflight = state.inflight.clone();
     let resp_opt = tokio::task::spawn_blocking(move || {
-        handle_jsonrpc_request(&runtime, &req, principal.as_ref(), &ip, None, None)
+        let _permit = permit;
+        handle_jsonrpc_request(
+            &runtime,
+            &req,
+            principal.as_ref(),
+            &ip,
+            Some(&inflight),
+            None,
+        )
     })
     .await
     .ok()
     .flatten();
+
+    if let Some(ref mut g) = cancel_guard {
+        g.completed = true;
+    }
 
     let mut response = match resp_opt {
         Some(val) => (StatusCode::OK, Json(val)).into_response(),

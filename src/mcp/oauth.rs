@@ -18,6 +18,7 @@ use subtle::ConstantTimeEq;
 type HmacSha256 = Hmac<Sha256>;
 
 pub const SCOPE_READ: &str = "lsh:read";
+pub const SCOPE_EXEC: &str = "lsh:exec";
 pub const SCOPE_WRITE: &str = "lsh:write";
 pub const DEFAULT_ACCESS_TOKEN_TTL_SECS: i64 = 3600;
 const AUTH_CODE_TTL: Duration = Duration::from_secs(300);
@@ -33,6 +34,14 @@ pub struct AuthPrincipal {
 impl AuthPrincipal {
     pub fn has_scope(&self, scope: &str) -> bool {
         self.scopes.iter().any(|s| s == scope)
+    }
+
+    pub fn can_read(&self) -> bool {
+        self.has_scope(SCOPE_READ) || self.has_scope(SCOPE_EXEC) || self.has_scope(SCOPE_WRITE)
+    }
+
+    pub fn can_exec(&self) -> bool {
+        self.has_scope(SCOPE_EXEC) || self.has_scope(SCOPE_WRITE)
     }
 
     pub fn can_write(&self) -> bool {
@@ -77,6 +86,7 @@ struct PendingAuthCode {
 #[derive(Debug, Clone)]
 struct CsrfEntry {
     client_id: String,
+    client_name: String,
     redirect_uri: String,
     code_challenge: String,
     state: String,
@@ -110,12 +120,14 @@ struct JwkKey {
 
 pub struct McpOAuthServer {
     pub public_url: String,
+    pub workspace_root: String,
     pub store: Arc<McpClientStore>,
     pub handshake: Arc<McpHandshakeManager>,
     pub audit: Arc<McpAuditLogger>,
     pub external_issuer: Option<String>,
     pub external_jwks_url: Option<String>,
     pub external_audience: Option<String>,
+    pub allowed_subs: Vec<String>,
     pub readonly_mode: bool,
     codes: Mutex<HashMap<String, PendingAuthCode>>,
     csrf_tokens: Mutex<HashMap<String, CsrfEntry>>,
@@ -126,22 +138,26 @@ impl McpOAuthServer {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         public_url: String,
+        workspace_root: String,
         store: Arc<McpClientStore>,
         handshake: Arc<McpHandshakeManager>,
         audit: Arc<McpAuditLogger>,
         external_issuer: Option<String>,
         external_jwks_url: Option<String>,
         external_audience: Option<String>,
+        allowed_subs: Vec<String>,
         readonly_mode: bool,
     ) -> Self {
         Self {
             public_url: public_url.trim_end_matches('/').to_string(),
+            workspace_root,
             store,
             handshake,
             audit,
             external_issuer: external_issuer.filter(|s| !s.trim().is_empty()),
             external_jwks_url: external_jwks_url.filter(|s| !s.trim().is_empty()),
             external_audience: external_audience.filter(|s| !s.trim().is_empty()),
+            allowed_subs,
             readonly_mode,
             codes: Mutex::new(HashMap::new()),
             csrf_tokens: Mutex::new(HashMap::new()),
@@ -150,7 +166,16 @@ impl McpOAuthServer {
     }
 
     pub fn is_external_oidc(&self) -> bool {
-        self.external_issuer.is_some() && self.external_jwks_url.is_some()
+        self.external_issuer.is_some()
+    }
+
+    pub fn effective_jwks_url(&self) -> Option<String> {
+        if let Some(url) = &self.external_jwks_url {
+            return Some(url.clone());
+        }
+        self.external_issuer
+            .as_ref()
+            .map(|iss| format!("{}/.well-known/jwks.json", iss.trim_end_matches('/')))
     }
 
     pub fn resource_url(&self) -> String {
@@ -171,7 +196,7 @@ impl McpOAuthServer {
             "scopes_supported": if self.readonly_mode {
                 vec![SCOPE_READ]
             } else {
-                vec![SCOPE_READ, SCOPE_WRITE]
+                vec![SCOPE_READ, SCOPE_EXEC, SCOPE_WRITE]
             },
             "bearer_methods_supported": ["header"],
         })
@@ -192,7 +217,7 @@ impl McpOAuthServer {
             "scopes_supported": if self.readonly_mode {
                 vec![SCOPE_READ]
             } else {
-                vec![SCOPE_READ, SCOPE_WRITE]
+                vec![SCOPE_READ, SCOPE_EXEC, SCOPE_WRITE]
             },
         })
     }
@@ -208,6 +233,15 @@ impl McpOAuthServer {
             parts.push(format!(r#"error_description="{}""#, clean));
         }
         parts.join(", ")
+    }
+
+    pub fn www_authenticate_insufficient_scope(&self, required_scope: &str, desc: &str) -> String {
+        let meta_url = format!("{}/.well-known/oauth-protected-resource", self.public_url);
+        let clean = desc.replace('"', "'");
+        format!(
+            r#"Bearer resource_metadata="{}", error="insufficient_scope", scope="{}", error_description="{}""#,
+            meta_url, required_scope, clean
+        )
     }
 
     /// RFC 7591 Dynamic Client Registration
@@ -333,6 +367,7 @@ impl McpOAuthServer {
             return Err((400, "redirect_uri mismatch".to_string()));
         }
 
+        let allowed_requested = self.filter_requested_scopes(&scope);
         let csrf = random_token_hex(24);
         self.audit.register_secret(&csrf);
         {
@@ -343,73 +378,126 @@ impl McpOAuthServer {
                 csrf.clone(),
                 CsrfEntry {
                     client_id: client_id.to_string(),
+                    client_name: client.client_name.clone(),
                     redirect_uri: redirect_uri.to_string(),
                     code_challenge: code_challenge.to_string(),
                     state: state.clone(),
-                    scope: scope.clone(),
+                    scope: allowed_requested.join(" "),
                     resource,
                     expires_at: now + CSRF_TTL,
                 },
             );
         }
 
+        let html = self.render_consent_html(
+            &client.client_name,
+            &client.client_id,
+            redirect_uri,
+            &allowed_requested,
+            &csrf,
+            None,
+        );
+        Ok(html)
+    }
+
+    fn render_consent_html(
+        &self,
+        client_name: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        requested_scopes: &[String],
+        csrf: &str,
+        error_msg: Option<&str>,
+    ) -> String {
         let window_open = self.handshake.is_open();
         let status_banner = if window_open {
             "<p class=\"open\">Pairing window is OPEN. Enter the one-time Handshake Key shown in your lsh terminal.</p>"
         } else {
             "<p class=\"closed\">Pairing window is CLOSED. Run <code>wait handshake</code> in the lsh mcp terminal first.</p>"
         };
+        let error_html = match error_msg {
+            Some(msg) => format!("<p class=\"error\"><strong>Error:</strong> {}</p>", html_escape(msg)),
+            None => String::new(),
+        };
 
-        let html = format!(
+        let mut scope_boxes = String::new();
+        if requested_scopes.iter().any(|s| s == SCOPE_READ) {
+            scope_boxes.push_str(
+                "<label class=\"cb\"><input type=\"checkbox\" name=\"scope_read\" value=\"lsh:read\" checked> <code>lsh:read</code> — read files, context, and history</label>",
+            );
+        }
+        if !self.readonly_mode && requested_scopes.iter().any(|s| s == SCOPE_EXEC) {
+            scope_boxes.push_str(
+                "<label class=\"cb\"><input type=\"checkbox\" name=\"scope_exec\" value=\"lsh:exec\" checked> <code>lsh:exec</code> — execute shell commands &amp; batch exec steps</label>",
+            );
+        }
+        if !self.readonly_mode && requested_scopes.iter().any(|s| s == SCOPE_WRITE) {
+            scope_boxes.push_str(
+                "<label class=\"cb\"><input type=\"checkbox\" name=\"scope_write\" value=\"lsh:write\" checked> <code>lsh:write</code> — apply patches &amp; write files</label>",
+            );
+        }
+
+        format!(
             r#"<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Authorize lsh MCP Client</title>
-<style>body{{font-family:system-ui,sans-serif;max-width:480px;margin:40px auto;padding:0 16px}}.open{{color:#137333}}.closed{{color:#b3261e}}input[type=text]{{width:100%;padding:8px;font-size:16px;margin:8px 0}}button{{padding:10px 18px;font-size:15px}}</style>
+<style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:40px auto;padding:0 16px}}.open{{color:#137333}}.closed,.error{{color:#b3261e}}.cb{{display:block;margin:6px 0}}input[type=text]{{width:100%;padding:8px;font-size:16px;margin:8px 0;box-sizing:border-box}}button{{padding:10px 18px;font-size:15px;margin-right:8px}}fieldset{{border:1px solid #ccc;padding:10px 14px;margin:12px 0}}</style>
 </head>
 <body>
 <h1>Authorize MCP Client</h1>
 <p>Client: <strong>{name}</strong> (<code>{cid}</code>)</p>
+<p>Redirect URI: <code>{redir}</code></p>
+<p>Workspace root: <code>{root}</code></p>
 <p>Requested scopes: <code>{scope}</code></p>
 {banner}
+{error_html}
 <form method="POST" action="/oauth/authorize">
 <input type="hidden" name="csrf_token" value="{csrf}">
+<fieldset><legend>Granted scopes (uncheck to restrict)</legend>{scope_boxes}</fieldset>
 <label>Handshake Key:<input type="text" name="handshake_key" placeholder="XXXX-XXXX-XXXX" required autocomplete="off"></label>
 <button type="submit" name="decision" value="approve">Approve</button>
 <button type="submit" name="decision" value="deny">Deny</button>
 </form>
 </body>
 </html>"#,
-            name = html_escape(&client.client_name),
-            cid = html_escape(&client.client_id),
-            scope = html_escape(&scope),
+            name = html_escape(client_name),
+            cid = html_escape(client_id),
+            redir = html_escape(redirect_uri),
+            root = html_escape(&self.workspace_root),
+            scope = html_escape(&requested_scopes.join(" ")),
             banner = status_banner,
-            csrf = html_escape(&csrf),
-        );
-        Ok(html)
+            error_html = error_html,
+            csrf = html_escape(csrf),
+            scope_boxes = scope_boxes,
+        )
     }
 
     /// POST /oauth/authorize -> verify one-time CSRF + Handshake Key, issue authorization code, return redirect URL.
+    /// Err tuple is `(status_code, body, is_html)`.
     pub fn handle_authorize_post(
         &self,
         form: &HashMap<String, String>,
         client_ip: &str,
-    ) -> Result<String, (u16, String)> {
+    ) -> Result<String, (u16, String, bool)> {
         let csrf = form.get("csrf_token").map(|s| s.trim()).unwrap_or("");
         let decision = form.get("decision").map(|s| s.trim()).unwrap_or("approve");
         let handshake_key = form.get("handshake_key").map(|s| s.trim()).unwrap_or("");
 
+        // Peek first so wrong key attempts while window remains open can retry with the same CSRF token.
         let entry = {
-            let mut map = self.csrf_tokens.lock().unwrap();
-            map.remove(csrf)
+            let map = self.csrf_tokens.lock().unwrap();
+            map.get(csrf).cloned()
         };
         let Some(entry) = entry else {
-            return Err((400, "invalid or expired csrf_token".to_string()));
+            return Err((400, "invalid or expired csrf_token".to_string(), false));
         };
         if Instant::now() >= entry.expires_at {
-            return Err((400, "csrf_token expired".to_string()));
+            self.csrf_tokens.lock().unwrap().remove(csrf);
+            return Err((400, "csrf_token expired".to_string(), false));
         }
 
         if decision == "deny" {
+            self.csrf_tokens.lock().unwrap().remove(csrf);
             self.audit.log(McpAuditEvent {
                 event: "oauth_authorize_denied".to_string(),
                 client_id: entry.client_id,
@@ -429,17 +517,34 @@ impl McpOAuthServer {
         if !ok {
             self.audit.log(McpAuditEvent {
                 event: "oauth_handshake_failed".to_string(),
-                client_id: entry.client_id,
+                client_id: entry.client_id.clone(),
                 client_ip: client_ip.to_string(),
                 denied_reason: reason.clone(),
                 ..Default::default()
             });
-            return Err((403, reason));
+            if self.handshake.is_open() {
+                let allowed_requested = self.filter_requested_scopes(&entry.scope);
+                let retry_html = self.render_consent_html(
+                    &entry.client_name,
+                    &entry.client_id,
+                    &entry.redirect_uri,
+                    &allowed_requested,
+                    csrf,
+                    Some(&reason),
+                );
+                return Err((403, retry_html, true));
+            }
+            self.csrf_tokens.lock().unwrap().remove(csrf);
+            return Err((403, reason, false));
         }
 
-        let scopes = self.filter_requested_scopes(&entry.scope);
+        // Handshake succeeded: consume CSRF token now.
+        self.csrf_tokens.lock().unwrap().remove(csrf);
+
+        let allowed_requested = self.filter_requested_scopes(&entry.scope);
+        let scopes = self.resolve_granted_scopes(form, &allowed_requested);
         if let Err(e) = self.store.authorize_client(&entry.client_id, scopes.clone()) {
-            return Err((500, e.message));
+            return Err((500, e.message, false));
         }
 
         let code = random_token_hex(24);
@@ -472,6 +577,41 @@ impl McpOAuthServer {
             &entry.redirect_uri,
             &[("code", code.as_str()), ("state", entry.state.as_str())],
         ))
+    }
+
+    fn resolve_granted_scopes(
+        &self,
+        form: &HashMap<String, String>,
+        allowed_requested: &[String],
+    ) -> Vec<String> {
+        let mut selected = Vec::new();
+        if let Some(gs) = form.get("granted_scope").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            for tok in gs.split_whitespace() {
+                if allowed_requested.iter().any(|a| a == tok) && !selected.iter().any(|s| s == tok) {
+                    selected.push(tok.to_string());
+                }
+            }
+            if !selected.is_empty() {
+                return selected;
+            }
+        }
+        let has_checkbox_fields = form.contains_key("scope_read")
+            || form.contains_key("scope_exec")
+            || form.contains_key("scope_write");
+        if has_checkbox_fields {
+            for key in ["scope_read", "scope_exec", "scope_write"] {
+                if let Some(val) = form.get(key) {
+                    let v = val.trim();
+                    if allowed_requested.iter().any(|a| a == v) && !selected.iter().any(|s| s == v) {
+                        selected.push(v.to_string());
+                    }
+                }
+            }
+            if !selected.is_empty() {
+                return selected;
+            }
+        }
+        allowed_requested.to_vec()
     }
 
     /// POST /oauth/token -> supports `authorization_code` (with PKCE S256) and `refresh_token` (with rotation).
@@ -744,6 +884,11 @@ impl McpOAuthServer {
             return Err("JWT audience mismatch".to_string());
         }
 
+        // Allowed subject whitelist check (--oauth-allow-sub)
+        if !self.allowed_subs.is_empty() && !self.allowed_subs.iter().any(|s| s == &claims.sub) {
+            return Err(format!("JWT subject '{}' is not in allowed_subs", claims.sub));
+        }
+
         let scopes: Vec<String> = claims
             .scope
             .split_whitespace()
@@ -846,7 +991,7 @@ impl McpOAuthServer {
     }
 
     fn fetch_jwks(&self) -> Result<JwksDoc, String> {
-        let Some(url) = &self.external_jwks_url else {
+        let Some(url) = self.effective_jwks_url() else {
             return Err("JWKS URL not configured".to_string());
         };
         if let Ok(guard) = self.jwks_cache.lock() {
@@ -856,7 +1001,7 @@ impl McpOAuthServer {
                 }
             }
         }
-        let resp = ureq::get(url)
+        let resp = ureq::get(&url)
             .timeout(Duration::from_secs(10))
             .call()
             .map_err(|e| format!("fetch JWKS failed: {}", e))?;
@@ -873,7 +1018,7 @@ impl McpOAuthServer {
         if self.readonly_mode {
             SCOPE_READ.to_string()
         } else {
-            format!("{} {}", SCOPE_READ, SCOPE_WRITE)
+            format!("{} {} {}", SCOPE_READ, SCOPE_EXEC, SCOPE_WRITE)
         }
     }
 
@@ -882,6 +1027,11 @@ impl McpOAuthServer {
         for tok in requested.split_whitespace() {
             if tok == SCOPE_READ && !out.contains(&SCOPE_READ.to_string()) {
                 out.push(SCOPE_READ.to_string());
+            } else if tok == SCOPE_EXEC
+                && !self.readonly_mode
+                && !out.contains(&SCOPE_EXEC.to_string())
+            {
+                out.push(SCOPE_EXEC.to_string());
             } else if tok == SCOPE_WRITE
                 && !self.readonly_mode
                 && !out.contains(&SCOPE_WRITE.to_string())

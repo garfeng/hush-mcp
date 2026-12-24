@@ -4,7 +4,7 @@ use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
 use crate::fs_ops::{
     find_files, grep_search, list_dir, merge_split_path_slices, read_file_lines, stat_path,
-    sysinfo, tree_dir, which_cmds, GrepOptions,
+    sysinfo, which_cmds, GrepOptions,
 };
 use crate::history::{
     format_truncation_hint, resolve_history_dir, run_history_command, save_history_with_id,
@@ -125,7 +125,7 @@ fn run_single_step(
             }
             Err(e) => res.error = e.to_string(),
         },
-        "tree" => match tree_dir(ctx, &s.path, s.depth, s.limit, false) {
+        "tree" => match crate::fs_ops::tree_dir_opts(ctx, &s.path, s.depth, s.limit, false, s.dirs_only) {
             Ok((text, _)) => {
                 res.ok = true;
                 res.summary = format!("tree {}", if s.path.is_empty() { "." } else { &s.path });
@@ -162,7 +162,7 @@ fn run_single_step(
                 fixed: s.fixed,
                 context: s.context,
                 limit: if s.limit == 0 { 200 } else { s.limit },
-                files_only: false,
+                files_only: s.files_only,
             };
             match grep_search(ctx, &gopts) {
                 Ok((text, _)) => {

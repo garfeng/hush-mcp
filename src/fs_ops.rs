@@ -233,6 +233,17 @@ pub fn tree_dir(
     max_entries: usize,
     show_hidden: bool,
 ) -> Result<(String, Value), ApiError> {
+    tree_dir_opts(ctx, raw_path, max_depth, max_entries, show_hidden, false)
+}
+
+pub fn tree_dir_opts(
+    ctx: &ExecContext,
+    raw_path: &str,
+    max_depth: usize,
+    max_entries: usize,
+    show_hidden: bool,
+    dirs_only: bool,
+) -> Result<(String, Value), ApiError> {
     let root = ctx.resolve_path(raw_path)?;
     if !root.exists() {
         return Err(ApiError::not_found(format!(
@@ -247,6 +258,7 @@ pub fn tree_dir(
     let mut count = 0usize;
     let mut truncated = false;
 
+    #[allow(clippy::too_many_arguments)]
     fn walk_tree(
         ctx: &ExecContext,
         dir: &Path,
@@ -255,6 +267,7 @@ pub fn tree_dir(
         max_depth: usize,
         max_entries: usize,
         show_hidden: bool,
+        dirs_only: bool,
         out: &mut String,
         count: &mut usize,
         truncated: &mut bool,
@@ -279,6 +292,9 @@ pub fn tree_dir(
             }
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
             if is_dir && is_ignored_dir_name(&name) {
+                continue;
+            }
+            if dirs_only && !is_dir {
                 continue;
             }
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -306,6 +322,7 @@ pub fn tree_dir(
                     max_depth,
                     max_entries,
                     show_hidden,
+                    dirs_only,
                     out,
                     count,
                     truncated,
@@ -324,6 +341,7 @@ pub fn tree_dir(
         depth,
         cap,
         show_hidden,
+        dirs_only,
         &mut out,
         &mut count,
         &mut truncated,

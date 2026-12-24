@@ -750,3 +750,66 @@ fn test_audit_p0_regressions_builtin_crlf_and_exec_policy() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_audit_p2_batch_flags_and_init_update() {
+    let dir = temp_dir("audit_p2_batch_init");
+    fs::create_dir_all(dir.join("sub").join("nested")).unwrap();
+    fs::write(dir.join("root.txt"), "root_only_file\n").unwrap();
+    fs::write(dir.join("sub").join("alpha.txt"), "hello NEEDLE_TOKEN world\n").unwrap();
+    fs::write(dir.join("sub").join("beta.txt"), "nothing here\n").unwrap();
+
+    let ctx = ctx_for(&dir);
+
+    // 1. @tree --dirs-only excludes files and keeps directories
+    let (tree_out, _, ok) = execute_batch(&ctx, "@tree --dirs-only .\n", None).unwrap();
+    assert!(ok);
+    assert!(tree_out.contains("sub/"));
+    assert!(tree_out.contains("nested/"));
+    assert!(!tree_out.contains("root.txt"));
+    assert!(!tree_out.contains("alpha.txt"));
+
+    // 2. @grep -l returns files only, and @grep -n parses pattern/path without misparsing -n
+    let (grep_out, _, ok) = execute_batch(
+        &ctx,
+        "@grep -l NEEDLE_TOKEN sub\n@grep -n NEEDLE_TOKEN sub\n",
+        None,
+    )
+    .unwrap();
+    assert!(ok);
+    assert!(grep_out.contains("alpha.txt"));
+    assert!(!grep_out.contains("beta.txt"));
+    assert!(grep_out.contains("hello NEEDLE_TOKEN world"));
+
+    // 3. lsh init cursor writes .cursor/rules/lsh.mdc with YAML frontmatter
+    let (_, cursor_json) = run_init(&ctx, "cursor", false).unwrap();
+    let cursor_path = std::path::PathBuf::from(cursor_json["path"].as_str().unwrap());
+    let cursor_content = fs::read_to_string(&cursor_path).unwrap();
+    assert!(cursor_content.starts_with("---\n"));
+    assert!(cursor_content.contains("alwaysApply: true"));
+    assert!(cursor_content.contains("# lsh Agent Shell Rules"));
+
+    // 4. lsh init antigravity dry-run targets ~/.gemini/config/rules/lsh.md with trigger: always_on
+    let (ag_msg, ag_json) = run_init(&ctx, "antigravity", true).unwrap();
+    assert!(ag_msg.contains("trigger: always_on"));
+    let ag_path = ag_json["path"].as_str().unwrap().replace('\\', "/");
+    assert!(ag_path.ends_with(".gemini/config/rules/lsh.md"));
+
+    // 5. Re-running lsh init updates stale `# lsh Agent Shell Rules` section in-place
+    let agents_path = dir.join("AGENTS.md");
+    fs::write(
+        &agents_path,
+        "# Team Rules\nKeep commits small.\n\n# lsh Agent Shell Rules\n- OLD STALE RULE\n\n# Footer Notes\nDo not delete.\n",
+    )
+    .unwrap();
+    run_init(&ctx, "codex", false).unwrap();
+    let updated = fs::read_to_string(&agents_path).unwrap();
+    assert!(updated.contains("# Team Rules"));
+    assert!(updated.contains("Keep commits small."));
+    assert!(!updated.contains("OLD STALE RULE"));
+    assert!(updated.contains("lsh feedback"));
+    assert!(updated.contains("# Footer Notes"));
+    assert!(updated.contains("Do not delete."));
+
+    let _ = fs::remove_dir_all(&dir);
+}

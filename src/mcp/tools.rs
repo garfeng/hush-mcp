@@ -57,6 +57,16 @@ impl McpToolRuntime {
         ctx
     }
 
+    pub fn can_exec(&self, principal: Option<&AuthPrincipal>) -> bool {
+        if self.readonly {
+            return false;
+        }
+        match principal {
+            Some(p) => p.can_exec(),
+            None => true,
+        }
+    }
+
     pub fn can_write(&self, principal: Option<&AuthPrincipal>) -> bool {
         if self.readonly {
             return false;
@@ -64,6 +74,32 @@ impl McpToolRuntime {
         match principal {
             Some(p) => p.can_write(),
             None => true,
+        }
+    }
+
+    /// Determine the minimum OAuth scope required for a given tool invocation.
+    pub fn required_scope_for_call(&self, tool_name: &str, args: &Value) -> &'static str {
+        use crate::mcp::oauth::{SCOPE_EXEC, SCOPE_READ, SCOPE_WRITE};
+        match tool_name {
+            "lsh_patch" => SCOPE_WRITE,
+            "lsh_run" => SCOPE_EXEC,
+            "lsh_batch" => {
+                if let Some(script) = extract_batch_script(args) {
+                    if let Ok(steps) = crate::batch_dsl::parse_batch_input(&script) {
+                        let needs_exec = steps.iter().any(|s| {
+                            matches!(
+                                s.op.to_ascii_lowercase().as_str(),
+                                "run" | "exec" | "shell" | "build" | "test"
+                            )
+                        });
+                        if needs_exec {
+                            return SCOPE_EXEC;
+                        }
+                    }
+                }
+                SCOPE_READ
+            }
+            _ => SCOPE_READ,
         }
     }
 
@@ -82,8 +118,9 @@ impl McpToolRuntime {
         })
     }
 
-    /// Return the 5 orthogonal MCP tools (hiding `lsh_patch` and `lsh_run` when write is disallowed).
+    /// Return the 5 orthogonal MCP tools (hiding `lsh_run` without exec scope and `lsh_patch` without write scope).
     pub fn list_tools(&self, principal: Option<&AuthPrincipal>) -> Value {
+        let executable = self.can_exec(principal);
         let writable = self.can_write(principal);
         let mut tools = vec![
             json!({
@@ -141,23 +178,23 @@ impl McpToolRuntime {
                     "type": "object",
                     "properties": {
                         "script": { "type": "string", "description": "Multi-line @directive batch DSL or JSON step array" },
+                        "steps": { "type": "array", "description": "Alias for script: array of @directive strings or step objects" },
                         "cwd": { "type": "string", "description": "Working directory within workspace root" },
                         "full": { "type": "boolean", "description": "Disable inline truncation" },
                         "max_chars": { "type": "integer", "description": "Override inline character budget" }
-                    },
-                    "required": ["script"]
+                    }
                 },
                 "annotations": {
                     "title": "Run Batch DSL",
-                    "readOnlyHint": !writable,
-                    "destructiveHint": writable,
+                    "readOnlyHint": !executable,
+                    "destructiveHint": executable,
                     "idempotentHint": false,
                     "openWorldHint": false
                 }
             }),
         ];
 
-        if writable {
+        if executable {
             tools.push(json!({
                 "name": "lsh_run",
                 "description": "Run a shell command inside the workspace sandbox with 3-layer denoising, QuickJS filters, and offline history archiving.",
@@ -165,6 +202,7 @@ impl McpToolRuntime {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "description": "Command line to execute" },
+                        "cmd": { "type": "string", "description": "Alias for command" },
                         "cwd": { "type": "string", "description": "Working directory within workspace root" },
                         "shell": { "type": "string", "description": "Shell override (auto/pwsh/powershell/cmd/bash/sh)" },
                         "timeout_sec": { "type": "integer", "description": "Command timeout in seconds" },
@@ -174,8 +212,7 @@ impl McpToolRuntime {
                         "tail": { "type": "integer", "description": "First-call tail N lines" },
                         "head": { "type": "integer", "description": "First-call head N lines" },
                         "grep": { "type": "string", "description": "First-call grep filter" }
-                    },
-                    "required": ["command"]
+                    }
                 },
                 "annotations": {
                     "title": "Run Shell Command",
@@ -185,7 +222,9 @@ impl McpToolRuntime {
                     "openWorldHint": true
                 }
             }));
+        }
 
+        if writable {
             tools.push(json!({
                 "name": "lsh_patch",
                 "description": "Atomically verify (`git apply --check`) and apply a unified diff inside the workspace sandbox.",
@@ -193,13 +232,13 @@ impl McpToolRuntime {
                     "type": "object",
                     "properties": {
                         "patch": { "type": "string", "description": "Unified diff content" },
+                        "diff": { "type": "string", "description": "Alias for patch" },
                         "cwd": { "type": "string", "description": "Working directory within workspace root" },
                         "dry_run": { "type": "boolean", "description": "Validate only without modifying files" },
                         "reverse": { "type": "boolean", "description": "Apply patch in reverse (-R)" },
                         "three_way": { "type": "boolean", "description": "Enable 3-way merge (--3way)" },
                         "strip": { "type": "integer", "description": "Strip leading path components (-pN, default 1)" }
-                    },
-                    "required": ["patch"]
+                    }
                 },
                 "annotations": {
                     "title": "Apply Unified Diff Patch",
@@ -226,15 +265,16 @@ impl McpToolRuntime {
         let client_id = principal
             .map(|p| p.client_id.clone())
             .unwrap_or_else(|| "stdio".to_string());
+        let executable = self.can_exec(principal);
         let writable = self.can_write(principal);
 
         let result = match tool_name {
-            "lsh_ctx" => self.exec_ctx(args, !writable),
-            "lsh_history" => self.exec_history(args, !writable),
-            "lsh_batch" => self.exec_batch(args, !writable, cancel),
+            "lsh_ctx" => self.exec_ctx(args, !executable),
+            "lsh_history" => self.exec_history(args, !executable),
+            "lsh_batch" => self.exec_batch(args, !executable, cancel),
             "lsh_run" => {
-                if !writable {
-                    Err(("WRITE_DENIED", "lsh_run requires write permission (readonly mode or missing lsh:write scope)".to_string()))
+                if !executable {
+                    Err(("EXEC_DENIED", "lsh_run requires exec permission (readonly mode or missing lsh:exec scope)".to_string()))
                 } else {
                     self.exec_run(args, cancel)
                 }
@@ -252,6 +292,7 @@ impl McpToolRuntime {
         let duration_ms = start.elapsed().as_millis() as i64;
         let cmd_for_audit = args
             .get("command")
+            .or_else(|| args.get("cmd"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
@@ -383,20 +424,16 @@ impl McpToolRuntime {
         readonly_override: bool,
         cancel: Option<Arc<AtomicBool>>,
     ) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let script = args
-            .get("script")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if script.trim().is_empty() {
-            return Err(("INVALID_ARGUMENT", "script is required".to_string()));
-        }
+        let Some(script) = extract_batch_script(args) else {
+            return Err(("INVALID_ARGUMENT", "script (or steps) is required".to_string()));
+        };
         let cwd = args.get("cwd").and_then(|v| v.as_str());
         let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
         let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let ctx = self.build_exec_context(readonly_override, cwd, max_chars, full, None);
 
         let (formatted, _, all_ok) =
-            execute_batch(&ctx, script, cancel).map_err(|e| (leak_err_code(&e.code), e.message))?;
+            execute_batch(&ctx, &script, cancel).map_err(|e| (leak_err_code(&e.code), e.message))?;
         Ok((formatted, Some(if all_ok { 0 } else { 1 })))
     }
 
@@ -407,11 +444,12 @@ impl McpToolRuntime {
     ) -> Result<(String, Option<i32>), (&'static str, String)> {
         let command = args
             .get("command")
+            .or_else(|| args.get("cmd"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
         if command.is_empty() {
-            return Err(("INVALID_ARGUMENT", "command is required".to_string()));
+            return Err(("INVALID_ARGUMENT", "command (or cmd) is required".to_string()));
         }
         let cwd = args.get("cwd").and_then(|v| v.as_str());
         let shell = args.get("shell").and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -498,11 +536,12 @@ impl McpToolRuntime {
     fn exec_patch(&self, args: &Value) -> Result<(String, Option<i32>), (&'static str, String)> {
         let patch = args
             .get("patch")
+            .or_else(|| args.get("diff"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
         if patch.trim().is_empty() {
-            return Err(("INVALID_ARGUMENT", "patch is required".to_string()));
+            return Err(("INVALID_ARGUMENT", "patch (or diff) is required".to_string()));
         }
         let cwd = args.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string());
         let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -523,6 +562,35 @@ impl McpToolRuntime {
             apply_patch(&ctx, &opts).map_err(|e| (leak_err_code(&e.code), e.message))?;
         Ok((text, Some(0)))
     }
+}
+
+fn extract_batch_script(args: &Value) -> Option<String> {
+    if let Some(s) = args.get("script").and_then(|v| v.as_str()) {
+        if !s.trim().is_empty() {
+            return Some(s.to_string());
+        }
+    }
+    if let Some(steps) = args.get("steps") {
+        if let Some(s) = steps.as_str() {
+            if !s.trim().is_empty() {
+                return Some(s.to_string());
+            }
+        } else if let Some(arr) = steps.as_array() {
+            if arr.is_empty() {
+                return None;
+            }
+            if arr.iter().all(|v| v.is_string()) {
+                let joined: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+                let text = joined.join("\n");
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+            } else if let Ok(serialized) = serde_json::to_string(arr) {
+                return Some(serialized);
+            }
+        }
+    }
+    None
 }
 
 fn leak_err_code(code: &str) -> &'static str {

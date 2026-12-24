@@ -637,3 +637,367 @@ fn test_mcp_sandbox_symlink_diff_env_policy_and_audit_redaction() {
     let _ = fs::remove_dir_all(&root);
     let _ = fs::remove_dir_all(&outside);
 }
+
+#[tokio::test]
+async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
+    use lsh::mcp::oauth::{SCOPE_EXEC, SCOPE_READ};
+    use lsh::mcp::parse_mcp_args;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = temp_dir("mcp_p1_p2");
+    fs::write(dir.join("hello.txt"), "hi\n").unwrap();
+    let store_path = dir.join("clients.json");
+    let audit = Arc::new(McpAuditLogger::stderr());
+
+    let mut cfg = McpServerConfig::default();
+    cfg.http_addr = Some("127.0.0.1:8789".into());
+    cfg.public_url = Some(format!("{}://127.0.0.1:8789", "http"));
+    cfg.oauth_enabled = true;
+    cfg.no_initial_handshake = true;
+    cfg.root = dir.clone();
+    cfg.store_path = Some(store_path);
+    cfg.history_dir = dir.join("history").display().to_string();
+
+    let state = create_http_state(&cfg, audit.clone()).unwrap();
+    let app = build_http_router(state.clone());
+
+    // Open pairing window and register client
+    let (hs_key, _) = state.handshake.open_window();
+    let redir_uri = format!("{}://127.0.0.1:9998/cb", "http");
+    let r_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "client_name": "ScopedTestClient",
+                        "redirect_uris": [redir_uri]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_reg.status(), StatusCode::CREATED);
+    let reg_json: Value = serde_json::from_str(&body_string(r_reg).await).unwrap();
+    let client_id = reg_json["client_id"].as_str().unwrap().to_string();
+
+    let verifier = "scoped_pkce_verifier_0123456789abcdefghijklmnopqrstuvwxyz_ABCDE";
+    let challenge = compute_pkce_s256(verifier);
+    let auth_uri = format!(
+        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=s1&scope=lsh:read%20lsh:exec%20lsh:write",
+        client_id, redir_uri, challenge
+    );
+    let r_get = app
+        .clone()
+        .oneshot(Request::builder().uri(&auth_uri).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(r_get.status(), StatusCode::OK);
+    let html = body_string(r_get).await;
+    assert!(html.contains(&redir_uri), "consent page must show redirect_uri");
+    assert!(html.contains("scope_exec"), "consent page must show scope checkboxes");
+    let csrf = extract_csrf(&html);
+
+    // Wrong handshake key on attempt 1 -> 403 HTML with error, CSRF preserved for retry!
+    let wrong_body = form_encode(&[
+        ("csrf_token", &csrf),
+        ("handshake_key", "WRONG-0000-0000"),
+        ("decision", "approve"),
+    ]);
+    let r_wrong = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/authorize")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(wrong_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_wrong.status(), StatusCode::FORBIDDEN);
+    let retry_html = body_string(r_wrong).await;
+    assert!(retry_html.contains(&csrf), "CSRF token must remain valid for retry");
+
+    // Attempt 2 with correct key, trimming scopes to lsh:read + lsh:exec (no lsh:write)
+    let ok_body = form_encode(&[
+        ("csrf_token", &csrf),
+        ("handshake_key", &hs_key),
+        ("decision", "approve"),
+        ("scope_read", SCOPE_READ),
+        ("scope_exec", SCOPE_EXEC),
+    ]);
+    let r_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/authorize")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(ok_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(r_ok.status().is_redirection());
+    let loc = r_ok.headers().get("location").unwrap().to_str().unwrap();
+    let code = extract_query_param(loc, "code").unwrap();
+
+    let tok_body = form_encode(&[
+        ("grant_type", "authorization_code"),
+        ("code", &code),
+        ("client_id", &client_id),
+        ("redirect_uri", &redir_uri),
+        ("code_verifier", verifier),
+    ]);
+    let r_tok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(tok_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_tok.status(), StatusCode::OK);
+    let tok: Value = serde_json::from_str(&body_string(r_tok).await).unwrap();
+    let exec_token = tok["access_token"].as_str().unwrap().to_string();
+    assert_eq!(tok["scope"], json!("lsh:read lsh:exec"));
+
+    // lsh_run with `cmd` alias succeeds under lsh:exec
+    let r_run = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", exec_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": { "name": "lsh_run", "arguments": { "cmd": "echo alias_ok" } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_run.status(), StatusCode::OK);
+    let run_body = body_string(r_run).await;
+    assert!(run_body.contains("alias_ok"));
+
+    // lsh_batch with `steps` alias succeeds
+    let r_batch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", exec_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 11,
+                        "method": "tools/call",
+                        "params": { "name": "lsh_batch", "arguments": { "steps": ["@cat hello.txt"] } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_batch.status(), StatusCode::OK);
+    let batch_body = body_string(r_batch).await;
+    assert!(batch_body.contains("hi"));
+
+    // lsh_patch with `diff` alias is rejected with HTTP 403 insufficient_scope (missing lsh:write)
+    let r_patch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", exec_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 12,
+                        "method": "tools/call",
+                        "params": { "name": "lsh_patch", "arguments": { "diff": "--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-hi\n+bye\n" } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_patch.status(), StatusCode::FORBIDDEN);
+    let www_auth = r_patch
+        .headers()
+        .get("www-authenticate")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(www_auth.contains("insufficient_scope"));
+    assert!(www_auth.contains("lsh:write"));
+
+    // Read-only token rejected with HTTP 403 insufficient_scope on lsh_run and exec lsh_batch
+    let oauth = state.oauth.as_ref().unwrap();
+    let ro_token = oauth
+        .mint_access_token(&client_id, &[SCOPE_READ.to_string()], &oauth.resource_url())
+        .unwrap();
+    let r_ro_run = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", ro_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 13,
+                        "method": "tools/call",
+                        "params": { "name": "lsh_run", "arguments": { "command": "echo nope" } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_ro_run.status(), StatusCode::FORBIDDEN);
+    let www_exec = r_ro_run
+        .headers()
+        .get("www-authenticate")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(www_exec.contains("lsh:exec"));
+
+    // SSE tools/call returns text/event-stream with JSON-RPC result
+    let r_sse = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", ro_token))
+                .header("accept", "text/event-stream")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 14,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "lsh_ctx",
+                            "arguments": {},
+                            "_meta": { "progressToken": "tok-1" }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_sse.status(), StatusCode::OK);
+    let ctype = r_sse
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(ctype.contains("text/event-stream"));
+    let sse_body = body_string(r_sse).await;
+    assert!(sse_body.contains("\"id\":14"));
+
+    // HTTP notifications/cancelled sets inflight flag
+    let flag = Arc::new(AtomicBool::new(false));
+    state
+        .inflight
+        .lock()
+        .unwrap()
+        .insert("req-99".to_string(), flag.clone());
+    let r_cancel = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", ro_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": { "requestId": "req-99" }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_cancel.status(), StatusCode::ACCEPTED);
+    assert!(flag.load(Ordering::SeqCst));
+
+    // OIDC CLI flags: --oauth-issuer + --oauth-allow-sub + default JWKS URL
+    let iss = format!("{}://idp.example.local", "https");
+    let dummy_ctx = lsh::types::ExecContext::new(lsh::types::GlobalOptions::default());
+    let parsed = parse_mcp_args(
+        &dummy_ctx,
+        &[
+            "--oauth-issuer".into(),
+            iss.clone(),
+            "--oauth-allow-sub".into(),
+            "alice,bob".into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(parsed.allowed_subs, vec!["alice", "bob"]);
+    let mut oidc_cfg = cfg.clone();
+    oidc_cfg.external_issuer = Some(iss.clone());
+    oidc_cfg.allowed_subs = vec!["alice".into()];
+    let oidc_state = create_http_state(&oidc_cfg, audit.clone()).unwrap();
+    let oidc_srv = oidc_state.oauth.as_ref().unwrap();
+    assert!(oidc_srv.is_external_oidc());
+    assert_eq!(
+        oidc_srv.effective_jwks_url().as_deref(),
+        Some(format!("{}/.well-known/jwks.json", iss).as_str())
+    );
+
+    // allowed_subs enforcement on local bearer token
+    let mut sub_cfg = cfg.clone();
+    sub_cfg.allowed_subs = vec![client_id.clone()];
+    let sub_state = create_http_state(&sub_cfg, audit).unwrap();
+    let sub_srv = sub_state.oauth.as_ref().unwrap();
+    let tok_allowed = sub_srv
+        .mint_access_token(&client_id, &[SCOPE_READ.into()], &sub_srv.resource_url())
+        .unwrap();
+    let tok_mallory = sub_srv
+        .mint_access_token("mallory", &[SCOPE_READ.into()], &sub_srv.resource_url())
+        .unwrap();
+    assert!(sub_srv.verify_bearer_token(&tok_allowed).is_ok());
+    assert!(sub_srv.verify_bearer_token(&tok_mallory).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}

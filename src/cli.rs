@@ -6,7 +6,7 @@ use crate::error::{format_edit_nearby_context, ApiError};
 use crate::feedback::record_feedback;
 use crate::fs_ops::{
     copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
-    merge_split_path_slices, mkdir_path, move_path, read_file_lines, stat_path, sysinfo, tree_dir,
+    merge_split_path_slices, mkdir_path, move_path, read_file_lines, stat_path, sysinfo,
     which_cmds, write_file_atomic, GrepOptions,
 };
 use crate::history::run_history_command;
@@ -340,6 +340,7 @@ fn cmd_tree(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut depth = 3usize;
     let mut max_entries = 200usize;
     let mut show_hidden = false;
+    let mut dirs_only = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -355,13 +356,17 @@ fn cmd_tree(ctx: &ExecContext, args: &[String]) -> i32 {
                 show_hidden = true;
                 i += 1;
             }
+            "--dirs-only" | "-D" => {
+                dirs_only = true;
+                i += 1;
+            }
             p => {
                 path = p.to_string();
                 i += 1;
             }
         }
     }
-    match tree_dir(ctx, &path, depth, max_entries, show_hidden) {
+    match crate::fs_ops::tree_dir_opts(ctx, &path, depth, max_entries, show_hidden, dirs_only) {
         Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("tree", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }

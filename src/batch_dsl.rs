@@ -26,6 +26,10 @@ pub struct BatchStep {
     #[serde(default)]
     pub fixed: bool,
     #[serde(default)]
+    pub files_only: bool,
+    #[serde(default)]
+    pub dirs_only: bool,
+    #[serde(default)]
     pub context: usize,
     #[serde(default)]
     pub start: Option<usize>,
@@ -157,13 +161,17 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
             let mut i = 0;
             while i < tokens.len() {
                 match tokens[i].as_str() {
-                    "-d" | "--depth" if i + 1 < tokens.len() => {
+                    "-d" | "--depth" | "-L" if i + 1 < tokens.len() => {
                         s.depth = tokens[i + 1].parse().unwrap_or(2);
                         i += 2;
                     }
                     "-n" | "--limit" if i + 1 < tokens.len() => {
                         s.limit = tokens[i + 1].parse().unwrap_or(200);
                         i += 2;
+                    }
+                    "--dirs-only" | "-D" => {
+                        s.dirs_only = true;
+                        i += 1;
                     }
                     p => {
                         if s.path.is_empty() {
@@ -233,6 +241,14 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
                     }
                     "-F" | "--fixed-strings" => {
                         s.fixed = true;
+                        i += 1;
+                    }
+                    "-l" | "--files-with-matches" => {
+                        s.files_only = true;
+                        i += 1;
+                    }
+                    "-n" | "--line-number" => {
+                        // Line numbers are always included in grep output.
                         i += 1;
                     }
                     "-g" | "--glob" if i + 1 < tokens.len() => {
