@@ -132,3 +132,50 @@ lsh filter test .lsh/filters/mybuild.js --cmd "mybuild" --exit-code 1 --file sam
   ```
 - **Machine-Readable JSON (`--json`)**:
   `lsh batch --json`, `lsh stats --json`, and wrapped commands (`lsh --json <cmd>`) emit structured JSON with `exit_code`, `duration_ms`, `raw_bytes`, `emitted_bytes`, `truncated`, `history_id`, and `steps[]`.
+
+---
+
+## MCP Server (`lsh mcp`)
+
+`lsh` ships a built-in, zero-CGO MCP Server exposing **5 orthogonal tools** with standard MCP `ToolAnnotations` (`lsh_ctx`, `lsh_history`, `lsh_batch`, `lsh_run`, `lsh_patch`), reusing the 16K budget, `history_id`, First-Match-Wins denoisers, `lsh stats`, and `notifications/progress` heartbeats. In `--readonly` mode (or without `lsh:write` scope), `lsh_patch` is hidden from `tools/list` and blocked.
+
+### 1. Local stdio Mode (Default — Zero Network, Zero Auth)
+
+```bash
+lsh mcp --root /path/to/workspace [--readonly]
+```
+
+Logs go strictly to `stderr`; `stdout` carries pure JSON-RPC 2.0.
+
+### 2. Remote Streamable HTTP + OAuth 2.1 + Explicit Pairing Window
+
+For remote/internet access, bind Streamable HTTP (`/mcp`) behind TLS (or a reverse proxy terminating HTTPS such as Caddy / Nginx / Cloudflare Tunnel):
+
+```bash
+# Behind Caddy / Nginx / Cloudflare Tunnel
+lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
+  --public-url https://lsh.example.com --trust-reverse-proxy
+
+# Direct TLS termination
+lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
+  --public-url https://lsh.example.com --tls-cert fullchain.pem --tls-key privkey.pem
+
+# Unattended restart (start with pairing window CLOSED; only cached clients allowed)
+lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
+  --public-url https://lsh.example.com --trust-reverse-proxy --no-initial-handshake
+```
+
+**Security model (OAuth 2.1 + PKCE `S256` + RFC 9728 + One-Time Handshake Key)**:
+- **Startup Guardrails**: Binding a non-loopback address without HTTPS (`--tls-cert`/`--tls-key` or `--trust-reverse-proxy`) and OAuth (`--public-url https://...`) is refused.
+- **Initial 2-Minute Pairing Window**: On startup (unless `--no-initial-handshake` is set), `lsh mcp` opens one 120-second pairing window and prints a one-time random Handshake Key (e.g. `K7M9-P4X2-Q8R5`) to the terminal.
+- **Single-Use & Anti-Brute-Force**: After 1 successful authorization, 3 wrong key attempts, or 2 minutes elapsed, the key is immediately invalidated and the pairing window closes. All new registrations (`/oauth/register`) and authorizations (`/oauth/authorize`) are denied (`403`) while closed; already-authorized clients continue working and refreshing tokens normally.
+- **Interactive Terminal & Offline Client Management**:
+  - `wait_handshake` (aliases: `wait handshake`, `wait hand shape`, `handshake`) — open a fresh 2-minute pairing window with a new one-time key
+  - `cancel` — close the active pairing window immediately
+  - `status` — show pairing window state and authorized client count
+  - `clients` (or `list`) — list persisted authorized clients (`~/.lsh/mcp_authorized_clients.json`, `0600`, stores SHA-256 refresh token hashes only)
+  - `revoke <client_id|all>` (or `delete <client_id>`) — immediately remove client and invalidate both its Refresh Token and unexpired Access Tokens (`401`)
+  - Offline CLI: `lsh mcp clients list` / `lsh mcp clients revoke <client_id|all>`
+- **Optional External OIDC/JWKS**: Pass `--oauth-issuer`, `--oauth-audience`, `--oauth-jwks-url`, and `--oauth-allow-sub` to delegate auth to Auth0 / Keycloak / Cloudflare Access / Authentik.
+- **Workspace Sandbox & Policy**: `--root` blocks `../` and symlink escapes (including unified diff targets in `lsh_patch`), strips `LSH_OAUTH_*`/`LSH_MCP_*` env vars from subprocesses, enforces optional `exec_allow`/`exec_deny` regex rules (CLI or `.lsh.toml` `[mcp]`), validates `Origin`, rate-limits per IP/client, and emits secret-redacted JSON audit logs.
+
