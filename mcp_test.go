@@ -139,6 +139,39 @@ func TestMCPStdioEndToEndAndAnnotations(t *testing.T) {
 	if !strings.Contains(histRes.Content[0].(*mcp.TextContent).Text, "beta error here") {
 		t.Fatalf("lsh_history grep unexpected: %s", histRes.Content[0].(*mcp.TextContent).Text)
 	}
+
+	// 5. Call lsh_run
+	runRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "lsh_run",
+		Arguments: map[string]any{"cmd": "echo mcp-run-ok"},
+	})
+	if err != nil || runRes.IsError {
+		t.Fatalf("lsh_run failed: err=%v res=%+v", err, runRes)
+	}
+	if !strings.Contains(runRes.Content[0].(*mcp.TextContent).Text, "mcp-run-ok") {
+		t.Fatalf("lsh_run unexpected output: %s", runRes.Content[0].(*mcp.TextContent).Text)
+	}
+
+	// 6. Call lsh_patch (dry_run and real apply)
+	patchDiff := "--- a/hello.txt\n+++ b/hello.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+line2-patched\n line3\n"
+	dryRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "lsh_patch",
+		Arguments: map[string]any{"diff": patchDiff, "dry_run": true},
+	})
+	if err != nil || dryRes.IsError {
+		t.Fatalf("lsh_patch dry_run failed: err=%v res=%+v", err, dryRes)
+	}
+	applyRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "lsh_patch",
+		Arguments: map[string]any{"diff": patchDiff, "dry_run": false},
+	})
+	if err != nil || applyRes.IsError {
+		t.Fatalf("lsh_patch apply failed: err=%v res=%+v", err, applyRes)
+	}
+	patchedBytes, _ := os.ReadFile(helloPath)
+	if !strings.Contains(string(patchedBytes), "line2-patched") {
+		t.Fatalf("hello.txt not patched: %s", string(patchedBytes))
+	}
 }
 
 func TestMCPReadOnlyHidesPatchAndBlocksExec(t *testing.T) {

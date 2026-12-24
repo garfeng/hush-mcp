@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -704,8 +705,12 @@ func TestLocalBackendFsGrepEditAndExitCode(t *testing.T) {
 	}
 
 	// Shell exit code propagation
+	exitCmd := "cmd /c exit 7"
+	if runtime.GOOS != "windows" {
+		exitCmd = "exit 7"
+	}
 	sRes, err := callData(c, "POST", "/api/v1/shell/exec", map[string]any{
-		"command": "cmd /c exit 7",
+		"command": exitCmd,
 		"cwd":     dir,
 	})
 	if err != nil {
@@ -1039,12 +1044,18 @@ func TestBatchRunViewAndFullFlags(t *testing.T) {
 	c := NewLocalClient(dir, false, true)
 	opts := &GlobalOptions{Cwd: dir, TextMode: true, HistoryDir: histDir}
 
+	rowGen := `1..12 | ForEach-Object { "row-$_" }`
+	longGen := `1..12 | ForEach-Object { "long-output-line-number-$_-padding-text" }`
+	if runtime.GOOS != "windows" {
+		rowGen = `for i in $(seq 1 12); do echo "row-$i"; done`
+		longGen = `for i in $(seq 1 12); do echo "long-output-line-number-$i-padding-text"; done`
+	}
 	script := strings.Join([]string{
-		`@run --tail 3 1..12 | ForEach-Object { "row-$_" }`,
-		`@run --grep "row-1[0-2]" 1..12 | ForEach-Object { "row-$_" }`,
-		`@run --max-chars 60 1..12 | ForEach-Object { "long-output-line-number-$_-padding-text" }`,
-		`@run --full --max-chars 60 1..12 | ForEach-Object { "long-output-line-number-$_-padding-text" }`,
-		`@run -F --grep "row-1[0-2]" 1..12 | ForEach-Object { "row-$_" }`,
+		`@run --tail 3 ` + rowGen,
+		`@run --grep "row-1[0-2]" ` + rowGen,
+		`@run --max-chars 60 ` + longGen,
+		`@run --full --max-chars 60 ` + longGen,
+		`@run -F --grep "row-1[0-2]" ` + rowGen,
 	}, "\n")
 
 	steps, err := parseBatchInput(script)
