@@ -471,17 +471,18 @@ Usage:
 Options:
   --root <dir>                   Hard workspace sandbox root (default: cwd)
   --readonly                     Hide & reject lsh_patch and lsh_run
-  --exec-allow <rules>           Comma-separated allowed command prefixes
-  --exec-deny <rules>            Comma-separated denied command prefixes
+  --exec-allow <rules>           Comma-separated allowed command prefixes/regexes
+  --exec-deny <rules>            Comma-separated denied command prefixes/regexes
   --http <addr>                  Bind Streamable HTTP on <addr>
-  --oauth                        Enable OAuth 2.1 Authorization Server
+  --oauth                        Enable OAuth 2.1 Authorization Server (scopes: lsh:read, lsh:exec, lsh:write)
   --public-url <url>             Public base URL (https:// required for non-loopback)
   --tls-cert <file>              TLS certificate PEM
   --tls-key <file>               TLS private key PEM
   --trust-reverse-proxy          Allow HTTP behind TLS-terminating reverse proxy
-  --oidc-issuer <url>            External OIDC issuer URL
-  --oidc-jwks-url <url>          External OIDC JWKS URL
-  --oidc-audience <aud>          Expected JWT audience
+  --oidc-issuer <url>            External OIDC issuer URL (alias: --oauth-issuer)
+  --oidc-jwks-url <url>          External OIDC JWKS URL (default: <issuer>/.well-known/jwks.json)
+  --oidc-audience <aud>          Expected JWT audience (alias: --oauth-audience)
+  --oauth-allow-sub <subs>       Comma-separated allowed JWT subjects
   --no-initial-handshake         Start with pairing window closed
   --handshake-ttl <secs>         Pairing window TTL in seconds (default: 120)
   --allow-origin <origin>        Additional allowed Origin header

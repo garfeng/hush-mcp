@@ -83,7 +83,7 @@ function filter(ctx) {
 }
 ```
 
-Running `lsh init --target <agent>` copies any missing default scripts from `<exe_dir>/filters/*.js` into `~/.lsh/filters/` **without overwriting existing files**. You can also test or install individual scripts:
+Default filters are embedded directly in the binary (no external `filters/` copy required). To customize or add a filter, test and install it into `.lsh/filters/` or `~/.lsh/filters/`:
 
 ```bash
 lsh filter test .lsh/filters/mybuild.js --cmd "mybuild" --exit 1 --input sample.log
@@ -114,7 +114,7 @@ lsh filter install myrule.js [--local]
 
 ## MCP Server (`lsh mcp`)
 
-`lsh` ships a built-in Rust MCP Server (enabled by default; stripped cleanly with `--no-default-features`) exposing **5 orthogonal tools** with standard MCP `ToolAnnotations` (`lsh_ctx`, `lsh_history`, `lsh_batch`, `lsh_run`, `lsh_patch`), reusing the 16K budget, `history_id`, First-Match-Wins denoisers, `lsh stats`, and `notifications/progress` heartbeats. In `--readonly` mode (or without `lsh:write` scope), `lsh_patch` and `lsh_run` are hidden from `tools/list` and blocked.
+`lsh` ships a built-in Rust MCP Server (enabled by default; stripped cleanly with `--no-default-features`) exposing **5 orthogonal tools** with standard MCP `ToolAnnotations` (`lsh_ctx`, `lsh_history`, `lsh_batch`, `lsh_run`, `lsh_patch`), reusing the 16K budget, `history_id`, unified JS filter chain, `lsh stats`, cancellation propagation, and `notifications/progress` heartbeats. Permissions use 3 independent scopes (`lsh:read`, `lsh:exec`, `lsh:write`): `lsh_run` requires `lsh:exec`, `lsh_patch` requires `lsh:write`, and `--readonly` hides/blocks both.
 
 ### 1. Local stdio Mode (Default — Zero Network, Zero Auth)
 

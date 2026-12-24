@@ -36,7 +36,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
 
     if rest.is_empty() {
-        print_help();
+        print_brief_usage();
         return 0;
     }
 
@@ -1331,6 +1331,16 @@ pub fn run_wrapped_shell(ctx: &ExecContext, args: &[String]) -> i32 {
     exit_code
 }
 
+fn print_brief_usage() {
+    println!(
+        "lsh {} — Cross-Language Agent-Native Local Shell\n\
+Usage: lsh [options] <command> [args...] | lsh [options] <shell-cmd...>\n\
+Core:  ctx | map | tree | ls | find | grep | cat | patch | batch | build | test | history\n\
+More:  lsh --help (full options) | lsh agent-guide (AI rules) | lsh init --target <agent> | lsh feedback \"<note>\"",
+        CLI_VERSION
+    );
+}
+
 fn print_help() {
     println!(
         "lsh {} — Cross-Language Agent-Native Local Shell\n\
@@ -1341,27 +1351,25 @@ Usage:\n\
 \n\
 Global Options:\n\
   --cwd <dir>            Working directory\n\
-  --full, --no-truncate  Bypass JS filters and 16K truncation (raw output)\n\
-  --readonly             Disable mutating filesystem & shell commands\n\
+  --full, --raw, --text  Bypass JS filters and 16K cap (raw output)\n\
   --max-chars <N>        Override inline output budget (default 16384)\n\
-  --raw, --text          Bypass JS filters and 16K truncation (raw output)\n\
+  --readonly             Disable mutating filesystem & shell commands\n\
   --json                 Structured JSON output\n\
   --shell <name>         Shell (auto|pwsh|powershell|cmd|bash|sh)\n\
   --env KEY=VAL          Extra environment variable\n\
   --timeout <sec>        Command timeout in seconds\n\
   --history-dir <dir>    Override offline history directory\n\
-  --tail N / --head N / --grep PAT / --fuzzy Q / --view SPEC\n\
+  --tail N | --head N | --grep PAT | --fuzzy Q | --view SPEC\n\
 \n\
 Built-in Commands:\n\
-  ctx, map, tree, ls, find, grep, cat, head, tail, stat, which, sysinfo\n\
-  write, edit, rm, cp, mv, mkdir, patch\n\
-  batch, check, build, test, run/exec\n\
-  history, stats, feedback, init, filter <test|install>, mcp, agent-guide, status, version, help\n\
+  Read:  ctx, map, tree [--dirs-only], ls, find, grep, cat, head, tail, stat, which, sysinfo\n\
+  Edit:  write, edit, rm, cp, mv, mkdir, patch [--dry-run|-R|--3way]\n\
+  Exec:  batch, check, build, test, run/exec\n\
+  Meta:  history, stats, feedback, init, filter <test|install>, mcp, agent-guide, status, version, help\n\
 \n\
-Filters (priority-ordered QuickJS chain, embedded defaults, no TOML):\n\
-  .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded\n\
-  `builtin.js` (-999999) and `default.js` (-1000000) act as overridable fallbacks.\n\
-  `lsh init` writes missing embedded defaults to ~/.lsh/filters/ without overwriting.",
+Filters (priority-ordered QuickJS chain, embedded defaults):\n\
+  .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded (fallbacks: builtin.js, default.js)\n\
+  Use `lsh filter test|install <script.js>` to customize.",
         CLI_VERSION
     );
 }
