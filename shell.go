@@ -183,6 +183,95 @@ func finalizeWrappedShell(c *Client, opts *GlobalOptions, commandText string, da
 	return finishShell(c, data)
 }
 
+// executeShellCapture runs a single shell command through the standard First-Match-Wins denoiser,
+// view/truncation policy, history saver, and stats recorder, returning the rendered text without
+// writing to os.Stdout (used by MCP tools).
+func executeShellCapture(c *Client, opts *GlobalOptions, commandText string) (string, int, error) {
+	if strings.TrimSpace(commandText) == "" {
+		return "", 2, usageErr("command is required")
+	}
+	body := map[string]any{"command": commandText}
+	if opts.Shell != "" {
+		body["shell"] = strings.ToLower(opts.Shell)
+	}
+	if opts.Cwd != "" {
+		body["cwd"] = opts.Cwd
+	}
+	if env := buildEnvMap(opts.Env); env != nil {
+		body["env"] = env
+	}
+	body["filter_mode"] = effectiveFilter(opts)
+	if opts.JobTimeout > 0 {
+		body["timeout_sec"] = opts.JobTimeout
+	}
+
+	start := time.Now()
+	data, err := callData(c, http.MethodPost, "/api/v1/shell/exec", body)
+	if err != nil {
+		return "", 1, err
+	}
+	durationMs := time.Since(start).Milliseconds()
+	data["duration_ms"] = durationMs
+	if c.LastRequestID != "" {
+		data["request_id"] = c.LastRequestID
+	}
+	combined := combineShellOutput(data)
+	rawBytes := len(combined)
+	exitCode := shellExitCode(data)
+
+	if !opts.FullOutput && !c.TextMode && !opts.View.active() && opts.Filter == "" {
+		maxInline := clientInlineChars
+		if opts.MaxChars > 0 {
+			maxInline = opts.MaxChars
+		}
+		var historyID string
+		if len([]rune(combined)) > maxInline {
+			if dir, derr := resolveHistoryDir(opts); derr == nil {
+				if id, _, herr := saveHistoryWithID(dir, combined, getString(data, "request_id")); herr == nil {
+					historyID = id
+				}
+			}
+		}
+		rawStdout := getString(data, "stdout")
+		rawStderr := getString(data, "stderr")
+		den := denoiseCommandOutputWithStreams(commandText, rawStdout, rawStderr, opts.Cwd, exitCode, durationMs, historyID, maxInline)
+		outputState := "filtered"
+		if den.Truncated {
+			outputState = "filtered_truncated"
+		}
+		var outBuf strings.Builder
+		fmt.Fprintf(&outBuf, "exit_code: %d\noutput: %s\n%s\n", exitCode, outputState, den.Summary)
+		if den.Text != "" {
+			outBuf.WriteString(den.Text)
+			outBuf.WriteByte('\n')
+		}
+		rendered := outBuf.String()
+		recordStatsEventWithMeta(opts, commandText, rawBytes, len(rendered), 1, den.Truncated || den.RawLines > den.EmittedLines || rawBytes > len(rendered))
+		return rendered, exitCode, nil
+	}
+
+	if err := applyClientOutputPolicy(opts, data); err != nil {
+		return "", 1, err
+	}
+	data["exit_code"] = exitCode
+	data["raw_bytes"] = rawBytes
+	emitted := combineShellOutput(data)
+	recordStatsEventWithMeta(opts, commandText, rawBytes, len(emitted), 1, getBool(data, "truncated") || getBool(data, "client_truncated"))
+
+	var outBuf strings.Builder
+	fmt.Fprintf(&outBuf, "exit_code: %d\n", exitCode)
+	if hid := getString(data, "history_id"); hid != "" {
+		fmt.Fprintf(&outBuf, "history_id: %s\n", hid)
+	}
+	if emitted != "" {
+		outBuf.WriteString(emitted)
+		if !strings.HasSuffix(emitted, "\n") {
+			outBuf.WriteByte('\n')
+		}
+	}
+	return outBuf.String(), exitCode, nil
+}
+
 func firstCommandWord(cmd string) string {
 	fields := strings.Fields(strings.TrimSpace(cmd))
 	if len(fields) == 0 {

@@ -75,6 +75,18 @@ func (c *Client) resolveLocalPath(p string) string {
 	return filepath.Clean(filepath.Join(base, clean))
 }
 
+func (c *Client) resolveLocalPathChecked(p string) (string, *APIError) {
+	resolved := c.resolveLocalPath(p)
+	if strings.TrimSpace(c.SandboxRoot) == "" {
+		return resolved, nil
+	}
+	checked, err := validateSandboxPath(c.SandboxRoot, resolved)
+	if err != nil {
+		return "", &APIError{Code: "SANDBOX_VIOLATION", Message: err.Error()}
+	}
+	return checked, nil
+}
+
 func localRelSlash(base, full string) string {
 	rel, err := filepath.Rel(base, full)
 	if err != nil {
@@ -188,7 +200,10 @@ func (c *Client) doLocal(method, apiPath string, body any, out any) (int, *Envel
 // --------------------------------------------------------------------------- Local FS operations
 
 func (c *Client) localFsList(req map[string]any) (any, *APIError, int) {
-	root := c.resolveLocalPath(getString(req, "path"))
+	root, sErr := c.resolveLocalPathChecked(getString(req, "path"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	maxDepth := 1
 	if n, ok := getNumber(req, "max_depth"); ok && int(n) > 0 {
 		maxDepth = int(n)
@@ -264,7 +279,10 @@ func (c *Client) localFsList(req map[string]any) (any, *APIError, int) {
 }
 
 func (c *Client) localFsSearch(req map[string]any) (any, *APIError, int) {
-	root := c.resolveLocalPath(getString(req, "root"))
+	root, sErr := c.resolveLocalPathChecked(getString(req, "root"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	glob := getString(req, "glob_pattern")
 	if glob == "" {
 		glob = "*"
@@ -342,7 +360,10 @@ func localGlobToRegexp(glob string) *regexp.Regexp {
 }
 
 func (c *Client) localFsGrep(req map[string]any) (any, *APIError, int) {
-	root := c.resolveLocalPath(getString(req, "root"))
+	root, sErr := c.resolveLocalPathChecked(getString(req, "root"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	pattern := getString(req, "pattern")
 	isRegex := getBool(req, "is_regex")
 	fileGlob := strings.TrimSpace(getString(req, "file_glob"))
@@ -647,7 +668,10 @@ func localRunRipgrepJSON(rgPath, root string, isDir bool, pattern string, isRege
 }
 
 func (c *Client) localFsRead(req map[string]any) (any, *APIError, int) {
-	full := c.resolveLocalPath(getString(req, "path"))
+	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -708,7 +732,10 @@ func (c *Client) localFsRead(req map[string]any) (any, *APIError, int) {
 }
 
 func (c *Client) localFsWrite(req map[string]any) (any, *APIError, int) {
-	full := c.resolveLocalPath(getString(req, "path"))
+	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	content := getString(req, "content")
 	eolReq := strings.ToLower(getString(req, "eol"))
 
@@ -751,7 +778,10 @@ func (c *Client) localFsWrite(req map[string]any) (any, *APIError, int) {
 }
 
 func (c *Client) localFsEdit(req map[string]any) (any, *APIError, int) {
-	full := c.resolveLocalPath(getString(req, "path"))
+	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	oldStr := getString(req, "old_string")
 	newStr := getString(req, "new_string")
 	replaceAll := getBool(req, "replace_all")
@@ -958,7 +988,10 @@ func localBuildNearbyContext(normText, normOld string) []map[string]any {
 }
 
 func (c *Client) localFsDelete(req map[string]any) (any, *APIError, int) {
-	full := c.resolveLocalPath(getString(req, "path"))
+	full, sErr := c.resolveLocalPathChecked(getString(req, "path"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	if _, err := os.Stat(full); err != nil {
 		if os.IsNotExist(err) {
 			return nil, &APIError{Code: "PATH_NOT_FOUND", Message: fmt.Sprintf("Path does not exist: %s", full)}, http.StatusNotFound
@@ -1109,42 +1142,76 @@ func (c *Client) localShellExec(req map[string]any) (any, *APIError, int) {
 	if command == "" {
 		return nil, &APIError{Code: "COMMAND_REQUIRED", Message: "command is required"}, http.StatusBadRequest
 	}
-	cwd := c.resolveLocalPath(getString(req, "cwd"))
+	if c.ExecPolicy != nil {
+		if err := c.ExecPolicy.Check(command); err != nil {
+			return nil, &APIError{Code: "EXEC_DENIED", Message: err.Error()}, http.StatusForbidden
+		}
+	}
+	cwd, sErr := c.resolveLocalPathChecked(getString(req, "cwd"))
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	shell := strings.ToLower(strings.TrimSpace(getString(req, "shell")))
 	timeoutSec := 120
 	if n, ok := getNumber(req, "timeout_sec"); ok && int(n) > 0 {
 		timeoutSec = int(n)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	parentCtx := c.Ctx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
 	var cmd *exec.Cmd
-	if shell == "" {
-		if _, err := exec.LookPath("pwsh"); err == nil {
-			shell = "pwsh"
-		} else {
-			shell = "powershell"
+	if runtime.GOOS != "windows" {
+		if shell == "" || shell == "pwsh" || shell == "powershell" || shell == "cmd" {
+			if _, err := exec.LookPath("bash"); err == nil {
+				shell = "bash"
+			} else {
+				shell = "sh"
+			}
 		}
-	}
-	switch shell {
-	case "cmd":
-		cmd = exec.CommandContext(ctx, "cmd.exe", "/d", "/s", "/c", "chcp 65001>nul & "+command)
-	case "pwsh":
-		wrapped := "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE=0; " +
-			command + "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }"
-		cmd = exec.CommandContext(ctx, "pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", wrapped)
-	default:
-		wrapped := "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE=0; " +
-			command + "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }"
-		cmd = exec.CommandContext(ctx, "powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", wrapped)
+		if shell == "bash" {
+			cmd = exec.CommandContext(ctx, "bash", "-c", command)
+		} else {
+			cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		}
+	} else {
+		if shell == "" {
+			if _, err := exec.LookPath("pwsh"); err == nil {
+				shell = "pwsh"
+			} else {
+				shell = "powershell"
+			}
+		}
+		switch shell {
+		case "cmd":
+			cmd = exec.CommandContext(ctx, "cmd.exe", "/d", "/s", "/c", "chcp 65001>nul & "+command)
+		case "pwsh":
+			wrapped := "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE=0; " +
+				command + "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }"
+			cmd = exec.CommandContext(ctx, "pwsh", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", wrapped)
+		default:
+			wrapped := "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE=0; " +
+				command + "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }"
+			cmd = exec.CommandContext(ctx, "powershell", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", wrapped)
+		}
 	}
 	cmd.Dir = cwd
-	if envMap := getMap(req, "env"); len(envMap) > 0 {
-		env := os.Environ()
-		for k, v := range envMap {
-			env = append(env, fmt.Sprintf("%s=%v", k, v))
+	envMap := getMap(req, "env")
+	if c.ExtraCleanEnv || len(envMap) > 0 {
+		baseEnv := os.Environ()
+		if c.ExtraCleanEnv {
+			baseEnv = sanitizeSubprocessEnv(baseEnv)
 		}
-		cmd.Env = env
+		for k, v := range envMap {
+			if v == nil {
+				continue
+			}
+			baseEnv = append(baseEnv, fmt.Sprintf("%s=%v", k, v))
+		}
+		cmd.Env = baseEnv
 	}
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -1156,6 +1223,8 @@ func (c *Client) localShellExec(req map[string]any) (any, *APIError, int) {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		exitCode = 124
 		timedOut = true
+	} else if errors.Is(ctx.Err(), context.Canceled) {
+		exitCode = 130
 	} else if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			exitCode = ee.ExitCode()

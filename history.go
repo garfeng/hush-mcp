@@ -542,6 +542,140 @@ func printLocalLines(data map[string]any) {
 	}
 }
 
+// queryHistoryCapture performs offline history slicing and returns compact text without writing to os.Stdout.
+func queryHistoryCapture(opts *GlobalOptions, mode, historyID, pattern string, count, offset, ctxN, limit int, regexF, ignoreCase bool) (string, error) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "tail"
+	}
+	if count <= 0 {
+		if mode == "cat" {
+			count = 200
+		} else {
+			count = 80
+		}
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if ctxN < 0 {
+		ctxN = 2
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	dir, err := resolveHistoryDir(opts)
+	if err != nil {
+		return "", err
+	}
+	ref, ok := historyRef(historyID)
+	if !ok {
+		return "", &APIError{Code: "HISTORY_ID_INVALID", Message: fmt.Sprintf("invalid history_id %q", historyID)}
+	}
+	_, _, text, err := loadHistory(dir, ref)
+	if err != nil {
+		return "", err
+	}
+	lines := splitHistoryLines(text)
+
+	switch mode {
+	case "full":
+		return text, nil
+	case "cat":
+		var sb strings.Builder
+		for i := offset; i < len(lines) && i < offset+count; i++ {
+			fmt.Fprintf(&sb, "%d|%s\n", i+1, lines[i])
+		}
+		if offset+count < len(lines) {
+			fmt.Fprintf(&sb, "... (%d total lines; offset=%d, shown=%d)\n", len(lines), offset, count)
+		}
+		return sb.String(), nil
+	case "head":
+		n := count
+		if n > len(lines) {
+			n = len(lines)
+		}
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&sb, "%d|%s\n", i+1, lines[i])
+		}
+		if len(lines) > n {
+			fmt.Fprintf(&sb, "... (%d more lines omitted of %d total)\n", len(lines)-n, len(lines))
+		}
+		return sb.String(), nil
+	case "tail":
+		start := len(lines) - count
+		if start < 0 {
+			start = 0
+		}
+		var sb strings.Builder
+		if start > 0 {
+			fmt.Fprintf(&sb, "... (%d earlier lines omitted of %d total)\n", start, len(lines))
+		}
+		for i := start; i < len(lines); i++ {
+			fmt.Fprintf(&sb, "%d|%s\n", i+1, lines[i])
+		}
+		return sb.String(), nil
+	case "grep":
+		if pattern == "" {
+			return "", usageErr("history grep requires a non-empty pattern")
+		}
+		var re *regexp.Regexp
+		if regexF {
+			rePat := pattern
+			if ignoreCase && !strings.HasPrefix(rePat, "(?i)") {
+				rePat = "(?i)" + rePat
+			}
+			re, err = regexp.Compile(rePat)
+			if err != nil {
+				return "", &APIError{Code: "INVALID_REGEX", Message: fmt.Sprintf("invalid regular expression: %v", err)}
+			}
+		}
+		var sb strings.Builder
+		matchCount := 0
+		truncated := false
+		for i, line := range lines {
+			matched := false
+			if regexF {
+				matched = re.MatchString(line)
+			} else if ignoreCase {
+				matched = strings.Contains(strings.ToLower(line), strings.ToLower(pattern))
+			} else {
+				matched = strings.Contains(line, pattern)
+			}
+			if !matched {
+				continue
+			}
+			if matchCount >= limit {
+				truncated = true
+				break
+			}
+			matchCount++
+			if matchCount > 1 && ctxN > 0 {
+				sb.WriteString("--\n")
+			}
+			for j := i - ctxN; j < i; j++ {
+				if j >= 0 {
+					fmt.Fprintf(&sb, "%d-%s\n", j+1, lines[j])
+				}
+			}
+			fmt.Fprintf(&sb, "%d:%s\n", i+1, line)
+			for j := i + 1; j <= i+ctxN && j < len(lines); j++ {
+				fmt.Fprintf(&sb, "%d-%s\n", j+1, lines[j])
+			}
+		}
+		if matchCount == 0 {
+			return fmt.Sprintf("no matches for %q in history %s (%d lines)\n", pattern, ref, len(lines)), nil
+		}
+		if truncated {
+			fmt.Fprintf(&sb, "... (truncated at %d matches)\n", limit)
+		}
+		return sb.String(), nil
+	default:
+		return "", usageErr("unsupported history mode %q (expected tail|head|grep|cat|full)", mode)
+	}
+}
+
 // tryRunLocalHistory handles all history commands (and cat/head/tail/grep/full with a history ID reference)
 // completely offline: no handshake, no HTTP request, no token needed.
 func tryRunLocalHistory(opts *GlobalOptions, cmd string, args []string) (bool, int) {

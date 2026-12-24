@@ -39,8 +39,14 @@ func (c *Client) localFsCopy(req map[string]any) (any, *APIError, int) {
 	if v, ok := req["overwrite"].(bool); ok {
 		overwrite = v
 	}
-	src := c.resolveLocalPath(srcRaw)
-	dst := c.resolveLocalPath(dstRaw)
+	src, sErr := c.resolveLocalPathChecked(srcRaw)
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
+	dst, dErr := c.resolveLocalPathChecked(dstRaw)
+	if dErr != nil {
+		return nil, dErr, http.StatusForbidden
+	}
 
 	info, err := os.Stat(src)
 	if err != nil {
@@ -146,8 +152,14 @@ func (c *Client) localFsMove(req map[string]any) (any, *APIError, int) {
 	if v, ok := req["overwrite"].(bool); ok {
 		overwrite = v
 	}
-	src := c.resolveLocalPath(srcRaw)
-	dst := c.resolveLocalPath(dstRaw)
+	src, sErr := c.resolveLocalPathChecked(srcRaw)
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
+	dst, dErr := c.resolveLocalPathChecked(dstRaw)
+	if dErr != nil {
+		return nil, dErr, http.StatusForbidden
+	}
 
 	info, err := os.Stat(src)
 	if err != nil {
@@ -196,7 +208,10 @@ func (c *Client) localFsMkdir(req map[string]any) (any, *APIError, int) {
 	if raw == "" {
 		return nil, &APIError{Code: "INVALID_REQUEST", Message: "mkdir requires path"}, http.StatusBadRequest
 	}
-	full := c.resolveLocalPath(raw)
+	full, sErr := c.resolveLocalPathChecked(raw)
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	_, statErr := os.Stat(full)
 	existed := statErr == nil
 	if err := os.MkdirAll(full, 0o755); err != nil {
@@ -210,7 +225,10 @@ func (c *Client) localFsStat(req map[string]any) (any, *APIError, int) {
 	if raw == "" {
 		return nil, &APIError{Code: "INVALID_REQUEST", Message: "stat requires path"}, http.StatusBadRequest
 	}
-	full := c.resolveLocalPath(raw)
+	full, sErr := c.resolveLocalPathChecked(raw)
+	if sErr != nil {
+		return nil, sErr, http.StatusForbidden
+	}
 	info, err := os.Stat(full)
 	if err != nil {
 		if os.IsNotExist(err) {

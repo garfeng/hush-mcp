@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -594,6 +595,73 @@ func cmdPatch(c *Client, opts *GlobalOptions, args []string) int {
 		}
 	})
 	return 0
+}
+
+// executePatchCapture applies a unified diff atomically without writing to os.Stdout,
+// validating all target paths against sandboxRoot when non-empty.
+func executePatchCapture(ctx context.Context, cwd, sandboxRoot, patchContent string, dryRun, reverse, threeWay bool, strip int) (string, error) {
+	if strings.TrimSpace(patchContent) == "" {
+		return "", usageErr("patch: empty diff input")
+	}
+	if sandboxRoot != "" {
+		var err error
+		cwd, err = validateSandboxPath(sandboxRoot, cwd)
+		if err != nil {
+			return "", &APIError{Code: "SANDBOX_VIOLATION", Message: err.Error()}
+		}
+		if err := validateUnifiedDiffPaths(sandboxRoot, cwd, patchContent, strip); err != nil {
+			return "", &APIError{Code: "SANDBOX_VIOLATION", Message: err.Error()}
+		}
+	}
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return "", &APIError{Code: "GIT_NOT_FOUND", Message: "git executable not found on PATH (required for lsh_patch)"}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	baseArgs := []string{"apply", "--whitespace=nowarn"}
+	if reverse {
+		baseArgs = append(baseArgs, "--reverse")
+	}
+	if threeWay {
+		baseArgs = append(baseArgs, "--3way")
+	}
+	if strip >= 0 {
+		baseArgs = append(baseArgs, "-p"+strconv.Itoa(strip))
+	}
+	runGit := func(extra ...string) (string, string, error) {
+		cmdArgs := append(append([]string{}, baseArgs...), extra...)
+		cmdArgs = append(cmdArgs, "-")
+		cmd := exec.CommandContext(ctx, gitBin, cmdArgs...)
+		cmd.Dir = cwd
+		cmd.Env = sanitizeSubprocessEnv(os.Environ())
+		cmd.Stdin = strings.NewReader(patchContent)
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		runErr := cmd.Run()
+		return strings.TrimSpace(outBuf.String()), strings.TrimSpace(errBuf.String()), runErr
+	}
+	if _, stderr, err := runGit("--check"); err != nil {
+		msg := firstNonEmpty(stderr, err.Error())
+		return "", &APIError{Code: "PATCH_CHECK_FAILED", Message: "patch check failed (no files modified): " + msg}
+	}
+	statOut, _, _ := runGit("--stat")
+	if dryRun {
+		if statOut != "" {
+			return "patch check OK (dry_run=true, no files modified)\n" + statOut + "\n", nil
+		}
+		return "patch check OK (dry_run=true, no files modified)\n", nil
+	}
+	if _, stderr, err := runGit(); err != nil {
+		msg := firstNonEmpty(stderr, err.Error())
+		return "", &APIError{Code: "PATCH_APPLY_FAILED", Message: "git apply failed: " + msg}
+	}
+	if statOut != "" {
+		return "patch applied OK\n" + statOut + "\n", nil
+	}
+	return "patch applied OK\n", nil
 }
 
 func suggestClosestDirective(input string) []string {

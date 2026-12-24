@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,12 @@ type Client struct {
 	JSONMode      bool
 	LastRequestID string
 	HandshakeInfo map[string]any
+
+	// Optional MCP execution controls (zero-value preserves CLI behavior).
+	Ctx           context.Context
+	SandboxRoot   string
+	ExecPolicy    *MCPExecPolicy
+	ExtraCleanEnv bool
 }
 
 func NewLocalClient(cwd string, textMode bool, jsonMode bool) *Client {
