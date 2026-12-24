@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-pub const CLI_NAME: &str = "lsh";
-pub const CLI_VERSION: &str = "2.0.0";
+pub use crate::version::{APP_NAME as CLI_NAME, CLI_VERSION};
 pub const CLIENT_INLINE_CHARS: usize = 16384;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

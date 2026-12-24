@@ -1,0 +1,13 @@
+# Repository Conventions for AI Agents (`lsh`)
+
+## 1. Mandatory Version Bump & Build Date Suffix
+- **Every time you rebuild or reinstall `lsh` after code changes, you MUST bump `version` in `Cargo.toml`** (e.g., patch bump `2.0.1` -> `2.0.2`).
+- Software metadata lives in `src/version.rs` and `build.rs`. `build.rs` automatically appends the compile date suffix (`+YYYYMMDD`) to form `CLI_VERSION` (e.g., `2.0.1+20261224`), which is reported by `lsh --version`, `lsh status`, MCP `serverInfo.version`, and `~/.lsh/feedback.jsonl` (`lsh_version`).
+- Why: when reviewing user/agent feedback logs in `~/.lsh/feedback.jsonl`, the version + build date immediately identifies whether an issue occurred before or after a fix was built and installed.
+
+## 2. Build, Test & Install Workflow
+- Windows fast dev test + release build + local install (`~/.local/bin/lsh.exe`):
+  `pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
+- Multi-platform release packaging (`dist/*.zip` + `SHA256SUMS.txt`):
+  `pwsh -NoProfile -File scripts/release.ps1` (or `./scripts/release.sh` on Linux/macOS)
+- Both default (`mcp`) and lite (`--no-default-features`) builds/tests must pass with zero warnings.
