@@ -892,6 +892,44 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
         .unwrap();
     assert!(www_exec.contains("lsh:exec"));
 
+    // Write-only token (lsh:read + lsh:write, WITHOUT lsh:exec) must still be rejected on lsh_run
+    let write_only_token = oauth
+        .mint_access_token(
+            &client_id,
+            &[SCOPE_READ.to_string(), lsh::mcp::oauth::SCOPE_WRITE.to_string()],
+            &oauth.resource_url(),
+        )
+        .unwrap();
+    let r_wo_run = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("authorization", format!("Bearer {}", write_only_token))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 131,
+                        "method": "tools/call",
+                        "params": { "name": "lsh_run", "arguments": { "command": "echo nope" } }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_wo_run.status(), StatusCode::FORBIDDEN);
+    assert!(r_wo_run
+        .headers()
+        .get("www-authenticate")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("lsh:exec"));
+
     // SSE tools/call returns text/event-stream with JSON-RPC result
     let r_sse = app
         .clone()

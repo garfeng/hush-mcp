@@ -99,7 +99,7 @@ pub fn exec_shell_raw(
     let mut cmd = match shell.as_str() {
         "pwsh" => {
             let wrapped = format!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [Console]::OutputEncoding; {}; if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}",
+                "$utf8NoBom = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $utf8NoBom; $OutputEncoding = $utf8NoBom; {}; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} elseif (-not $?) {{ exit 1 }}",
                 req.command
             );
             let mut c = Command::new("pwsh");
@@ -108,7 +108,7 @@ pub fn exec_shell_raw(
         }
         "powershell" => {
             let wrapped = format!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [Console]::OutputEncoding; {}; if ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}",
+                "$utf8NoBom = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $utf8NoBom; $OutputEncoding = $utf8NoBom; {}; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} elseif (-not $?) {{ exit 1 }}",
                 req.command
             );
             let mut c = Command::new("powershell");
