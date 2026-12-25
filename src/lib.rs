@@ -1,3 +1,4 @@
+pub mod args;
 pub mod batch;
 pub mod batch_dsl;
 pub mod check;
@@ -8,7 +9,6 @@ pub mod denoise;
 pub mod error;
 pub mod feedback;
 pub mod fs_ops;
-pub mod help;
 pub mod history;
 pub mod init;
 pub mod jsfilter;

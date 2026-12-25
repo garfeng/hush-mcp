@@ -1,3 +1,8 @@
+use crate::args::{
+    self, CMD_BATCH, CMD_CAT, CMD_CP, CMD_CTX, CMD_EDIT, CMD_FILTER, CMD_FIND, CMD_GREP, CMD_HEAD,
+    CMD_INIT, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_PATCH, CMD_RM, CMD_STATS, CMD_TAIL, CMD_TREE,
+    CMD_WRITE,
+};
 use crate::batch::execute_batch;
 use crate::check::{run_check_cases, CheckCase};
 use crate::ctx::build_workspace_ctx;
@@ -44,18 +49,18 @@ pub fn run_cli(args: &[String]) -> i32 {
     let cmd = rest[0].as_str();
     let sub_args = &rest[1..];
 
-    // Unified subcommand `--help` / `-h` dispatch via the central registry.
+    // Unified subcommand `--help` / `-h` dispatch via the central parameter schema (`src/args.rs`).
     // For `run`/`exec`, only intercept when `-h`/`--help` is the first argument so `lsh run git --help` passes through.
     let wants_sub_help = if matches!(cmd, "run" | "exec") {
         sub_args.first().is_some_and(|a| a == "-h" || a == "--help")
     } else if !matches!(cmd, "help" | "-h" | "--help") {
-        crate::help::is_help_flag(sub_args)
+        args::is_help_flag(sub_args)
     } else {
         false
     };
     if wants_sub_help {
-        if let Some(spec) = crate::help::find_command(cmd) {
-            print!("{}", crate::help::format_command_help(spec));
+        if let Some(spec) = args::find_command(cmd) {
+            print!("{}", args::format_command_help(spec));
             return 0;
         }
     }
@@ -63,8 +68,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     match cmd {
         "help" | "-h" | "--help" => {
             if let Some(target) = sub_args.first() {
-                if let Some(spec) = crate::help::find_command(target) {
-                    print!("{}", crate::help::format_command_help(spec));
+                if let Some(spec) = args::find_command(target) {
+                    print!("{}", args::format_command_help(spec));
                     0
                 } else {
                     ctx.fail_error(&ApiError::usage(format!(
@@ -293,210 +298,107 @@ fn emit_builtin_output(ctx: &ExecContext, command: &str, text: &str, val: &Value
 }
 
 fn cmd_ctx(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut path = String::new();
-    let mut depth = 2usize;
-    let mut max_entries = 120usize;
-    let mut include_map = true;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-d" | "--depth" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => depth = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-n" | "--max-entries" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => max_entries = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--no-map" => {
-                include_map = false;
-                i += 1;
-            }
-            p => {
-                path = p.to_string();
-                i += 1;
-            }
-        }
-    }
-    match build_workspace_ctx(ctx, &path, depth, max_entries, include_map) {
+    let p = match CMD_CTX.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let depth = match p.num_or("-d", 2usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let max_entries = match p.num_or("-n", 120usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let path = p.pos().last().map(|s| s.as_str()).unwrap_or("");
+    match build_workspace_ctx(ctx, path, depth, max_entries, !p.has("--no-map")) {
         Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("ctx", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
 
 fn cmd_map(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut path = String::new();
-    let mut max_files = 80usize;
-    let mut max_syms = 40usize;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--max-files" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => max_files = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--max-symbols" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => max_syms = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            p => {
-                path = p.to_string();
-                i += 1;
-            }
-        }
-    }
-    match build_repo_map(ctx, &path, max_files, max_syms) {
+    let p = match CMD_MAP.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let max_files = match p.num_or("--max-files", 80usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let max_syms = match p.num_or("--max-symbols", 40usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let path = p.pos().last().map(|s| s.as_str()).unwrap_or("");
+    match build_repo_map(ctx, path, max_files, max_syms) {
         Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("map", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
 
 fn cmd_tree(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut path = String::new();
-    let mut depth = 3usize;
-    let mut max_entries = 200usize;
-    let mut show_hidden = false;
-    let mut dirs_only = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-d" | "--depth" | "-L" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => depth = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-n" | "--limit" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => max_entries = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-a" | "--all" => {
-                show_hidden = true;
-                i += 1;
-            }
-            "--dirs-only" | "-D" => {
-                dirs_only = true;
-                i += 1;
-            }
-            p => {
-                path = p.to_string();
-                i += 1;
-            }
-        }
-    }
-    match crate::fs_ops::tree_dir_opts(ctx, &path, depth, max_entries, show_hidden, dirs_only) {
+    let p = match CMD_TREE.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let depth = match p.num_or("-d", 3usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let max_entries = match p.num_or("-n", 200usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let path = p.pos().last().map(|s| s.as_str()).unwrap_or("");
+    match crate::fs_ops::tree_dir_opts(ctx, path, depth, max_entries, p.has("-a"), p.has("-D")) {
         Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("tree", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
 
 fn cmd_ls(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut path = String::new();
-    let mut depth = 1usize;
-    let mut show_hidden = false;
-    let mut limit = 500usize;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-d" | "--depth" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => depth = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-a" | "--all" => {
-                show_hidden = true;
-                i += 1;
-            }
-            "-n" | "--limit" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => limit = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-l" | "-la" | "-al" => {
-                if args[i].contains('a') {
-                    show_hidden = true;
-                }
-                i += 1;
-            }
-            p => {
-                path = p.to_string();
-                i += 1;
-            }
-        }
-    }
-    match list_dir(ctx, &path, depth, show_hidden, limit) {
+    let p = match CMD_LS.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let depth = match p.num_or("-d", 1usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let limit = match p.num_or("-n", 500usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let path = p.pos().last().map(|s| s.as_str()).unwrap_or("");
+    match list_dir(ctx, path, depth, p.has("-a"), limit) {
         Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("ls", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
 
 fn cmd_find(ctx: &ExecContext, args: &[String]) -> i32 {
+    let p = match CMD_FIND.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let depth = match p.num_or("-d", 0usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let limit = match p.num_or("-n", 200usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
     let mut path = String::new();
-    let mut pattern = String::new();
-    let mut fuzzy = String::new();
-    let mut kind = String::new();
-    let mut depth = 0usize;
-    let mut limit = 200usize;
-    let mut pos = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--fuzzy" | "-q" if i + 1 < args.len() => {
-                fuzzy = args[i + 1].clone();
-                i += 2;
-            }
-            "--name" | "-name" if i + 1 < args.len() => {
-                pattern = args[i + 1].clone();
-                i += 2;
-            }
-            "--type" | "-t" | "-type" if i + 1 < args.len() => {
-                kind = match args[i + 1].as_str() {
-                    "f" | "file" => "file".to_string(),
-                    "d" | "dir" | "directory" => "dir".to_string(),
-                    other => other.to_string(),
-                };
-                i += 2;
-            }
-            "-d" | "--depth" | "-maxdepth" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => depth = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-n" | "--limit" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => limit = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            s => {
-                pos.push(s.to_string());
-                i += 1;
-            }
-        }
-    }
+    let mut pattern = p.str_or("--name", "").to_string();
+    let fuzzy = p.str_or("-q", "");
+    let kind = match p.str_or("-t", "") {
+        "f" | "file" => "file",
+        "d" | "dir" | "directory" => "dir",
+        other => other,
+    };
+    let pos = p.pos();
     if pos.len() == 1 {
         if pattern.is_empty() && fuzzy.is_empty() {
             if PathBuf::from(&pos[0]).is_dir() {
@@ -515,77 +417,40 @@ fn cmd_find(ctx: &ExecContext, args: &[String]) -> i32 {
             path = pos[0].clone();
         }
     }
-    match find_files(ctx, &path, &pattern, &fuzzy, &kind, depth, limit) {
+    match find_files(ctx, &path, &pattern, fuzzy, kind, depth, limit) {
         Ok((text, val)) => emit_builtin_output(ctx, &format_builtin_cmd("find", args), &text, &val),
         Err(e) => ctx.fail_error(&e),
     }
 }
 
 fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
+    let p = match CMD_GREP.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
     let mut gopts = GrepOptions::default();
-    let mut explicit_c: Option<usize> = None;
-    let mut pos = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-i" | "--ignore-case" => {
-                gopts.ignore_case = true;
-                i += 1;
-            }
-            "-F" | "--fixed-strings" => {
-                gopts.fixed = true;
-                i += 1;
-            }
-            "-l" | "--files-with-matches" => {
-                gopts.files_only = true;
-                i += 1;
-            }
-            "-n" | "--line-number" => {
-                i += 1;
-            }
-            "-g" | "--glob" if i + 1 < args.len() => {
-                gopts.glob = args[i + 1].clone();
-                i += 2;
-            }
-            "-C" | "--context" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => explicit_c = Some(v),
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-A" | "--after-context" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => gopts.after_context = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-B" | "--before-context" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => gopts.before_context = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "-m" | "--limit" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => gopts.limit = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--" => {
-                pos.extend(args[i + 1..].iter().cloned());
-                break;
-            }
-            s => {
-                pos.push(s.to_string());
-                i += 1;
-            }
-        }
-    }
+    gopts.ignore_case = p.has("-i");
+    gopts.fixed = p.has("-F");
+    gopts.files_only = p.has("-l");
+    gopts.glob = p.str_or("-g", "").to_string();
+    let explicit_c: Option<usize> = match p.num_opt("-C") {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    gopts.after_context = match p.num_or("-A", 0usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    gopts.before_context = match p.num_or("-B", 0usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    gopts.limit = match p.num_or("-m", 200usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
     gopts.context = GrepOptions::resolve_context(explicit_c, gopts.before_context, gopts.after_context);
+    let pos = p.pos();
     if pos.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh grep [flags] <pattern> [path]"));
     }
@@ -600,56 +465,35 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut start = None;
-    let mut end = None;
-    let mut line_numbers = false;
-    let mut raw_paths = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--start" | "-s" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => start = Some(v),
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--end" | "-e" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => end = Some(v),
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--no-line-numbers" | "--plain" => {
-                line_numbers = false;
-                i += 1;
-            }
-            "-n" | "--line-number" | "--line-numbers" => {
-                line_numbers = true;
-                i += 1;
-            }
-            p => {
-                raw_paths.push(p.to_string());
-                i += 1;
-            }
-        }
-    }
+    let p = match CMD_CAT.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let start: Option<usize> = match p.num_opt("-s") {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let end: Option<usize> = match p.num_opt("-e") {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let line_numbers = p.last_toggle("-n", "--plain", false);
+    let raw_paths = p.pos();
     if raw_paths.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh cat <file[:start-end]> ..."));
     }
-    let paths = merge_split_path_slices(&raw_paths);
+    let paths = merge_split_path_slices(raw_paths);
     let mut all_json = Vec::new();
-    for p in &paths {
-        match read_file_lines(ctx, p, start, end, line_numbers) {
+    for path in &paths {
+        match read_file_lines(ctx, path, start, end, line_numbers) {
             Ok((text, val)) => {
                 if ctx.opts.json_mode {
                     all_json.push(val);
                 } else {
                     if paths.len() > 1 {
-                        println!("=== {} ===", p);
+                        println!("=== {} ===", path);
                     }
-                    let cmd_str = format!("cat {}", p);
+                    let cmd_str = format!("cat {}", path);
                     emit_builtin_output(ctx, &cmd_str, &text, &val);
                 }
             }
@@ -667,37 +511,21 @@ fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
-    let mut n = 20usize;
-    let mut line_numbers = false;
-    let mut paths = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--line-numbers" || args[i] == "--line-number" {
-            line_numbers = true;
-            i += 1;
-        } else if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
-            match parse_num_flag(&args[i], &args[i + 1]) {
-                Ok(v) => n = v,
-                Err(e) => return ctx.fail_error(&e),
-            }
-            i += 2;
-        } else if let Some(rest) = args[i].strip_prefix("-n") {
-            if !rest.is_empty() {
-                match parse_num_flag("-n", rest) {
-                    Ok(v) => n = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-            }
-            i += 1;
-        } else {
-            paths.push(args[i].clone());
-            i += 1;
-        }
-    }
+    let spec = if is_head { &CMD_HEAD } else { &CMD_TAIL };
+    let p = match spec.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let n = match p.num_or("-n", 20usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let line_numbers = p.has("--line-numbers");
+    let paths = p.pos();
     if paths.is_empty() {
         return ctx.fail_error(&ApiError::usage(format!(
             "usage: lsh {} [-n N] [--line-numbers] <file>",
-            if is_head { "head" } else { "tail" }
+            spec.name
         )));
     }
     let path = match ctx.resolve_path(&paths[0]) {
@@ -708,10 +536,9 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
         Ok(b) => b,
         Err(e) => return ctx.fail_error(&ApiError::from(e)),
     };
-    let name = if is_head { "head" } else { "tail" };
     let content = String::from_utf8_lossy(&bytes);
     let vopts = ViewOptions {
-        mode: name.to_string(),
+        mode: spec.name.to_string(),
         lines: n,
         line_numbers,
         ..Default::default()
@@ -728,7 +555,7 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
         "lines": meta["lines"],
         "content": out
     });
-    emit_builtin_output(ctx, &format_builtin_cmd(name, args), &out, &val)
+    emit_builtin_output(ctx, &format_builtin_cmd(spec.name, args), &out, &val)
 }
 
 fn cmd_stat(ctx: &ExecContext, args: &[String]) -> i32 {
@@ -750,45 +577,25 @@ fn cmd_which(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_write(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut content: Option<String> = None;
-    let mut sha: Option<String> = None;
-    let mut backup = false;
-    let mut pos = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--content" if i + 1 < args.len() => {
-                content = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--sha256" if i + 1 < args.len() => {
-                sha = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--backup" => {
-                backup = true;
-                i += 1;
-            }
-            s => {
-                pos.push(s.to_string());
-                i += 1;
-            }
-        }
-    }
+    let p = match CMD_WRITE.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let pos = p.pos();
     if pos.len() != 1 {
         return ctx.fail_error(&ApiError::usage(
             "usage: lsh write [--content TEXT] [--sha256 HASH] <path>",
         ));
     }
-    let body = match content {
-        Some(c) => c,
+    let body = match p.str_opt("--content") {
+        Some(c) => c.to_string(),
         None => {
             let mut buf = String::new();
             let _ = io::stdin().read_to_string(&mut buf);
             buf
         }
     };
-    match write_file_atomic(ctx, &pos[0], &body, sha.as_deref(), backup) {
+    match write_file_atomic(ctx, &pos[0], &body, p.str_opt("--sha256"), p.has("--backup")) {
         Ok(val) => {
             if ctx.opts.json_mode {
                 ctx.emit_json(&val);
@@ -802,85 +609,36 @@ fn cmd_write(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_edit(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut mode = "replace".to_string();
-    let mut sha = None;
-    let mut dry_run = false;
-    let mut backup = false;
-    let mut old_str = String::new();
-    let mut new_str = String::new();
-    let mut replace_all = false;
-    let mut start: usize = 0;
-    let mut end: usize = 0;
-    let mut content = String::new();
-    let mut pos = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--mode" if i + 1 < args.len() => {
-                mode = args[i + 1].to_ascii_lowercase();
-                i += 2;
-            }
-            "--sha256" if i + 1 < args.len() => {
-                sha = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--dry-run" => {
-                dry_run = true;
-                i += 1;
-            }
-            "--backup" => {
-                backup = true;
-                i += 1;
-            }
-            "--old" if i + 1 < args.len() => {
-                old_str = args[i + 1].clone();
-                i += 2;
-            }
-            "--new" if i + 1 < args.len() => {
-                new_str = args[i + 1].clone();
-                i += 2;
-            }
-            "--all" | "--replace-all" => {
-                replace_all = true;
-                i += 1;
-            }
-            "--start" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => start = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--end" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => end = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--content" if i + 1 < args.len() => {
-                content = args[i + 1].clone();
-                i += 2;
-            }
-            s => {
-                pos.push(s.to_string());
-                i += 1;
-            }
-        }
-    }
+    let p = match CMD_EDIT.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let start = match p.num_or("--start", 0usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let end = match p.num_or("--end", 0usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let pos = p.pos();
     if pos.len() != 1 {
         return ctx.fail_error(&ApiError::usage(
             "usage: lsh edit [--mode replace|lines] [--old A --new B] <path>",
         ));
     }
+    let mode = p.str_or("--mode", "replace").to_ascii_lowercase();
+    let sha = p.str_opt("--sha256");
+    let dry_run = p.has("--dry-run");
+    let backup = p.has("--backup");
     let res = match mode.as_str() {
         "replace" => edit_file_replace(
             ctx,
             &pos[0],
-            &old_str,
-            &new_str,
-            replace_all,
-            sha.as_deref(),
+            p.str_or("--old", ""),
+            p.str_or("--new", ""),
+            p.has("--all"),
+            sha,
             dry_run,
             backup,
         ),
@@ -889,8 +647,8 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> i32 {
             &pos[0],
             start,
             end,
-            &content,
-            sha.as_deref(),
+            p.str_or("--content", ""),
+            sha,
             dry_run,
             backup,
         ),
@@ -926,7 +684,11 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_rm(ctx: &ExecContext, args: &[String]) -> i32 {
-    let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let p = match CMD_RM.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let targets = p.pos();
     if targets.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh rm <path> [path...]"));
     }
@@ -953,11 +715,15 @@ fn cmd_rm(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_cp(ctx: &ExecContext, args: &[String]) -> i32 {
-    let pos: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let p = match CMD_CP.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let pos = p.pos();
     if pos.len() != 2 {
         return ctx.fail_error(&ApiError::usage("usage: lsh cp <src> <dst>"));
     }
-    match copy_path(ctx, pos[0], pos[1]) {
+    match copy_path(ctx, &pos[0], &pos[1]) {
         Ok(val) => {
             if ctx.opts.json_mode {
                 ctx.emit_json(&val);
@@ -971,11 +737,15 @@ fn cmd_cp(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_mv(ctx: &ExecContext, args: &[String]) -> i32 {
-    let pos: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let p = match CMD_MV.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let pos = p.pos();
     if pos.len() != 2 {
         return ctx.fail_error(&ApiError::usage("usage: lsh mv <src> <dst>"));
     }
-    match move_path(ctx, pos[0], pos[1]) {
+    match move_path(ctx, &pos[0], &pos[1]) {
         Ok(val) => {
             if ctx.opts.json_mode {
                 ctx.emit_json(&val);
@@ -989,17 +759,21 @@ fn cmd_mv(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_mkdir(ctx: &ExecContext, args: &[String]) -> i32 {
-    let pos: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let p = match CMD_MKDIR.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let pos = p.pos();
     if pos.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh mkdir <path> [path...]"));
     }
-    for p in pos {
-        match mkdir_path(ctx, p) {
+    for path in pos {
+        match mkdir_path(ctx, path) {
             Ok(val) => {
                 if ctx.opts.json_mode {
                     ctx.emit_json(&val);
                 } else {
-                    println!("created: {}", val["path"].as_str().unwrap_or(p));
+                    println!("created: {}", val["path"].as_str().unwrap_or(path));
                 }
             }
             Err(e) => return ctx.fail_error(&e),
@@ -1009,50 +783,24 @@ fn cmd_mkdir(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_patch(ctx: &ExecContext, args: &[String]) -> i32 {
+    let p = match CMD_PATCH.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
     let mut popts = PatchOptions::default();
-    let mut patch_file = String::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--dry-run" | "--check" => {
-                popts.dry_run = true;
-                i += 1;
-            }
-            "-R" | "--reverse" => {
-                popts.reverse = true;
-                i += 1;
-            }
-            "--3way" | "-3" => {
-                popts.three_way = true;
-                i += 1;
-            }
-            "-p" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => popts.strip = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            s if s.starts_with("-p") && s.len() > 2 => {
-                match parse_num_flag("-p", &s[2..]) {
-                    Ok(v) => popts.strip = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 1;
-            }
-            "-f" | "--file" if i + 1 < args.len() => {
-                patch_file = args[i + 1].clone();
-                i += 2;
-            }
-            s if !s.starts_with('-') => {
-                patch_file = s.to_string();
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
+    popts.dry_run = p.has("--dry-run");
+    popts.reverse = p.has("-R");
+    popts.three_way = p.has("-3");
+    popts.strip = match p.num_or("-p", 1usize) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let patch_file = p
+        .str_opt("-f")
+        .or_else(|| p.pos().last().map(|s| s.as_str()))
+        .unwrap_or("");
     if !patch_file.is_empty() {
-        match std::fs::read_to_string(&patch_file) {
+        match std::fs::read_to_string(patch_file) {
             Ok(s) => popts.patch = s,
             Err(e) => return ctx.fail_error(&ApiError::from(e)),
         }
@@ -1119,32 +867,24 @@ fn cmd_project_action(ctx: &ExecContext, args: &[String], is_test: bool) -> i32 
 }
 
 fn cmd_batch(ctx: &ExecContext, args: &[String]) -> i32 {
+    let p = match CMD_BATCH.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
     let mut local_ctx = ctx.clone();
-    let mut pos = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--full" => {
-                local_ctx.opts.full_output = true;
-                i += 1;
-            }
-            "--json" => {
-                local_ctx.opts.json_mode = true;
-                i += 1;
-            }
-            "--max-chars" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => local_ctx.opts.max_chars = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            s => {
-                pos.push(s.to_string());
-                i += 1;
-            }
-        }
+    if p.has("--full") {
+        local_ctx.opts.full_output = true;
     }
+    if p.has("--json") {
+        local_ctx.opts.json_mode = true;
+    }
+    if let Some(mc) = match p.num_opt("--max-chars") {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    } {
+        local_ctx.opts.max_chars = mc;
+    }
+    let pos = p.pos();
     let input = if !pos.is_empty() {
         pos.join("\n")
     } else {
@@ -1180,25 +920,15 @@ fn cmd_history(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_stats(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut days = 7i64;
-    let mut json_flag = ctx.opts.json_mode;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--days" | "-d" if i + 1 < args.len() => {
-                match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => days = v,
-                    Err(e) => return ctx.fail_error(&e),
-                }
-                i += 2;
-            }
-            "--json" => {
-                json_flag = true;
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
+    let p = match CMD_STATS.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let days = match p.num_or("-d", 7i64) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let json_flag = ctx.opts.json_mode || p.has("--json");
     match run_stats(days) {
         Ok((text, val)) => {
             if json_flag {
@@ -1236,27 +966,15 @@ fn cmd_feedback(ctx: &ExecContext, args: &[String]) -> i32 {
 }
 
 fn cmd_init(ctx: &ExecContext, args: &[String]) -> i32 {
-    let mut target = "print".to_string();
-    let mut dry_run = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--target" | "-t" if i + 1 < args.len() => {
-                target = args[i + 1].clone();
-                i += 2;
-            }
-            "--dry-run" => {
-                dry_run = true;
-                i += 1;
-            }
-            s if !s.starts_with('-') => {
-                target = s.to_string();
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    match run_init(ctx, &target, dry_run) {
+    let p = match CMD_INIT.parse(args) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let target = p
+        .str_opt("-t")
+        .or_else(|| p.pos().last().map(|s| s.as_str()))
+        .unwrap_or("print");
+    match run_init(ctx, target, p.has("--dry-run")) {
         Ok((text, val)) => {
             if ctx.opts.json_mode {
                 ctx.emit_json(&val);
@@ -1276,44 +994,25 @@ fn cmd_filter(ctx: &ExecContext, args: &[String]) -> i32 {
         ));
     }
     let cwd = ctx.effective_cwd();
+    let p = match CMD_FILTER.parse(&args[1..]) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let script = p.pos().first().map(|s| s.as_str()).unwrap_or("");
     match args[0].as_str() {
         "test" => {
-            let mut script = String::new();
-            let mut cmd = String::new();
-            let mut exit_code = 0i32;
-            let mut input_file = String::new();
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--cmd" if i + 1 < args.len() => {
-                        cmd = args[i + 1].clone();
-                        i += 2;
-                    }
-                    "--exit" if i + 1 < args.len() => {
-                        match parse_num_flag(&args[i], &args[i + 1]) {
-                            Ok(v) => exit_code = v,
-                            Err(e) => return ctx.fail_error(&e),
-                        }
-                        i += 2;
-                    }
-                    "--input" | "-i" if i + 1 < args.len() => {
-                        input_file = args[i + 1].clone();
-                        i += 2;
-                    }
-                    s if !s.starts_with('-') && script.is_empty() => {
-                        script = s.to_string();
-                        i += 1;
-                    }
-                    _ => i += 1,
-                }
-            }
+            let exit_code = match p.num_or("--exit", 0i32) {
+                Ok(v) => v,
+                Err(e) => return ctx.fail_error(&e),
+            };
             if script.is_empty() {
                 return ctx.fail_error(&ApiError::usage(
                     "usage: lsh filter test <script.js> --cmd \"<cmd>\" [--exit N] [--input <file>]",
                 ));
             }
+            let input_file = p.str_or("-i", "");
             let raw_input = if !input_file.is_empty() {
-                match std::fs::read_to_string(&input_file) {
+                match std::fs::read_to_string(input_file) {
                     Ok(s) => s,
                     Err(e) => return ctx.fail_error(&ApiError::from(e)),
                 }
@@ -1324,7 +1023,7 @@ fn cmd_filter(ctx: &ExecContext, args: &[String]) -> i32 {
             } else {
                 String::new()
             };
-            match cmd_filter_test(&PathBuf::from(&script), &cmd, exit_code, &raw_input, &cwd) {
+            match cmd_filter_test(&PathBuf::from(script), p.str_or("--cmd", ""), exit_code, &raw_input, &cwd) {
                 Ok((text, val)) => {
                     if ctx.opts.json_mode {
                         ctx.emit_json(&val);
@@ -1337,21 +1036,12 @@ fn cmd_filter(ctx: &ExecContext, args: &[String]) -> i32 {
             }
         }
         "install" => {
-            let mut script = String::new();
-            let mut local = false;
-            for a in &args[1..] {
-                if a == "--local" {
-                    local = true;
-                } else if !a.starts_with('-') && script.is_empty() {
-                    script = a.clone();
-                }
-            }
             if script.is_empty() {
                 return ctx.fail_error(&ApiError::usage(
                     "usage: lsh filter install <script.js> [--local]",
                 ));
             }
-            match cmd_filter_install(&PathBuf::from(&script), local, &cwd) {
+            match cmd_filter_install(&PathBuf::from(script), p.has("--local"), &cwd) {
                 Ok((text, val)) => {
                     if ctx.opts.json_mode {
                         ctx.emit_json(&val);
@@ -1455,5 +1145,5 @@ More:  lsh --help (full options) | lsh agent-guide (AI rules) | lsh init --targe
 }
 
 fn print_help() {
-    print!("{}", crate::help::format_global_help());
+    print!("{}", args::format_global_help());
 }

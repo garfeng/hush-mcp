@@ -1164,8 +1164,11 @@ fn test_security_and_fragile_hardening() {
 }
 
 #[test]
-fn test_unified_help_registry_and_subcommand_help() {
-    use lsh::help::{find_command, format_command_help, format_global_help, is_help_flag, COMMANDS};
+fn test_unified_args_schema_and_auto_help() {
+    use lsh::args::{
+        find_command, format_command_help, format_global_help, is_help_flag, CMD_CAT, CMD_GREP,
+        CMD_HEAD, CMD_INIT, CMD_PATCH, COMMANDS,
+    };
 
     // Every registered command must produce non-empty help with Usage:
     assert!(COMMANDS.len() >= 25);
@@ -1186,12 +1189,40 @@ fn test_unified_help_registry_and_subcommand_help() {
     assert!(global.contains("[Exec]"));
     assert!(global.contains("[Meta]"));
 
-    // init help explicitly documents --target and all supported agent targets
-    let init_help = format_command_help(find_command("init").unwrap());
+    // Auto-generated init help explicitly includes --target, default, and all agent targets
+    let init_help = format_command_help(&CMD_INIT);
     assert!(init_help.contains("--target"));
+    assert!(init_help.contains("(default: print)"));
     for t in ["antigravity", "claude", "cursor", "codex", "gemini", "print"] {
         assert!(init_help.contains(t), "init help missing target {}", t);
     }
+
+    // Unified parser: --flag=val, short/long aliases, attached numeric short flags, `--`, last_toggle
+    let p_init = CMD_INIT.parse(&["--target=codex".into(), "--dry-run".into()]).unwrap();
+    assert_eq!(p_init.str_opt("-t"), Some("codex"));
+    assert!(p_init.has("--dry-run"));
+
+    let p_head = CMD_HEAD.parse(&["-n35".into(), "--line-number".into(), "Cargo.toml".into()]).unwrap();
+    assert_eq!(p_head.num_or("-n", 20usize).unwrap(), 35);
+    assert!(p_head.has("--line-numbers"));
+    assert_eq!(p_head.pos(), &["Cargo.toml"]);
+
+    let p_patch = CMD_PATCH.parse(&["-p2".into(), "--check".into(), "fix.diff".into()]).unwrap();
+    assert_eq!(p_patch.num_or("-p", 1usize).unwrap(), 2);
+    assert!(p_patch.has("--dry-run"));
+    assert_eq!(p_patch.pos(), &["fix.diff"]);
+
+    let p_cat = CMD_CAT.parse(&["-n".into(), "--plain".into(), "a.rs".into()]).unwrap();
+    assert!(!p_cat.last_toggle("-n", "--plain", false));
+    let p_cat2 = CMD_CAT.parse(&["--plain".into(), "-n".into(), "a.rs".into()]).unwrap();
+    assert!(p_cat2.last_toggle("-n", "--plain", false));
+
+    let p_grep = CMD_GREP.parse(&["-i".into(), "--".into(), "-foo".into(), "src".into()]).unwrap();
+    assert!(p_grep.has("-i"));
+    assert_eq!(p_grep.pos(), &["-foo", "src"]);
+
+    // Missing value for value-taking flag returns usage error
+    assert!(CMD_INIT.parse(&["--target".into()]).is_err());
 
     // is_help_flag respects `--` sentinel
     assert!(is_help_flag(&["--help".into()]));
