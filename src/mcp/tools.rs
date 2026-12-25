@@ -472,9 +472,12 @@ impl McpToolRuntime {
         match action.as_str() {
             "" | "status" => {
                 let (t, _) = sysinfo(&ctx);
-                Ok((format!("lsh {} OK\nmcp_root: {}\n{}", CLI_VERSION, self.workspace_root.display(), t), Some(0)))
+                Ok((format!("@@ $ lsh status @@\nlsh {} OK\nmcp_root: {}\n{}", CLI_VERSION, self.workspace_root.display(), t), Some(0)))
             }
-            "stats" => Ok((run_stats(a.days.unwrap_or(7))?.0, Some(0))),
+            "stats" => {
+                let d = a.days.unwrap_or(7);
+                Ok((format!("@@ $ lsh stats -d {} @@\n{}", d, run_stats(d)?.0), Some(0)))
+            }
             "history" => {
                 let mut cli = vec![a.history_action.unwrap_or_else(|| "list".into())];
                 if let Some(p) = a.pattern.filter(|s| !s.is_empty()) { cli.push(p); }
@@ -486,7 +489,7 @@ impl McpToolRuntime {
                 if a.is_regex { cli.push("-E".into()); }
                 if let Some(c) = a.context { cli.extend(["-C".into(), c.to_string()]); }
                 if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
-                Ok((run_history_command(&ctx.opts, &cli)?.0, Some(0)))
+                Ok((format!("@@ $ lsh history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
             }
             other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported meta action '{}' (expected status|stats|history)", other))),
         }
@@ -505,7 +508,7 @@ impl McpToolRuntime {
         if a.is_regex { cli.push("-E".into()); }
         if let Some(c) = a.context { cli.extend(["-C".into(), c.to_string()]); }
         if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
-        Ok((run_history_command(&ctx.opts, &cli)?.0, Some(0)))
+        Ok((format!("@@ $ lsh history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
     }
 
     fn exec_batch(&self, args: &Value, ro: bool, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
@@ -514,7 +517,9 @@ impl McpToolRuntime {
         let ctx = self.build_exec_context(ro, a.cwd.as_deref(), a.max_chars, a.full);
         ctx.resolve_cwd()?; // Validate cwd inside sandbox before executing any step!
         let (formatted, _, all_ok) = execute_batch_opts(&ctx, &script, a.parallel, cancel)?;
-        Ok((formatted, Some(if all_ok { 0 } else { 1 })))
+        let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
+        let mode_flag = if a.parallel { " --async" } else { "" };
+        Ok((format!("@@ $ ({}) lsh batch{} @@\n{}", cwd_label, mode_flag, formatted), Some(if all_ok { 0 } else { 1 })))
     }
 
     fn exec_run(&self, args: &Value, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
@@ -610,7 +615,8 @@ impl McpToolRuntime {
                 let mut targets = a.paths;
                 if let Some(p) = a.path.filter(|s| !s.trim().is_empty()) { targets.insert(0, p); }
                 if targets.is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", format!("{} requires 'path' or 'paths'", action))); }
-                let mut out = String::new();
+                let disp: Vec<String> = targets.iter().map(|t| format_mcp_target(a.cwd.as_deref(), t)).collect();
+                let mut out = format!("@@ $ lsh {} {} @@\n", action, disp.join(" "));
                 for t in &targets {
                     let val = if action == "rm" { delete_path(&ctx, t)? } else { mkdir_path(&ctx, t)? };
                     out.push_str(&format!("{}: {}\n", if action == "rm" { "removed" } else { "created" }, val["path"].as_str().unwrap_or(t)));
@@ -621,7 +627,8 @@ impl McpToolRuntime {
                 let src = a.src.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", format!("{} requires 'src'", action)))?;
                 let dst = a.dst.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", format!("{} requires 'dst'", action)))?;
                 if action == "mv" { move_path(&ctx, src, dst)?; } else { copy_path(&ctx, src, dst)?; }
-                Ok((format!("{}: {} -> {}\n", if action == "mv" { "moved" } else { "copied" }, src, dst), Some(0)))
+                let (s_disp, d_disp) = (format_mcp_target(a.cwd.as_deref(), src), format_mcp_target(a.cwd.as_deref(), dst));
+                Ok((format!("@@ $ lsh {} {} {} @@\n{}: {} -> {}\n", action, s_disp, d_disp, if action == "mv" { "moved" } else { "copied" }, src, dst), Some(0)))
             }
             other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported fs action '{}' (expected mkdir|cp|mv|rm)", other))),
         }
@@ -633,7 +640,9 @@ impl McpToolRuntime {
         let ctx = self.build_exec_context(false, a.cwd.as_deref(), 0, false);
         ctx.resolve_cwd()?;
         let opts = PatchOptions { patch: a.patch, dry_run: a.dry_run, reverse: a.reverse, three_way: a.three_way, strip: a.strip.unwrap_or(1), cwd: None };
-        Ok((apply_patch(&ctx, &opts)?.0, Some(0)))
+        let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
+        let flags = format!("{}{}", if a.dry_run { " --dry-run" } else { "" }, if a.reverse { " -R" } else { "" });
+        Ok((format!("@@ $ ({}) lsh patch{} @@\n{}", cwd_label, flags, apply_patch(&ctx, &opts)?.0), Some(0)))
     }
 }
 
