@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub const AGENT_RULE_CARD: &str = include_str!("../AGENT_USAGE.md");
 
 const RULE_HEADER: &str = "# lsh Agent Shell Rules";
+const LSH_START_MARKER: &str = "<!-- LSH_START -->";
+const LSH_END_MARKER: &str = "<!-- LSH_END -->";
 
 const CURSOR_FRONTMATTER: &str = "\
 ---
@@ -94,22 +96,120 @@ fn resolve_init_dest(ctx: &ExecContext, target: &str) -> Result<PathBuf, ApiErro
     ctx.resolve_path(workspace_rel)
 }
 
-/// Replace an existing `# lsh Agent Shell Rules` section in-place (up to the next `# ` heading or EOF),
-/// or append/create with optional frontmatter.
+/// Read an existing target file safely without silently wiping non-UTF-8 files.
+/// Supports UTF-8 (with optional BOM) and UTF-16LE/BE with BOM; refuses to overwrite unreadable/GBK/binary files.
+fn read_existing_text(dest: &std::path::Path) -> Result<String, ApiError> {
+    if !dest.exists() {
+        return Ok(String::new());
+    }
+    let bytes = fs::read(dest)?;
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    // UTF-16LE BOM
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16(&u16s).map_err(|e| {
+            ApiError::internal(format!(
+                "refusing to overwrite '{}': invalid UTF-16LE ({})",
+                dest.display(),
+                e
+            ))
+        });
+    }
+    // UTF-16BE BOM
+    if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16(&u16s).map_err(|e| {
+            ApiError::internal(format!(
+                "refusing to overwrite '{}': invalid UTF-16BE ({})",
+                dest.display(),
+                e
+            ))
+        });
+    }
+    // UTF-8 (strip optional UTF-8 BOM)
+    let text = String::from_utf8(bytes).map_err(|_| {
+        ApiError::internal(format!(
+            "refusing to overwrite '{}': existing file is not valid UTF-8 (convert to UTF-8 or back it up first)",
+            dest.display()
+        ))
+    })?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
+fn wrapped_rule_block() -> String {
+    format!(
+        "{}\n{}\n{}",
+        LSH_START_MARKER,
+        AGENT_RULE_CARD.trim_end(),
+        LSH_END_MARKER
+    )
+}
+
+/// Replace an existing `<!-- LSH_START -->...<!-- LSH_END -->` block (or legacy `# lsh Agent Shell Rules`
+/// bullet block) in-place without ever swallowing subsequent `##` headings or user prose.
 fn merge_rule_card(existing: &str, frontmatter: &str) -> String {
-    let card = AGENT_RULE_CARD.trim_end();
+    let block = wrapped_rule_block();
     if existing.trim().is_empty() {
-        return format!("{}{}\n", frontmatter, card);
+        return format!("{}{}\n", frontmatter, block);
     }
 
     let norm = existing.replace("\r\n", "\n");
+
+    // 1. Preferred: exact HTML comment markers `<!-- LSH_START -->` .. `<!-- LSH_END -->`
+    if let Some(s_pos) = norm.find(LSH_START_MARKER) {
+        if let Some(e_rel) = norm[s_pos..].find(LSH_END_MARKER) {
+            let e_end = s_pos + e_rel + LSH_END_MARKER.len();
+            let prefix = norm[..s_pos].trim_end();
+            let suffix = norm[e_end..].trim_start_matches('\n');
+            let mut out = String::new();
+            if !prefix.is_empty() {
+                out.push_str(prefix);
+                out.push_str("\n\n");
+            } else if !frontmatter.is_empty() {
+                out.push_str(frontmatter);
+            }
+            out.push_str(&block);
+            out.push('\n');
+            if !suffix.trim().is_empty() {
+                out.push('\n');
+                out.push_str(suffix);
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            return out;
+        }
+    }
+
+    // 2. Legacy unmarked `# lsh Agent Shell Rules` section: stop at any heading (`#`, `##`, ...),
+    //    HTML comment (`<!--`), or blank line followed by non-bullet content.
     let lines: Vec<&str> = norm.lines().collect();
     if let Some(start_idx) = lines.iter().position(|l| l.trim() == RULE_HEADER) {
         let mut end_idx = lines.len();
         for (i, line) in lines.iter().enumerate().skip(start_idx + 1) {
-            if line.starts_with("# ") {
+            let t = line.trim();
+            if t.starts_with('#') || t.starts_with("<!--") {
                 end_idx = i;
                 break;
+            }
+            if t.is_empty() {
+                // If the next non-empty line is not a bullet item of the lsh card, end here.
+                let next_non_empty = lines[i + 1..].iter().find(|l| !l.trim().is_empty());
+                match next_non_empty {
+                    Some(nl) if !nl.trim_start().starts_with("- ") => {
+                        end_idx = i;
+                        break;
+                    }
+                    _ => {}
+                }
             }
         }
         let mut out = String::new();
@@ -121,7 +221,7 @@ fn merge_rule_card(existing: &str, frontmatter: &str) -> String {
         } else if !frontmatter.is_empty() {
             out.push_str(frontmatter);
         }
-        out.push_str(card);
+        out.push_str(&block);
         out.push('\n');
         if !suffix.trim().is_empty() {
             out.push('\n');
@@ -133,14 +233,14 @@ fn merge_rule_card(existing: &str, frontmatter: &str) -> String {
         return out;
     }
 
-    // No existing lsh section: append cleanly.
+    // 3. No existing lsh section: append cleanly.
     let mut out = String::new();
     if !frontmatter.is_empty() && !norm.trim_start().starts_with("---") {
         out.push_str(frontmatter);
     }
     out.push_str(norm.trim_end());
     out.push_str("\n\n");
-    out.push_str(card);
+    out.push_str(&block);
     out.push('\n');
     out
 }
@@ -190,7 +290,7 @@ pub fn run_init(
         fs::create_dir_all(parent)?;
     }
 
-    let existing = fs::read_to_string(&dest).unwrap_or_default();
+    let existing = read_existing_text(&dest)?;
     let updated = merge_rule_card(&existing, frontmatter);
     fs::write(&dest, updated.as_bytes())?;
 

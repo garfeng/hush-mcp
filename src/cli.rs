@@ -584,15 +584,32 @@ fn cmd_write(ctx: &ExecContext, args: &[String]) -> i32 {
     let pos = p.pos();
     if pos.len() != 1 {
         return ctx.fail_error(&ApiError::usage(
-            "usage: lsh write [--content TEXT] [--sha256 HASH] <path>",
+            "usage: lsh write [--content TEXT] [--sha256 HASH] [--allow-empty] [--backup] <path>",
         ));
     }
-    let body = match p.str_opt("--content") {
-        Some(c) => c.to_string(),
-        None => {
-            let mut buf = String::new();
-            let _ = io::stdin().read_to_string(&mut buf);
-            buf
+    let body = if let Some(c) = p.str_opt("--content") {
+        c.to_string()
+    } else {
+        let mut raw = Vec::new();
+        if let Err(e) = io::stdin().read_to_end(&mut raw) {
+            return ctx.fail_error(&ApiError::internal(format!(
+                "write: failed reading stdin: {}",
+                e
+            )));
+        }
+        if raw.is_empty() && !p.has("--allow-empty") {
+            return ctx.fail_error(&ApiError::usage(
+                "write: stdin is empty (refusing to write 0 bytes; pass --content TEXT or --allow-empty)",
+            ));
+        }
+        match String::from_utf8(raw) {
+            Ok(s) => s,
+            Err(e) => {
+                return ctx.fail_error(&ApiError::usage(format!(
+                    "write: stdin is not valid UTF-8 ({}); ensure your shell pipes UTF-8 (e.g. $OutputEncoding = [Text.UTF8Encoding]::new($false) in pwsh)",
+                    e
+                )))
+            }
         }
     };
     match write_file_atomic(ctx, &pos[0], &body, p.str_opt("--sha256"), p.has("--backup")) {

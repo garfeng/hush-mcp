@@ -488,13 +488,17 @@ pub const CMD_WRITE: CommandSpec = CommandSpec {
     summary: "Atomically create or overwrite a file (from --content or stdin)",
     usage: "lsh write [options] <path>",
     flags: &[
-        FlagDef::val(&["--content"], "<TEXT>", None, "File content (reads stdin if omitted)"),
+        FlagDef::val(&["--content"], "<TEXT>", None, "Inline file content (reads stdin if omitted)"),
         FlagDef::val(&["--sha256"], "<HASH>", None, "Optimistic lock: fail if existing sha256 differs"),
+        FlagDef::switch(&["--allow-empty"], "Allow writing 0 bytes when reading from empty stdin"),
         FlagDef::switch(&["--backup"], "Save a `.bak` copy before overwriting"),
     ],
     unknown_flags: UnknownFlagMode::Positional,
-    examples: &["lsh write --content \"hello\\n\" notes.txt", "echo \"hi\" | lsh write notes.txt"],
-    notes: "",
+    examples: &[
+        "lsh write --content \"hello\\n\" notes.txt",
+        "echo \"hi\" | lsh write notes.txt",
+    ],
+    notes: "When reading from stdin without --allow-empty, empty or non-UTF-8 stdin fails with a non-zero exit code instead of silently writing 0 bytes.",
 };
 
 pub const CMD_EDIT: CommandSpec = CommandSpec {

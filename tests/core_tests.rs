@@ -1245,3 +1245,67 @@ fn test_unified_args_schema_and_auto_help() {
     assert_eq!(lsh::run(&["run".into(), "--help".into()]), 0);
     assert_ne!(lsh::run(&["help".into(), "no_such_cmd_xyz".into()]), 0);
 }
+
+#[test]
+fn test_init_safe_merge_utf16_invalid_encoding_and_write_content_file() {
+    let dir = temp_dir("init_safe_and_write_cf");
+    let ctx = ctx_for(&dir);
+
+    // 1. Legacy unmarked `# lsh Agent Shell Rules` followed by `## Semble` H2 must NOT swallow H2!
+    let agents_path = dir.join("AGENTS.md");
+    fs::write(
+        &agents_path,
+        "# lsh Agent Shell Rules\n- OLD RULE\n\n## Semble Code Search\nKeep this H2 section intact!\n",
+    )
+    .unwrap();
+    run_init(&ctx, "codex", false).unwrap();
+    let merged = fs::read_to_string(&agents_path).unwrap();
+    assert!(merged.contains("<!-- LSH_START -->"));
+    assert!(merged.contains("<!-- LSH_END -->"));
+    assert!(merged.contains("## Semble Code Search"));
+    assert!(merged.contains("Keep this H2 section intact!"));
+    assert!(!merged.contains("OLD RULE"));
+
+    // 2. Re-running init replaces only between LSH_START / LSH_END without duplicating
+    run_init(&ctx, "codex", false).unwrap();
+    let merged2 = fs::read_to_string(&agents_path).unwrap();
+    assert_eq!(merged2.matches("<!-- LSH_START -->").count(), 1);
+    assert!(merged2.contains("Keep this H2 section intact!"));
+
+    // 3. UTF-16LE BOM existing AGENTS.md is preserved cleanly (not silently wiped!)
+    let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
+    for cu in "# My UTF16 Rules\nKeep me alive.\n".encode_utf16() {
+        utf16_bytes.extend_from_slice(&cu.to_le_bytes());
+    }
+    fs::write(&agents_path, &utf16_bytes).unwrap();
+    run_init(&ctx, "codex", false).unwrap();
+    let after_u16 = fs::read_to_string(&agents_path).unwrap();
+    assert!(after_u16.contains("# My UTF16 Rules"));
+    assert!(after_u16.contains("Keep me alive."));
+    assert!(after_u16.contains("<!-- LSH_START -->"));
+
+    // 4. Non-UTF-8 (e.g. GBK / binary) existing AGENTS.md must refuse to overwrite
+    let gbk_bytes = vec![0xD6u8, 0xD0, 0xCE, 0xC4, 0x0A]; // "中文\n" in GBK
+    fs::write(&agents_path, &gbk_bytes).unwrap();
+    assert!(run_init(&ctx, "codex", false).is_err());
+    assert_eq!(fs::read(&agents_path).unwrap(), gbk_bytes);
+
+    // 5. `lsh write --content ""` explicitly allows empty content; `--allow-empty` parses cleanly
+    let empty_target = dir.join("empty.txt");
+    let code = lsh::run(&[
+        "--cwd".into(),
+        dir.display().to_string(),
+        "write".into(),
+        "--content".into(),
+        "".into(),
+        "empty.txt".into(),
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(fs::read_to_string(&empty_target).unwrap(), "");
+    assert!(lsh::args::CMD_WRITE
+        .parse(&["--allow-empty".into(), "empty.txt".into()])
+        .unwrap()
+        .has("--allow-empty"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
