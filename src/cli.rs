@@ -19,7 +19,6 @@ use crate::init::run_init;
 use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
 use crate::map::build_repo_map;
 use crate::patch::{apply_patch, PatchOptions};
-use crate::project::detect_project;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::run_stats;
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
@@ -132,8 +131,6 @@ pub fn run_cli(args: &[String]) -> i32 {
         "mkdir" => cmd_mkdir(&ctx, sub_args),
         "patch" => cmd_patch(&ctx, sub_args),
         "check" => cmd_check(&ctx, sub_args),
-        "build" => cmd_project_action(&ctx, sub_args, false),
-        "test" => cmd_project_action(&ctx, sub_args, true),
         "batch" => cmd_batch(&ctx, sub_args),
         "history" => cmd_history(&ctx, sub_args),
         "stats" => cmd_stats(&ctx, sub_args),
@@ -1013,22 +1010,6 @@ fn cmd_check(ctx: &ExecContext, args: &[String]) -> i32 {
         }
         Err(e) => ctx.fail_error(&e),
     }
-}
-
-fn cmd_project_action(ctx: &ExecContext, args: &[String], is_test: bool) -> i32 {
-    let cwd = ctx.effective_cwd();
-    let Some(proj) = detect_project(&cwd) else {
-        return ctx.fail_error(&ApiError::not_found(format!(
-            "could not auto-detect project type in {}",
-            cwd.display()
-        )));
-    };
-    let mut cmd = if is_test { proj.test_cmd } else { proj.build_cmd };
-    if !args.is_empty() {
-        cmd.push(' ');
-        cmd.push_str(&args.join(" "));
-    }
-    run_wrapped_shell(ctx, &[cmd])
 }
 
 fn cmd_batch(ctx: &ExecContext, args: &[String]) -> i32 {

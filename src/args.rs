@@ -289,7 +289,7 @@ pub const CMD_CTX: CommandSpec = CommandSpec {
     name: "ctx",
     aliases: &[],
     category: "Read",
-    summary: "Workspace snapshot (project type, key files, tree, optional symbol map)",
+    summary: "Workspace snapshot (directory tree and optional symbol map)",
     usage: "lsh ctx [options] [path]",
     flags: &[
         FlagDef::val(&["-d", "--depth"], "<N>", Some("2"), "Directory tree depth"),
@@ -611,9 +611,9 @@ pub const CMD_BATCH: CommandSpec = CommandSpec {
     unknown_flags: UnknownFlagMode::Positional,
     examples: &[
         "lsh batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"",
-        "printf \"@tree -d 2\\n@test\\n\" | lsh batch",
+        "printf \"@tree -d 2\\n@run cargo test\\n\" | lsh batch",
     ],
-    notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @stat, @which, @sysinfo, @history, @build, @test, @run.\nRead-only steps continue on error; mutating/exec steps stop on first failure.",
+    notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @stat, @which, @sysinfo, @history, @run.\nRead-only steps continue on error; mutating/exec steps stop on first failure.",
 };
 
 pub const CMD_CHECK: CommandSpec = CommandSpec {
@@ -625,30 +625,6 @@ pub const CMD_CHECK: CommandSpec = CommandSpec {
     flags: &[],
     unknown_flags: UnknownFlagMode::Positional,
     examples: &["lsh check \"fmt::cargo fmt --check\" \"test::cargo test\""],
-    notes: "",
-};
-
-pub const CMD_BUILD: CommandSpec = CommandSpec {
-    name: "build",
-    aliases: &[],
-    category: "Exec",
-    summary: "Auto-detect project type and run its build command with denoising",
-    usage: "lsh build [extra-args...]",
-    flags: &[],
-    unknown_flags: UnknownFlagMode::Positional,
-    examples: &["lsh build", "lsh build --release"],
-    notes: "",
-};
-
-pub const CMD_TEST: CommandSpec = CommandSpec {
-    name: "test",
-    aliases: &[],
-    category: "Exec",
-    summary: "Auto-detect project type and run its test command with denoising",
-    usage: "lsh test [extra-args...]",
-    flags: &[],
-    unknown_flags: UnknownFlagMode::Positional,
-    examples: &["lsh test", "lsh test core_tests"],
     notes: "",
 };
 
@@ -870,8 +846,6 @@ pub const COMMANDS: &[&CommandSpec] = &[
     &CMD_PATCH,
     &CMD_BATCH,
     &CMD_CHECK,
-    &CMD_BUILD,
-    &CMD_TEST,
     &CMD_RUN,
     &CMD_HISTORY,
     &CMD_STATS,

@@ -1,5 +1,4 @@
 use crate::error::ApiError;
-use crate::project::detect_project;
 use crate::shell::resolve_shell;
 use crate::types::{home_dir, ExecContext, CLI_VERSION};
 use chrono::Utc;
@@ -19,7 +18,6 @@ pub struct FeedbackRecord {
     pub os: String,
     pub arch: String,
     pub shell: String,
-    pub project_type: String,
     pub message: String,
 }
 
@@ -54,8 +52,6 @@ pub fn record_feedback_to_path(
     } else {
         "nomcp"
     };
-    let cwd = ctx.effective_cwd();
-    let project_type = detect_project(&cwd).map(|p| p.kind).unwrap_or_default();
     let shell = resolve_shell(&ctx.opts.shell);
 
     let rec = FeedbackRecord {
@@ -65,7 +61,6 @@ pub fn record_feedback_to_path(
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         shell,
-        project_type,
         message: msg.to_string(),
     };
 

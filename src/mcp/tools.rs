@@ -119,7 +119,7 @@ impl McpToolRuntime {
         let mut tools = vec![
             json!({
                 "name": "lsh_ctx",
-                "description": "Inspect workspace structure, detected project type, key files, tree, and optional code symbol map.",
+                "description": "Inspect workspace directory tree and optional code symbol map.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -167,7 +167,7 @@ impl McpToolRuntime {
             }),
             json!({
                 "name": "lsh_batch",
-                "description": "Execute a multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @stat, @which, @sysinfo, @history, @build, @test, @run) with automatic 16K budget allocation.",
+                "description": "Execute a multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @stat, @which, @sysinfo, @history, @run) with automatic 16K per-step budget.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

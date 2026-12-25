@@ -18,7 +18,6 @@ pub mod mcp;
 #[cfg(not(feature = "mcp"))]
 pub mod mcp_stub;
 pub mod patch;
-pub mod project;
 pub mod sandbox;
 pub mod shell;
 pub mod stats;

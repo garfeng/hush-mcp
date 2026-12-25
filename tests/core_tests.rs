@@ -158,7 +158,7 @@ fn test_ctx_and_map_symbols() {
     let ctx = ctx_for(&dir);
     let (ctx_text, _) = build_workspace_ctx(&ctx, ".", 2, 50, true).unwrap();
     assert!(ctx_text.contains("Cargo.toml"));
-    assert!(ctx_text.contains("rust") || ctx_text.contains("cargo"));
+    assert!(!ctx_text.contains("project:"), "ctx must not guess project type");
 
     let (map_text, _) = build_repo_map(&ctx, ".", 20, 20).unwrap();
     assert!(map_text.contains("compute_answer"));
@@ -648,7 +648,7 @@ fn test_feedback_command_and_readonly() {
     assert!(txt.contains("Feedback recorded:"));
     assert!(txt.contains("feedback.jsonl"));
     assert_eq!(val["recorded"], json!(true));
-    assert_eq!(val["record"]["project_type"], json!("rust"));
+    assert!(val["record"].get("project_type").is_none());
 
     let content = fs::read_to_string(&fb_path).unwrap();
     let parsed: Value = serde_json::from_str(content.trim()).unwrap();
@@ -1344,10 +1344,9 @@ fn test_edit_git_diff_hunks_dotnet_zh_slnx_write_eol_and_cli_ergonomics() {
     assert!(!diff.contains("line_150"), "unchanged distant lines must not appear in diff:\n{}", diff);
     assert!(diff.lines().count() <= 15, "diff too noisy ({} lines):\n{}", diff.lines().count(), diff);
 
-    // 2. `.slnx` solution file is detected as dotnet
-    fs::write(dir.join("Demo.slnx"), "<Solution></Solution>\n").unwrap();
-    let proj = lsh::project::detect_project(&dir).expect("should detect .slnx");
-    assert_eq!(proj.kind, "dotnet");
+    // 2. No project-type guessing: `@build` and `@test` are removed (use `@run <cmd>` directly)
+    assert!(execute_batch(&ctx, "@build\n", None).is_err());
+    assert!(execute_batch(&ctx, "@test\n", None).is_err());
 
     // 3. dotnet.js preserves Chinese `已通过!` summary and folds repeated MSB3270 warnings
     let dotnet_out = "\

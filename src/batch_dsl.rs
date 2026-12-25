@@ -331,11 +331,6 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
             args: tokens,
             ..Default::default()
         }),
-        "build" | "test" => Ok(BatchStep {
-            op,
-            args: tokens,
-            ..Default::default()
-        }),
         "run" | "exec" => {
             if tail.is_empty() {
                 return Err(ApiError::usage("@run requires a command"));

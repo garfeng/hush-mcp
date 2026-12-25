@@ -8,7 +8,6 @@ use crate::fs_ops::{
 };
 use crate::history::{run_history_command, truncate_head_tail};
 use crate::map::build_repo_map;
-use crate::project::detect_project;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::record_stat_ext;
 use crate::types::{ExecContext, GlobalOptions};
@@ -249,25 +248,6 @@ fn run_single_step(
             }
             Err(e) => res.error = e.to_string(),
         },
-        "build" | "test" => {
-            let cwd = ctx.effective_cwd();
-            let Some(proj) = detect_project(&cwd) else {
-                res.error = format!("could not auto-detect project type in {}", cwd.display());
-                return res;
-            };
-            let mut cmd_str = if op == "build" {
-                proj.build_cmd
-            } else {
-                proj.test_cmd
-            };
-            if !s.args.is_empty() {
-                cmd_str.push(' ');
-                cmd_str.push_str(&s.args.join(" "));
-            }
-            let mut run_step = s;
-            run_step.cmd = Some(Value::String(cmd_str));
-            return run_batch_shell_step(ctx, idx, run_step, cancel);
-        }
         "run" | "exec" => return run_batch_shell_step(ctx, idx, s, cancel),
         _ => {
             res.error = format!("unsupported batch op '{}'", op);
