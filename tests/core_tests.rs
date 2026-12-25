@@ -946,6 +946,8 @@ fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
     // 3. AGENT_RULE_CARD is embedded from AGENT_USAGE.md and stays ultra-lean (<= 15 lines)
     assert!(lsh::init::AGENT_RULE_CARD.lines().count() <= 15);
     assert!(lsh::init::AGENT_RULE_CARD.contains("lsh --help"));
+    assert!(lsh::init::AGENT_RULE_CARD.contains("lsh help <cmd>"));
+    assert!(!lsh::init::AGENT_RULE_CARD.contains("--raw"));
 
     let _ = fs::remove_dir_all(&dir);
 }
