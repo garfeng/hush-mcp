@@ -54,6 +54,15 @@ impl ApiError {
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new("INTERNAL_ERROR", message)
     }
+}
+
+/// Parse a numeric CLI/DSL flag value strictly, returning `USAGE_ERROR` on invalid input.
+pub fn parse_num_flag<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
+    val.parse::<T>()
+        .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
+}
+
+impl ApiError {
 
     pub fn exit_code(&self) -> i32 {
         match self.code.as_str() {

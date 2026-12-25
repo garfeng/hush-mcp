@@ -15,22 +15,12 @@ pub fn parse_view_spec(spec: &str) -> Result<ViewOptions, ApiError> {
     };
     let mut v = ViewOptions::default();
     match mode.as_str() {
-        "tail" => {
-            v.mode = "tail".to_string();
+        "tail" | "head" => {
+            v.mode = mode;
             v.lines = if arg.is_empty() {
                 50
             } else {
-                arg.parse::<usize>()
-                    .map_err(|_| ApiError::usage(format!("invalid tail line count: {}", arg)))?
-            };
-        }
-        "head" => {
-            v.mode = "head".to_string();
-            v.lines = if arg.is_empty() {
-                50
-            } else {
-                arg.parse::<usize>()
-                    .map_err(|_| ApiError::usage(format!("invalid head line count: {}", arg)))?
+                crate::error::parse_num_flag(&format!("view {}", v.mode), arg)?
             };
         }
         "grep" => {
@@ -113,7 +103,25 @@ fn apply_grep_view(lines: &[&str], opts: &ViewOptions) -> Result<(String, Value)
     let ctx = opts.context;
     let mut matched_indices: Vec<usize> = Vec::new();
 
-    if opts.fixed {
+    // Try regex unless --fixed; fall back to literal matching on invalid regex.
+    let re_opt: Option<Regex> = if opts.fixed {
+        None
+    } else {
+        RegexBuilder::new(&opts.pattern)
+            .case_insensitive(opts.ignore_case)
+            .build()
+            .ok()
+    };
+    if let Some(re) = re_opt {
+        for (i, line) in lines.iter().enumerate() {
+            if re.is_match(line) {
+                matched_indices.push(i);
+                if matched_indices.len() >= limit {
+                    break;
+                }
+            }
+        }
+    } else {
         let needle = if opts.ignore_case {
             opts.pattern.to_lowercase()
         } else {
@@ -129,41 +137,6 @@ fn apply_grep_view(lines: &[&str], opts: &ViewOptions) -> Result<(String, Value)
                 matched_indices.push(i);
                 if matched_indices.len() >= limit {
                     break;
-                }
-            }
-        }
-    } else {
-        // Default: try regex (when is_regex or default), fall back to literal if invalid regex
-        let re_opt: Option<Regex> = RegexBuilder::new(&opts.pattern)
-            .case_insensitive(opts.ignore_case)
-            .build()
-            .ok();
-        if let Some(re) = re_opt {
-            for (i, line) in lines.iter().enumerate() {
-                if re.is_match(line) {
-                    matched_indices.push(i);
-                    if matched_indices.len() >= limit {
-                        break;
-                    }
-                }
-            }
-        } else {
-            let needle = if opts.ignore_case {
-                opts.pattern.to_lowercase()
-            } else {
-                opts.pattern.clone()
-            };
-            for (i, line) in lines.iter().enumerate() {
-                let hit = if opts.ignore_case {
-                    line.to_lowercase().contains(&needle)
-                } else {
-                    line.contains(&needle)
-                };
-                if hit {
-                    matched_indices.push(i);
-                    if matched_indices.len() >= limit {
-                        break;
-                    }
                 }
             }
         }

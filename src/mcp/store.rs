@@ -99,35 +99,9 @@ impl McpClientStore {
     }
 
     fn persist_locked(&self, st: &PersistedStore) -> Result<(), ApiError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let json = serde_json::to_string_pretty(st)
             .map_err(|e| ApiError::internal(format!("serialize store: {}", e)))?;
-        let nonce: u64 = rand::thread_rng().next_u64();
-        let tmp = PathBuf::from(format!(
-            "{}.tmp.{}.{:016x}",
-            self.path.display(),
-            std::process::id(),
-            nonce
-        ));
-        fs::write(&tmp, json.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
-        if fs::rename(&tmp, &self.path).is_err() {
-            let res = fs::write(&self.path, json.as_bytes());
-            let _ = fs::remove_file(&tmp);
-            res?;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        crate::fs_ops::write_bytes_atomic(&self.path, json.as_bytes(), true)
     }
 
     pub fn persist(&self) -> Result<(), ApiError> {

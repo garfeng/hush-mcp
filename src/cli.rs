@@ -2,7 +2,7 @@ use crate::batch::execute_batch;
 use crate::check::{run_check_cases, CheckCase};
 use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
-use crate::error::{format_edit_nearby_context, ApiError};
+use crate::error::{format_edit_nearby_context, parse_num_flag, ApiError};
 use crate::feedback::record_feedback;
 use crate::fs_ops::{
     copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
@@ -17,8 +17,8 @@ use crate::patch::{apply_patch, PatchOptions};
 use crate::project::detect_project;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::run_stats;
-use crate::types::{ExecContext, GlobalOptions, CLI_NAME, CLI_VERSION};
-use crate::view::parse_view_spec;
+use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
+use crate::view::{apply_view, parse_view_spec};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Read};
@@ -163,18 +163,14 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
             }
             "-C" => {
                 let v = next_val("-C")?;
-                opts.view.context = v
-                    .parse()
-                    .map_err(|_| ApiError::usage(format!("invalid -C value: {}", v)))?;
+                opts.view.context = parse_num_flag("-C", &v)?;
                 explicit_view_ctx = true;
             }
             "--full" => opts.full_output = true,
             "--readonly" => opts.readonly = true,
             "--max-chars" => {
                 let v = next_val("--max-chars")?;
-                opts.max_chars = v
-                    .parse()
-                    .map_err(|_| ApiError::usage(format!("invalid --max-chars: {}", v)))?;
+                opts.max_chars = parse_num_flag("--max-chars", &v)?;
             }
             "--json" => opts.json_mode = true,
             "--shell" => opts.shell = next_val("--shell")?,
@@ -188,36 +184,18 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
             }
             "--job-timeout" | "--timeout" => {
                 let v = next_val(flag)?;
-                opts.job_timeout = v
-                    .parse()
-                    .map_err(|_| ApiError::usage(format!("invalid timeout: {}", v)))?;
+                opts.job_timeout = parse_num_flag(flag, &v)?;
             }
             "--history-dir" => opts.history_dir = next_val("--history-dir")?,
             "--sync" => opts.sync = true,
-            "--tail" => {
-                let v = next_val("--tail")?;
-                opts.view.mode = "tail".to_string();
-                opts.view.lines = v
-                    .parse()
-                    .map_err(|_| ApiError::usage(format!("invalid --tail: {}", v)))?;
+            "--tail" | "--head" => {
+                let v = next_val(flag)?;
+                opts.view.mode = flag.trim_start_matches('-').to_string();
+                opts.view.lines = parse_num_flag(flag, &v)?;
             }
-            "--head" => {
-                let v = next_val("--head")?;
-                opts.view.mode = "head".to_string();
-                opts.view.lines = v
-                    .parse()
-                    .map_err(|_| ApiError::usage(format!("invalid --head: {}", v)))?;
-            }
-            "--grep" => {
-                opts.view.mode = "grep".to_string();
-                opts.view.pattern = next_val("--grep")?;
-                if !explicit_view_ctx {
-                    opts.view.context = 1;
-                }
-            }
-            "--fuzzy" => {
-                opts.view.mode = "fuzzy".to_string();
-                opts.view.pattern = next_val("--fuzzy")?;
+            "--grep" | "--fuzzy" => {
+                opts.view.mode = flag.trim_start_matches('-').to_string();
+                opts.view.pattern = next_val(flag)?;
                 if !explicit_view_ctx {
                     opts.view.context = 1;
                 }
@@ -237,9 +215,7 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
             "-i" => opts.view.ignore_case = true,
             "--view-limit" => {
                 let v = next_val("--view-limit")?;
-                opts.view.limit = v
-                    .parse()
-                    .map_err(|_| ApiError::usage(format!("invalid --view-limit: {}", v)))?;
+                opts.view.limit = parse_num_flag("--view-limit", &v)?;
             }
             "-h" | "--help" | "-v" | "--version" => {
                 return Ok((opts, args[i..].to_vec()));
@@ -286,11 +262,6 @@ fn emit_builtin_output(ctx: &ExecContext, command: &str, text: &str, val: &Value
         println!();
     }
     0
-}
-
-fn parse_num_flag<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
-    val.parse::<T>()
-        .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
 }
 
 fn cmd_ctx(ctx: &ExecContext, args: &[String]) -> i32 {
@@ -524,8 +495,7 @@ fn cmd_find(ctx: &ExecContext, args: &[String]) -> i32 {
 
 fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut gopts = GrepOptions::default();
-    let mut explicit_c = false;
-    let mut explicit_ab = false;
+    let mut explicit_c: Option<usize> = None;
     let mut pos = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -551,10 +521,9 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
             }
             "-C" | "--context" if i + 1 < args.len() => {
                 match parse_num_flag(&args[i], &args[i + 1]) {
-                    Ok(v) => gopts.context = v,
+                    Ok(v) => explicit_c = Some(v),
                     Err(e) => return ctx.fail_error(&e),
                 }
-                explicit_c = true;
                 i += 2;
             }
             "-A" | "--after-context" if i + 1 < args.len() => {
@@ -562,7 +531,6 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
                     Ok(v) => gopts.after_context = v,
                     Err(e) => return ctx.fail_error(&e),
                 }
-                explicit_ab = true;
                 i += 2;
             }
             "-B" | "--before-context" if i + 1 < args.len() => {
@@ -570,7 +538,6 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
                     Ok(v) => gopts.before_context = v,
                     Err(e) => return ctx.fail_error(&e),
                 }
-                explicit_ab = true;
                 i += 2;
             }
             "-m" | "--limit" if i + 1 < args.len() => {
@@ -590,9 +557,7 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
             }
         }
     }
-    if explicit_ab && !explicit_c {
-        gopts.context = 0;
-    }
+    gopts.context = GrepOptions::resolve_context(explicit_c, gopts.before_context, gopts.after_context);
     if pos.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh grep [flags] <pattern> [path]"));
     }
@@ -715,26 +680,26 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
         Ok(b) => b,
         Err(e) => return ctx.fail_error(&ApiError::from(e)),
     };
+    let name = if is_head { "head" } else { "tail" };
     let content = String::from_utf8_lossy(&bytes);
-    let norm = crate::chunks::normalize_lines(&content);
-    let lines = crate::chunks::split_normalized_lines(&norm);
-    let total_lines = lines.len();
-    let (start_idx, end_idx) = if is_head {
-        (0, n.min(total_lines))
-    } else {
-        (total_lines.saturating_sub(n), total_lines)
+    let vopts = ViewOptions {
+        mode: name.to_string(),
+        lines: n,
+        line_numbers,
+        ..Default::default()
     };
-    let slice = &lines[start_idx..end_idx];
-    let out = crate::chunks::format_line_slice(slice, start_idx + 1, total_lines, line_numbers);
+    let (out, meta) = match apply_view(&content, &vopts) {
+        Ok(v) => v,
+        Err(e) => return ctx.fail_error(&e),
+    };
     let val = json!({
         "path": paths[0],
-        "start_line": if slice.is_empty() { 0 } else { start_idx + 1 },
-        "end_line": end_idx,
-        "total_lines": total_lines,
-        "lines": slice.len(),
+        "start_line": meta["start_line"],
+        "end_line": meta["end_line"],
+        "total_lines": meta["total_lines"],
+        "lines": meta["lines"],
         "content": out
     });
-    let name = if is_head { "head" } else { "tail" };
     emit_builtin_output(ctx, &format_builtin_cmd(name, args), &out, &val)
 }
 

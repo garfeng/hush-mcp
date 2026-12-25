@@ -1143,5 +1143,22 @@ fn test_security_and_fragile_hardening() {
     let bad_tree = execute_batch(&ctx, "@tree -d notanumber .\n", None);
     assert!(bad_tree.is_err(), "invalid -d value must fail");
 
+    // 7. Shared helpers: GrepOptions::resolve_context, write_bytes_atomic, parse_num_flag, apply_view fallback
+    assert_eq!(GrepOptions::resolve_context(None, 0, 0), 1);
+    assert_eq!(GrepOptions::resolve_context(None, 2, 0), 0);
+    assert_eq!(GrepOptions::resolve_context(Some(3), 2, 0), 3);
+    assert_eq!(lsh::error::parse_num_flag::<usize>("-n", "42").unwrap(), 42);
+    assert!(lsh::error::parse_num_flag::<usize>("-n", "bad").is_err());
+    let atomic_p = dir.join("nested_atomic").join("data.bin");
+    lsh::fs_ops::write_bytes_atomic(&atomic_p, b"atomic_ok", false).unwrap();
+    assert_eq!(fs::read(&atomic_p).unwrap(), b"atomic_ok");
+    let invalid_re_view = ViewOptions {
+        mode: "grep".into(),
+        pattern: "[unclosed".into(),
+        ..Default::default()
+    };
+    let (v_out, _) = lsh::view::apply_view("ok\nhit [unclosed bracket\nend\n", &invalid_re_view).unwrap();
+    assert!(v_out.contains("hit [unclosed bracket"));
+
     let _ = fs::remove_dir_all(&dir);
 }

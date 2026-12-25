@@ -1064,9 +1064,7 @@ pub fn verify_pkce_s256(verifier: &str, challenge: &str) -> bool {
     if verifier.len() < 43 || verifier.len() > 128 {
         return false;
     }
-    let mut h = Sha256::new();
-    h.update(verifier.as_bytes());
-    let computed = B64_URL.encode(h.finalize());
+    let computed = compute_pkce_s256(verifier);
     computed.len() == challenge.len()
         && bool::from(computed.as_bytes().ct_eq(challenge.as_bytes()))
 }

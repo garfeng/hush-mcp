@@ -547,6 +547,17 @@ impl Default for GrepOptions {
     }
 }
 
+impl GrepOptions {
+    /// Resolve effective `-C` context lines: explicit `-C` wins; else 0 if `-A`/`-B` was set; else default 1.
+    pub fn resolve_context(explicit_c: Option<usize>, before: usize, after: usize) -> usize {
+        match explicit_c {
+            Some(c) => c,
+            None if before > 0 || after > 0 => 0,
+            None => 1,
+        }
+    }
+}
+
 pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Value), ApiError> {
     if opts.pattern.is_empty() {
         return Err(ApiError::usage("grep requires a search pattern"));
@@ -853,6 +864,44 @@ pub fn read_file_lines(
     ))
 }
 
+/// Atomically write raw bytes to `path` via a unique PID+nonce sibling temp file.
+/// When `owner_only_mode` is true on Unix, restricts file permissions to `0o600`.
+pub fn write_bytes_atomic(
+    path: &Path,
+    bytes: &[u8],
+    #[allow(unused_variables)] owner_only_mode: bool,
+) -> Result<(), ApiError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut nonce_bytes = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = u64::from_le_bytes(nonce_bytes);
+    let tmp = PathBuf::from(format!(
+        "{}.lsh.tmp.{}.{:016x}",
+        path.display(),
+        std::process::id(),
+        nonce
+    ));
+    fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    if owner_only_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    if fs::rename(&tmp, path).is_err() {
+        let fallback = fs::write(path, bytes);
+        let _ = fs::remove_file(&tmp);
+        fallback?;
+    }
+    #[cfg(unix)]
+    if owner_only_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 pub fn write_file_atomic(
     ctx: &ExecContext,
     raw_path: &str,
@@ -874,28 +923,11 @@ pub fn write_file_atomic(
             }
         }
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     if backup && path.exists() {
         let bak = PathBuf::from(format!("{}.bak", path.display()));
         let _ = fs::copy(&path, &bak);
     }
-    let mut nonce_bytes = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce_bytes);
-    let nonce = u64::from_le_bytes(nonce_bytes);
-    let tmp = PathBuf::from(format!(
-        "{}.lsh.tmp.{}.{:016x}",
-        path.display(),
-        std::process::id(),
-        nonce
-    ));
-    fs::write(&tmp, content.as_bytes())?;
-    if fs::rename(&tmp, &path).is_err() {
-        let fallback = fs::write(&path, content.as_bytes());
-        let _ = fs::remove_file(&tmp);
-        fallback?;
-    }
+    write_bytes_atomic(&path, content.as_bytes(), false)?;
     let sha = sha256_hex(content.as_bytes());
     Ok(json!({
         "path": path.display().to_string(),

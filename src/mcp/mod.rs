@@ -399,20 +399,7 @@ fn run_mcp_clients_cli(args: &[String]) -> i32 {
 
     match positional.first().copied().unwrap_or("list") {
         "list" => {
-            let clients = store.list_clients();
-            if clients.is_empty() {
-                println!("No authorized MCP clients.");
-            } else {
-                for c in clients {
-                    println!(
-                        "{}\t{}\tscopes=[{}]\tauthorized_at={}",
-                        c.client_id,
-                        c.client_name,
-                        c.scopes.join(","),
-                        c.authorized_at
-                    );
-                }
-            }
+            println!("{}", format_client_list(&store, true));
             0
         }
         "revoke" | "delete" => {
@@ -420,31 +407,14 @@ fn run_mcp_clients_cli(args: &[String]) -> i32 {
                 eprintln!("usage: lsh mcp clients revoke <client_id|all>");
                 return 2;
             };
-            if target == "all" {
-                match store.revoke_all() {
-                    Ok(n) => {
-                        println!("Revoked {} client(s).", n);
-                        0
-                    }
-                    Err(e) => {
-                        eprintln!("error: {}", e);
-                        1
-                    }
+            match revoke_client_target(&store, target) {
+                Ok(msg) => {
+                    println!("{}", msg);
+                    0
                 }
-            } else {
-                match store.revoke_client(target) {
-                    Ok(true) => {
-                        println!("Revoked client {}.", target);
-                        0
-                    }
-                    Ok(false) => {
-                        eprintln!("client '{}' not found", target);
-                        1
-                    }
-                    Err(e) => {
-                        eprintln!("error: {}", e);
-                        1
-                    }
+                Err(msg) => {
+                    eprintln!("{}", msg);
+                    1
                 }
             }
         }
@@ -1002,40 +972,13 @@ pub fn handle_repl_command(state: &HttpAppState, line: &str) -> String {
                 format!("Pairing window: CLOSED; authorized clients: {}", count)
             }
         }
-        "clients" | "list" => {
-            let clients = state.store.list_clients();
-            if clients.is_empty() {
-                "No authorized clients.".to_string()
-            } else {
-                clients
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "{} ({}) scopes=[{}]",
-                            c.client_id,
-                            c.client_name,
-                            c.scopes.join(",")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
-        }
+        "clients" | "list" => format_client_list(&state.store, false),
         "revoke" | "delete" => {
             let Some(target) = parts.get(1).copied() else {
                 return "usage: revoke <client_id|all>".to_string();
             };
-            if target == "all" {
-                match state.store.revoke_all() {
-                    Ok(n) => format!("Revoked {} client(s).", n),
-                    Err(e) => format!("error: {}", e),
-                }
-            } else {
-                match state.store.revoke_client(target) {
-                    Ok(true) => format!("Revoked client {}.", target),
-                    Ok(false) => format!("Client '{}' not found.", target),
-                    Err(e) => format!("error: {}", e),
-                }
+            match revoke_client_target(&state.store, target) {
+                Ok(msg) | Err(msg) => msg,
             }
         }
         "help" => {
@@ -1111,6 +1054,69 @@ fn check_origin(state: &HttpAppState, headers: &HeaderMap) -> bool {
         .any(|o| o.trim().eq_ignore_ascii_case(&lower))
 }
 
+fn format_client_list(store: &McpClientStore, tab_style: bool) -> String {
+    let clients = store.list_clients();
+    if clients.is_empty() {
+        return if tab_style {
+            "No authorized MCP clients.".to_string()
+        } else {
+            "No authorized clients.".to_string()
+        };
+    }
+    clients
+        .iter()
+        .map(|c| {
+            if tab_style {
+                format!(
+                    "{}\t{}\tscopes=[{}]\tauthorized_at={}",
+                    c.client_id,
+                    c.client_name,
+                    c.scopes.join(","),
+                    c.authorized_at
+                )
+            } else {
+                format!(
+                    "{} ({}) scopes=[{}]",
+                    c.client_id,
+                    c.client_name,
+                    c.scopes.join(",")
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn revoke_client_target(store: &McpClientStore, target: &str) -> Result<String, String> {
+    if target == "all" {
+        store
+            .revoke_all()
+            .map(|n| format!("Revoked {} client(s).", n))
+            .map_err(|e| format!("error: {}", e))
+    } else {
+        match store.revoke_client(target) {
+            Ok(true) => Ok(format!("Revoked client {}.", target)),
+            Ok(false) => Err(format!("Client '{}' not found.", target)),
+            Err(e) => Err(format!("error: {}", e)),
+        }
+    }
+}
+
+fn unauthorized_response(oauth: &McpOAuthServer, error_code: &str, description: &str) -> Response {
+    let mut resp = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"error": error_code, "error_description": description})),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(
+        &oauth.www_authenticate_header(Some("invalid_token"), Some(description)),
+    ) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("www-authenticate"), val);
+    }
+    resp
+}
+
 fn authenticate_request(
     state: &HttpAppState,
     headers: &HeaderMap,
@@ -1126,35 +1132,15 @@ fn authenticate_request(
         .strip_prefix("Bearer ")
         .or_else(|| auth_hdr.strip_prefix("bearer "))
     else {
-        let mut resp = (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "unauthorized", "error_description": "missing Bearer token"})),
-        )
-            .into_response();
-        if let Ok(val) = HeaderValue::from_str(
-            &oauth.www_authenticate_header(Some("invalid_token"), Some("missing Bearer token")),
-        ) {
-            resp.headers_mut()
-                .insert(HeaderName::from_static("www-authenticate"), val);
-        }
-        return Err(resp);
+        return Err(unauthorized_response(
+            oauth,
+            "unauthorized",
+            "missing Bearer token",
+        ));
     };
     match oauth.verify_bearer_token(token.trim()) {
         Ok(p) => Ok(Some(p)),
-        Err(reason) => {
-            let mut resp = (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error": "invalid_token", "error_description": reason})),
-            )
-                .into_response();
-            if let Ok(val) = HeaderValue::from_str(
-                &oauth.www_authenticate_header(Some("invalid_token"), Some(&reason)),
-            ) {
-                resp.headers_mut()
-                    .insert(HeaderName::from_static("www-authenticate"), val);
-            }
-            Err(resp)
-        }
+        Err(reason) => Err(unauthorized_response(oauth, "invalid_token", &reason)),
     }
 }
 

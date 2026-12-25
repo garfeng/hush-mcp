@@ -118,10 +118,7 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
     let op = directive.to_ascii_lowercase();
     let tokens = split_dsl_words(tail);
 
-    fn parse_num_flag<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
-        val.parse::<T>()
-            .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
-    }
+    use crate::error::parse_num_flag;
 
     match op.as_str() {
         "ctx" => {

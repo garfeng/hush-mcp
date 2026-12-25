@@ -147,11 +147,7 @@ fn run_single_step(
             Err(e) => res.error = e.to_string(),
         },
         "grep" => {
-            let ctx_lines = match s.context {
-                Some(c) => c,
-                None if s.before_context > 0 || s.after_context > 0 => 0,
-                None => 1,
-            };
+            let ctx_lines = GrepOptions::resolve_context(s.context, s.before_context, s.after_context);
             let gopts = GrepOptions {
                 pattern: s.pattern.clone(),
                 path: if s.path.is_empty() {

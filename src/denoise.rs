@@ -215,128 +215,89 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
         return res;
     }
 
-    // 2. Explicit first-call view (--grep / --tail / --head / --fuzzy / --view)
-    if req.opts.view.active() {
-        let view_text = apply_view(&raw_combined, &req.opts.view)
-            .map(|(t, _)| t)
-            .unwrap_or_else(|_| raw_combined.clone());
-        let mut text = view_text;
-        let mut truncated = false;
-        if !req.opts.full_output && max_inline > 0 && text.chars().count() > max_inline {
-            text = truncate_head_tail(&text, max_inline).0;
-            truncated = true;
-        }
-        let emitted_lines = text.lines().count();
-        let compressed = truncated || text.trim_end() != raw_combined.trim_end();
-        let filter_name = format!("view:{}", req.opts.view.mode);
-        let history_id = maybe_save_history(
-            req.opts,
-            &raw_combined,
-            req.command,
-            req.source_tag,
-            compressed || truncated || raw_combined.chars().count() > max_inline,
-        );
-        let footer = format_single_footer(
-            req.command,
-            &filter_name,
-            &history_id,
-            raw_line_count,
-            truncated,
-            compressed,
-            false,
-        );
-        if !footer.is_empty() {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&footer);
-        }
-        if req.record_stats {
-            record_stat_ext(
-                req.command,
-                raw_bytes,
-                text.len(),
-                &filter_name,
-                req.exit_code,
-                req.source_tag,
-                0,
-            );
-        }
-        return DenoiseResult {
-            text,
-            summary: format!("{} ({}L)", filter_name, emitted_lines),
-            filter_name,
-            truncated,
-            compressed,
-            custom_rule_matched: true,
-            raw_lines: raw_line_count,
-            emitted_lines,
-            history_id,
-            raw_bytes,
-        };
-    }
-
-    // 3. Single priority-ordered JS filter chain (applies identically to built-in & shell commands)
-    let (clean_out, clean_err, combined) = if req.builtin {
-        (
-            req.stdout.to_string(),
-            req.stderr.to_string(),
-            raw_combined.clone(),
-        )
-    } else {
-        let co = normalize_cr_overwrites(&strip_ansi(req.stdout));
-        let ce = normalize_cr_overwrites(&strip_ansi(req.stderr));
-        let comb = combine_client_output(&co, &ce);
-        (co, ce, comb)
-    };
-    let clean_lines: Vec<String> = combined.lines().map(|l| l.to_string()).collect();
-    let cwd_path = if req.cwd.trim().is_empty() {
-        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-    } else {
-        std::path::PathBuf::from(req.cwd)
-    };
-
-    let js_input = JsFilterInput {
-        cmd: req.command.to_string(),
-        stdout: clean_out,
-        stderr: clean_err,
-        combined: combined.clone(),
-        lines: clean_lines,
-        cwd: cwd_path.display().to_string(),
-        exit_code: req.exit_code,
-        duration_ms: req.duration_ms,
-        builtin: req.builtin,
-        max_chars: max_inline,
-    };
-
-    let (mut text, mut summary, filter_name, mut truncated) =
-        if let Some(js_res) = run_js_filters(&js_input, &cwd_path) {
-            let sum = if js_res.summary.is_empty() {
-                format!(
-                    "exit={} ({})",
-                    req.exit_code,
-                    format_duration_ms(req.duration_ms)
+    // 2. Explicit view (--grep / --tail / --head / --fuzzy / --view) vs 3. Priority-ordered JS filter chain
+    let (mut text, mut summary, filter_name, mut truncated, is_generic_fallback, custom_rule_matched, compare_base, skip_cap, always_record_stats) =
+        if req.opts.view.active() {
+            let view_text = apply_view(&raw_combined, &req.opts.view)
+                .map(|(t, _)| t)
+                .unwrap_or_else(|_| raw_combined.clone());
+            let fname = format!("view:{}", req.opts.view.mode);
+            let sum = format!("{} ({}L)", fname, view_text.lines().count());
+            (
+                view_text,
+                sum,
+                fname,
+                false,
+                false,
+                true,
+                raw_combined.clone(),
+                req.opts.full_output,
+                true,
+            )
+        } else {
+            let (clean_out, clean_err, combined) = if req.builtin {
+                (
+                    req.stdout.to_string(),
+                    req.stderr.to_string(),
+                    raw_combined.clone(),
                 )
             } else {
-                js_res.summary
+                let co = normalize_cr_overwrites(&strip_ansi(req.stdout));
+                let ce = normalize_cr_overwrites(&strip_ansi(req.stderr));
+                let comb = combine_client_output(&co, &ce);
+                (co, ce, comb)
             };
-            (js_res.text, sum, js_res.filter_name, js_res.truncated)
-        } else {
-            // Hard fallback if even default.js failed (e.g. broken user override)
-            (
-                combined.clone(),
-                format!(
-                    "exit={} ({})",
-                    req.exit_code,
-                    format_duration_ms(req.duration_ms)
-                ),
-                "fallback".to_string(),
-                false,
-            )
+            let clean_lines: Vec<String> = combined.lines().map(|l| l.to_string()).collect();
+            let cwd_path = if req.cwd.trim().is_empty() {
+                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+            } else {
+                std::path::PathBuf::from(req.cwd)
+            };
+
+            let js_input = JsFilterInput {
+                cmd: req.command.to_string(),
+                stdout: clean_out,
+                stderr: clean_err,
+                combined: combined.clone(),
+                lines: clean_lines,
+                cwd: cwd_path.display().to_string(),
+                exit_code: req.exit_code,
+                duration_ms: req.duration_ms,
+                builtin: req.builtin,
+                max_chars: max_inline,
+            };
+
+            let (t, sum, fname, trunc) =
+                if let Some(js_res) = run_js_filters(&js_input, &cwd_path) {
+                    let sum = if js_res.summary.is_empty() {
+                        format!(
+                            "exit={} ({})",
+                            req.exit_code,
+                            format_duration_ms(req.duration_ms)
+                        )
+                    } else {
+                        js_res.summary
+                    };
+                    (js_res.text, sum, js_res.filter_name, js_res.truncated)
+                } else {
+                    (
+                        combined.clone(),
+                        format!(
+                            "exit={} ({})",
+                            req.exit_code,
+                            format_duration_ms(req.duration_ms)
+                        ),
+                        "fallback".to_string(),
+                        false,
+                    )
+                };
+            let generic = fname == "default.js" || fname == "fallback";
+            let custom = !generic && fname != "builtin.js";
+            (t, sum, fname, trunc, generic, custom, combined, false, false)
         };
 
-    // Final Rust 16K safety guardrail in case a custom/overridden JS filter returned > max_inline
-    if max_inline > 0 && text.chars().count() > max_inline {
+    // Unified Rust 16K safety guardrail
+    if !skip_cap && max_inline > 0 && text.chars().count() > max_inline {
         text = truncate_head_tail(&text, max_inline).0;
         truncated = true;
     }
@@ -344,10 +305,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
     let emitted_lines = text.lines().count();
     let compressed = truncated
         || emitted_lines < raw_line_count
-        || text.trim_end() != combined.trim_end();
-
-    let is_generic_fallback = filter_name == "default.js" || filter_name == "fallback";
-    let custom_rule_matched = !is_generic_fallback && filter_name != "builtin.js";
+        || text.trim_end() != compare_base.trim_end();
 
     let history_id = maybe_save_history(
         req.opts,
@@ -373,7 +331,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
         text.push_str(&footer);
     }
 
-    if !req.builtin {
+    if !req.builtin && !req.opts.view.active() {
         let misplaced = detect_misplaced_view_flag_hint(req.command, req.exit_code);
         if !misplaced.is_empty() {
             if !text.is_empty() {
@@ -387,7 +345,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
         summary = format!("exit={}", req.exit_code);
     }
 
-    if req.record_stats && (!req.builtin || compressed || truncated) {
+    if req.record_stats && (always_record_stats || !req.builtin || compressed || truncated) {
         record_stat_ext(
             req.command,
             raw_bytes,

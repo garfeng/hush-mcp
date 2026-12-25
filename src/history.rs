@@ -533,7 +533,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             let mut i = 0;
             while i < rest.len() {
                 if (rest[i] == "-n" || rest[i] == "--limit") && i + 1 < rest.len() {
-                    limit = parse_history_num(&rest[i], &rest[i + 1])?;
+                    limit = crate::error::parse_num_flag(&rest[i], &rest[i + 1])?;
                     i += 2;
                 } else {
                     i += 1;
@@ -589,11 +589,11 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                         i += 1;
                     }
                     "-C" | "--context" if i + 1 < rest.len() => {
-                        v.context = parse_history_num(&rest[i], &rest[i + 1])?;
+                        v.context = crate::error::parse_num_flag(&rest[i], &rest[i + 1])?;
                         i += 2;
                     }
                     "-m" | "--limit" if i + 1 < rest.len() => {
-                        v.limit = parse_history_num(&rest[i], &rest[i + 1])?;
+                        v.limit = crate::error::parse_num_flag(&rest[i], &rest[i + 1])?;
                         i += 2;
                     }
                     s => {
@@ -622,11 +622,11 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--start" | "-s" if i + 1 < rest.len() => {
-                        start = parse_history_num::<usize>(&rest[i], &rest[i + 1])?.max(1);
+                        start = crate::error::parse_num_flag::<usize>(&rest[i], &rest[i + 1])?.max(1);
                         i += 2;
                     }
                     "--end" | "-e" if i + 1 < rest.len() => {
-                        end = parse_history_num(&rest[i], &rest[i + 1])?;
+                        end = crate::error::parse_num_flag(&rest[i], &rest[i + 1])?;
                         i += 2;
                     }
                     "-n" | "--line-number" | "--line-numbers" => {
@@ -713,11 +713,6 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
     }
 }
 
-fn parse_history_num<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
-    val.parse::<T>()
-        .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
-}
-
 fn parse_lines_and_id(args: &[String], default_lines: usize) -> Result<(usize, String, bool), ApiError> {
     let mut n = default_lines;
     let mut id = String::new();
@@ -728,11 +723,11 @@ fn parse_lines_and_id(args: &[String], default_lines: usize) -> Result<(usize, S
             line_numbers = true;
             i += 1;
         } else if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
-            n = parse_history_num(&args[i], &args[i + 1])?;
+            n = crate::error::parse_num_flag(&args[i], &args[i + 1])?;
             i += 2;
         } else if let Some(rest) = args[i].strip_prefix("-n") {
             if !rest.is_empty() {
-                n = parse_history_num("-n", rest)?;
+                n = crate::error::parse_num_flag("-n", rest)?;
             }
             i += 1;
         } else {
