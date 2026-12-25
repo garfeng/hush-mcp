@@ -20,17 +20,8 @@ function filter(ctx) {
     return { text: r.text, summary: "node/ts OK", truncated: Boolean(r.truncated) };
   }
 
-  const kept = [];
-  for (let i = 0; i < entries.length; i++) {
-    const [, l] = entries[i];
-    if (/error TS\d+:|^\s*FAIL\s+|^\s*●\s+|AssertionError:|SyntaxError:|TypeError:|ReferenceError:|Module not found|Found \d+ errors?/i.test(l)) {
-      kept.push(entries[i]);
-      if (i + 1 < entries.length && /^\s+/.test(entries[i + 1][1])) {
-        kept.push(entries[i + 1]);
-      }
-    }
-  }
-  const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
+  const g = lsh.grep(entries, /error TS\d+:|^\s*FAIL\s+|^\s*●\s+|AssertionError:|SyntaxError:|TypeError:|ReferenceError:|Module not found|Found \d+ errors?/i, { after: 1 });
+  const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 60);
   const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `node/ts failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

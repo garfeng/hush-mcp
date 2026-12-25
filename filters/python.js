@@ -20,14 +20,8 @@ function filter(ctx) {
     return { text: r.text, summary: "python tests OK", truncated: Boolean(r.truncated) };
   }
 
-  const kept = [];
-  for (let i = 0; i < entries.length; i++) {
-    const [, l] = entries[i];
-    if (/^(_{3,}|={3,}\s*(FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)/.test(l)) {
-      kept.push(entries[i]);
-    }
-  }
-  const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
+  const g = lsh.grep(entries, /^(?:_{3,}|={3,}\s*(?:FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)/);
+  const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 60);
   const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `python tests failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

@@ -1,12 +1,16 @@
-use crate::denoise::{relativize_path_in_line, strip_ansi};
 use crate::chunks::format_hunks;
+use crate::denoise::{format_duration_ms, normalize_cr_overwrites, relativize_path_in_line, strip_ansi};
 use crate::error::ApiError;
 use crate::history::truncate_head_tail;
 use crate::types::{home_dir, CLIENT_INLINE_CHARS};
+use crate::view::LineMatcher;
+use regex_lite::Regex;
 use rquickjs::{Context, Function, Object, Runtime, Value as JsValue};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_JS_FILTER_TIMEOUT_MS: u64 = 50;
@@ -24,601 +28,398 @@ pub const EMBEDDED_JS_FILTERS: &[(&str, &str)] = &[
     ("default.js", include_str!("../filters/default.js")),
 ];
 
-/// Write embedded default JS filters into `dst_dir` without overwriting existing files.
-pub fn sync_embedded_filters_to_dir(
-    dst_dir: &Path,
-    dry_run: bool,
-) -> Result<Vec<String>, ApiError> {
-    let mut copied = Vec::new();
-    if !dry_run {
-        fs::create_dir_all(dst_dir)?;
-    }
-    for (name, src) in EMBEDDED_JS_FILTERS {
+pub fn sync_embedded_filters_to_dir(dst_dir: &Path, dry_run: bool) -> Result<Vec<String>, ApiError> {
+    if !dry_run { fs::create_dir_all(dst_dir)?; }
+    let mut copied: Vec<String> = EMBEDDED_JS_FILTERS.iter().filter_map(|(name, src)| {
         let dst = dst_dir.join(name);
-        if dst.exists() {
-            continue;
-        }
-        if !dry_run {
-            fs::write(&dst, src.as_bytes())?;
-        }
-        copied.push((*name).to_string());
-    }
+        if dst.exists() { return None; }
+        if !dry_run { fs::write(&dst, src.as_bytes()).ok()?; }
+        Some((*name).to_string())
+    }).collect();
     copied.sort();
     Ok(copied)
 }
 
-/// Copy embedded default JS filters into `~/.lsh/filters/` without overwriting existing files.
-pub fn sync_bundled_filters_to_user(dry_run: bool) -> Result<Vec<String>, ApiError> {
-    let Some(home) = home_dir() else {
-        return Ok(Vec::new());
-    };
-    let dst_dir = home.join(".lsh").join("filters");
-    sync_embedded_filters_to_dir(&dst_dir, dry_run)
-}
-
 #[derive(Debug, Clone)]
 pub struct JsFilterInput {
-    pub cmd: String,
-    pub stdout: String,
-    pub stderr: String,
-    pub combined: String,
-    pub lines: Vec<String>,
-    pub cwd: String,
-    pub exit_code: i32,
-    pub duration_ms: i64,
-    pub builtin: bool,
-    pub max_chars: usize,
+    pub cmd: String, pub stdout: String, pub stderr: String, pub combined: String,
+    pub lines: Vec<String>, pub cwd: String, pub exit_code: i32,
+    pub duration_ms: i64, pub builtin: bool, pub max_chars: usize,
 }
 
 #[derive(Debug, Clone)]
-pub struct JsFilterOutput {
-    pub filter_name: String,
-    pub text: String,
-    pub summary: String,
-    pub truncated: bool,
+pub struct JsFilterOutput { pub filter_name: String, pub text: String, pub summary: String, pub truncated: bool }
+
+#[derive(Debug, Clone)]
+pub struct JsFilterEntry { pub name: String, pub source: String, pub priority: i64, pub tier: u8 }
+
+fn dir_has_js(dir: &Path) -> bool {
+    fs::read_dir(dir).ok().is_some_and(|rd| rd.flatten().any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("js")))
+}
+
+pub fn has_custom_js_filters(cwd: &Path) -> bool {
+    dir_has_js(&cwd.join(".lsh").join("filters")) || home_dir().is_some_and(|h| dir_has_js(&h.join(".lsh").join("filters")))
 }
 
 fn parse_chunk_entries_json(entries_json: &str) -> Vec<(usize, String)> {
-    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(entries_json) else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        match item {
-            Value::Array(pair) if pair.len() >= 2 => {
-                let n = pair[0].as_u64().unwrap_or(0) as usize;
-                let t = pair[1]
-                    .as_str()
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| pair[1].to_string());
-                out.push((n, t));
-            }
-            Value::Object(obj) => {
-                let n = obj
-                    .get("n")
-                    .or_else(|| obj.get("line"))
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0) as usize;
-                let t = obj
-                    .get("t")
-                    .or_else(|| obj.get("text"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                out.push((n, t));
-            }
-            Value::String(s) => out.push((0, s)),
-            _ => {}
-        }
-    }
-    out
+    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(entries_json) else { return Vec::new() };
+    arr.into_iter().filter_map(|item| match item {
+        Value::Array(p) if p.len() >= 2 => Some((p[0].as_u64().unwrap_or(0) as usize, p[1].as_str().map(str::to_string).unwrap_or_else(|| p[1].to_string()))),
+        Value::Object(o) => Some((o.get("n").or_else(|| o.get("line")).and_then(|v| v.as_u64()).unwrap_or(0) as usize, o.get("t").or_else(|| o.get("text")).and_then(|v| v.as_str()).unwrap_or("").to_string())),
+        Value::String(s) => Some((0, s)),
+        _ => None,
+    }).collect()
 }
 
-/// Evaluate a single JS filter source inside a zero-IO QuickJS sandbox with a hard interrupt timeout.
-pub fn eval_single_js_filter(
-    name: &str,
-    source: &str,
-    input: &JsFilterInput,
-    timeout_ms: u64,
-) -> Result<Option<JsFilterOutput>, ApiError> {
+fn js_host_grep_json(lines_json: &str, pattern: &str, opts_json: &str) -> String {
+    let items: Vec<(usize, String)> = match serde_json::from_str::<Value>(lines_json) {
+        Ok(Value::Array(arr)) => arr
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| match v {
+                Value::Array(p) if p.len() >= 2 => (
+                    p[0].as_u64().unwrap_or((i + 1) as u64) as usize,
+                    p[1].as_str().map(str::to_string).unwrap_or_else(|| p[1].to_string()),
+                ),
+                Value::Object(o) => (
+                    o.get("line").or_else(|| o.get("n")).and_then(|n| n.as_u64()).unwrap_or((i + 1) as u64) as usize,
+                    o.get("text").or_else(|| o.get("t")).and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                ),
+                Value::String(s) => (i + 1, s),
+                other => (i + 1, other.to_string()),
+            })
+            .collect(),
+        Ok(Value::String(s)) => s.lines().enumerate().map(|(i, l)| (i + 1, l.to_string())).collect(),
+        _ => Vec::new(),
+    };
+    if pattern.is_empty() || items.is_empty() {
+        return json!({ "text": "", "count": 0, "matches": [], "truncated": false }).to_string();
+    }
+    let opts: Value = serde_json::from_str(opts_json).unwrap_or(Value::Null);
+    let ctx_n = opts.as_u64()
+        .or_else(|| opts.get("context").or_else(|| opts.get("C")).and_then(|v| v.as_u64()))
+        .unwrap_or(0) as usize;
+    let before = opts.get("before").or_else(|| opts.get("B")).and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(ctx_n);
+    let after = opts.get("after").or_else(|| opts.get("A")).and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(ctx_n);
+    let ignore_case = opts.get("ignoreCase").or_else(|| opts.get("ignore_case")).or_else(|| opts.get("i")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let fixed = opts.get("fixed").or_else(|| opts.get("F")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let invert = opts.get("invert").or_else(|| opts.get("v")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let limit = opts.get("limit").or_else(|| opts.get("m")).and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or(200);
+    let max_chars = opts.get("maxChars").or_else(|| opts.get("max_chars")).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let total_lines = opts.get("total").and_then(|v| v.as_u64()).map(|n| n as usize).unwrap_or_else(|| {
+        items.iter().map(|(n, _)| *n).max().unwrap_or(items.len()).max(items.len())
+    });
+
+    let matcher = LineMatcher::new(pattern, ignore_case, fixed);
+    let mut hit_indices = Vec::new();
+    let mut hit_limited = false;
+    for (idx, (_, line)) in items.iter().enumerate() {
+        let matched = matcher.is_match(line) ^ invert;
+        if matched {
+            if limit > 0 && hit_indices.len() >= limit {
+                hit_limited = true;
+                break;
+            }
+            hit_indices.push(idx);
+        }
+    }
+    if hit_indices.is_empty() {
+        return json!({ "text": "", "count": 0, "matches": [], "truncated": false }).to_string();
+    }
+    let mut keep = vec![false; items.len()];
+    let last_idx = items.len() - 1;
+    for &idx in &hit_indices {
+        let lo = idx.saturating_sub(before);
+        let hi = idx.saturating_add(after).min(last_idx);
+        for slot in &mut keep[lo..=hi] {
+            *slot = true;
+        }
+    }
+    let entries: Vec<(usize, String)> = items.into_iter().enumerate()
+        .filter(|(i, _)| keep[*i])
+        .map(|(_, item)| item)
+        .collect();
+    let matches_json: Vec<Value> = entries.iter().map(|(ln, t)| json!({ "line": ln, "text": t })).collect();
+    let (text, hunks_trunc) = format_hunks(&entries, total_lines, max_chars);
+    json!({
+        "text": text,
+        "count": hit_indices.len(),
+        "matches": matches_json,
+        "truncated": hit_limited || hunks_trunc,
+    }).to_string()
+}
+
+pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, timeout_ms: u64) -> Result<Option<JsFilterOutput>, ApiError> {
     let rt = Runtime::new().map_err(|e| ApiError::internal(format!("quickjs init: {}", e)))?;
     rt.set_memory_limit(16 * 1024 * 1024);
     rt.set_max_stack_size(512 * 1024);
-
-    let budget = Duration::from_millis(timeout_ms.max(1));
-    let deadline = Instant::now() + budget;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
     rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
-
     let ctx = Context::full(&rt).map_err(|e| ApiError::internal(format!("quickjs ctx: {}", e)))?;
-    let cwd_for_rel = input.cwd.clone();
+    let cwd_cap = input.cwd.clone();
 
-    let result: Result<Option<JsFilterOutput>, String> = ctx.with(|js| {
-        let globals = js.globals();
-
-        // Inject zero-IO helper object `lsh`
+    ctx.with(|js| -> Result<Option<JsFilterOutput>, String> {
+        let g = js.globals();
         let lsh_obj = Object::new(js.clone()).map_err(|e| e.to_string())?;
-        let cwd_cap = cwd_for_rel.clone();
-        let relpath_fn = Function::new(js.clone(), move |s: String| -> String {
-            relativize_path_in_line(&s, &cwd_cap)
-        })
-        .map_err(|e| e.to_string())?;
-        let strip_fn = Function::new(js.clone(), |s: String| -> String { strip_ansi(&s) })
-            .map_err(|e| e.to_string())?;
-        let truncate_fn = Function::new(js.clone(), |s: String, max_chars: usize| -> String {
-            truncate_head_tail(&s, max_chars).0
-        })
-        .map_err(|e| e.to_string())?;
-        let chunks_fn = Function::new(
-            js.clone(),
-            |entries_json: String, total_lines: usize, max_chars: usize| -> String {
-                let items = parse_chunk_entries_json(&entries_json);
-                let (text, truncated) = format_hunks(&items, total_lines, max_chars);
-                json!({ "text": text, "truncated": truncated }).to_string()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        lsh_obj
-            .set("relpath", relpath_fn)
-            .map_err(|e| e.to_string())?;
-        lsh_obj
-            .set("stripAnsi", strip_fn)
-            .map_err(|e| e.to_string())?;
-        lsh_obj
-            .set("truncate", truncate_fn)
-            .map_err(|e| e.to_string())?;
-        lsh_obj
-            .set("__formatChunksJson", chunks_fn)
-            .map_err(|e| e.to_string())?;
-        globals.set("lsh", lsh_obj).map_err(|e| e.to_string())?;
-        let _: JsValue = js
-            .eval(b"lsh.formatChunks = function(entries, total, maxChars) { return JSON.parse(lsh.__formatChunksJson(JSON.stringify(entries || []), total || 0, maxChars || 0)); };")
-            .map_err(|e| e.to_string())?;
+        lsh_obj.set("relpath", Function::new(js.clone(), move |s: String| relativize_path_in_line(&s, &cwd_cap)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        lsh_obj.set("stripAnsi", Function::new(js.clone(), |s: String| strip_ansi(&s)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        lsh_obj.set("truncate", Function::new(js.clone(), |s: String, m: usize| truncate_head_tail(&s, m).0).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        lsh_obj.set("__formatChunksJson", Function::new(js.clone(), |ej: String, t: usize, m: usize| {
+            let (text, truncated) = format_hunks(&parse_chunk_entries_json(&ej), t, m);
+            json!({ "text": text, "truncated": truncated }).to_string()
+        }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        lsh_obj.set("__grepJson", Function::new(js.clone(), |lj: String, pat: String, oj: String| {
+            js_host_grep_json(&lj, &pat, &oj)
+        }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        g.set("lsh", lsh_obj).map_err(|e| e.to_string())?;
+        let _: JsValue = js.eval(b"lsh.formatChunks=function(e,t,m){return JSON.parse(lsh.__formatChunksJson(JSON.stringify(e||[]),t||0,m||0));};lsh.grep=function(inp,pat,opts){var o=typeof opts==='number'?{context:opts}:(opts||{});var p=pat;if(pat instanceof RegExp){p=pat.source;if(pat.ignoreCase&&o.ignoreCase===undefined&&o.i===undefined){o=Object.assign({},o,{ignoreCase:true});}}return JSON.parse(lsh.__grepJson(JSON.stringify(inp==null?'':inp),String(p||''),JSON.stringify(o)));};").map_err(|e| e.to_string())?;
+        g.set("__lsh_ctx_json", json!({ "cmd": input.cmd, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
 
-        // Pass ctx via JSON.parse so strings/arrays are cleanly marshaled
-        let ctx_json = json!({
-            "cmd": input.cmd,
-            "stdout": input.stdout,
-            "stderr": input.stderr,
-            "combined": input.combined,
-            "lines": input.lines,
-            "cwd": input.cwd,
-            "exit_code": input.exit_code,
-            "duration_ms": input.duration_ms,
-            "builtin": input.builtin,
-            "max_chars": input.max_chars,
-        })
-        .to_string();
-        globals
-            .set("__lsh_ctx_json", ctx_json)
-            .map_err(|e| e.to_string())?;
-
-        // Evaluate filter script and run match(ctx) -> filter(ctx)
         let runner = format!(
-            "{source}\n\
-            (function() {{\n\
-              const __ctx = JSON.parse(__lsh_ctx_json);\n\
-              if (typeof match !== 'function' || typeof filter !== 'function') return null;\n\
-              if (!match(__ctx)) return null;\n\
-              const __res = filter(__ctx);\n\
-              if (__res === null || __res === undefined) return null;\n\
-              if (typeof __res === 'string') return JSON.stringify({{ text: __res, summary: '', truncated: false }});\n\
-              return JSON.stringify({{ text: String(__res.text ?? ''), summary: String(__res.summary ?? ''), truncated: Boolean(__res.truncated) }});\n\
-            }})();"
+            "(function(){{\n{source}\nconst __ctx=JSON.parse(__lsh_ctx_json);if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
         );
-
         let val: JsValue = js.eval(runner.as_bytes()).map_err(|e| {
-            if Instant::now() >= deadline {
-                format!("filter '{}' timed out after {}ms", name, timeout_ms)
-            } else {
-                format!("filter '{}' error: {}", name, e)
-            }
+            if Instant::now() >= deadline { format!("filter '{}' timed out after {}ms", name, timeout_ms) } else { format!("filter '{}' error: {}", name, e) }
         })?;
-
-        if val.is_null() || val.is_undefined() {
-            return Ok(None);
-        }
-        let s = val
-            .as_string()
-            .and_then(|st| st.to_string().ok())
-            .unwrap_or_default();
-        if s.is_empty() {
-            return Ok(None);
-        }
-        let parsed: Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
-        let text = parsed
-            .get("text")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let summary = parsed
-            .get("summary")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let truncated = parsed
-            .get("truncated")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let s = val.as_string().and_then(|st| st.to_string().ok()).unwrap_or_default();
+        if s.is_empty() { return Ok(None); }
+        let p: Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
         Ok(Some(JsFilterOutput {
-            filter_name: name.to_string(),
-            text,
-            summary,
-            truncated,
+            filter_name: name.into(),
+            text: p.get("text").and_then(|v| v.as_str()).unwrap_or("").into(),
+            summary: p.get("summary").and_then(|v| v.as_str()).unwrap_or("").into(),
+            truncated: p.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false),
         }))
-    });
-
-    match result {
-        Ok(opt) => Ok(opt),
-        Err(msg) => Err(ApiError::internal(msg)),
-    }
+    }).map_err(ApiError::internal)
 }
 
-#[derive(Debug, Clone)]
-pub struct JsFilterEntry {
-    pub name: String,
-    pub source: String,
-    pub priority: i64,
-    pub tier: u8, // 0 = workspace, 1 = user, 2 = bundled (<exe_dir>/filters)
-}
-
-/// Extract static numeric priority from a JS filter script (defaults to 0).
-/// Recognizes `const priority = N`, `var priority = N`, `let priority = N`,
-/// `priority = -Infinity`, or `// @priority N`.
 pub fn parse_js_filter_priority(source: &str) -> i64 {
-    for raw in source.lines().take(24) {
-        let line = raw.trim();
-        if let Some(rest) = line.strip_prefix("//") {
-            let r = rest.trim();
-            if let Some(after) = r.strip_prefix("@priority") {
-                let val = after.trim().trim_start_matches(':').trim();
-                if val.eq_ignore_ascii_case("-infinity") {
-                    return i64::MIN;
-                }
-                if let Ok(n) = val.parse::<i64>() {
-                    return n;
-                }
-            }
-            continue;
-        }
-        let cleaned = line.strip_prefix("export ").unwrap_or(line).trim();
-        let after_decl = cleaned
-            .strip_prefix("const ")
-            .or_else(|| cleaned.strip_prefix("let "))
-            .or_else(|| cleaned.strip_prefix("var "))
-            .unwrap_or(cleaned)
-            .trim();
-        if let Some(rest) = after_decl.strip_prefix("priority") {
-            let r = rest.trim();
-            if let Some(eq) = r.strip_prefix('=') {
-                let val = eq
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .split("//")
-                    .next()
-                    .unwrap_or("")
-                    .trim();
-                if val.eq_ignore_ascii_case("-infinity") {
-                    return i64::MIN;
-                }
-                if let Ok(n) = val.parse::<i64>() {
-                    return n;
-                }
-            }
+    let mut in_block = false;
+    for raw in source.lines().take(32) {
+        let mut line = raw.trim();
+        if in_block { if let Some((_, r)) = line.split_once("*/") { in_block = false; line = r.trim(); } else { continue; } }
+        if let Some((_, a)) = line.split_once("/*") { if !a.contains("*/") { in_block = true; } continue; }
+        let val = line.strip_prefix("//").and_then(|r| r.trim().strip_prefix("@priority")).map(|a| a.trim().trim_start_matches(':').trim())
+            .or_else(|| {
+                let d = line.strip_prefix("export ").unwrap_or(line).trim();
+                let d = d.strip_prefix("const ").or_else(|| d.strip_prefix("let ")).or_else(|| d.strip_prefix("var ")).unwrap_or(d).trim();
+                d.strip_prefix("priority").and_then(|r| r.trim().strip_prefix('=')).map(|e| e.split(';').next().unwrap_or("").split("//").next().unwrap_or("").trim())
+            });
+        if let Some(v) = val {
+            if v.eq_ignore_ascii_case("-infinity") { return i64::MIN; }
+            if v.eq_ignore_ascii_case("infinity") || v.eq_ignore_ascii_case("+infinity") { return i64::MAX; }
+            if let Ok(n) = v.parse::<i64>() { return n; }
         }
     }
     0
 }
 
-/// Collect all candidate JS filters into a single chain sorted by:
-/// 1. `priority` descending (higher runs first; default 0; builtin.js = -999999; default.js = -1000000)
-/// 2. `tier` ascending (workspace `.lsh/filters/*.js` > user `~/.lsh/filters/*.js` > embedded)
-/// 3. `name` ascending
-/// Higher-tier scripts run BEFORE lower-tier scripts of the same filename, while keeping embedded
-/// scripts in the chain so a broken/null-returning user script safely falls back to the built-in one.
 pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
-    let mut out: Vec<JsFilterEntry> = Vec::new();
-
-    let mut load_dir = |dir: PathBuf, tier: u8| {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return;
-        };
-        let mut files: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("js"))
-            .collect();
+    let mut out = Vec::new();
+    let mut load = |dir: PathBuf, tier: u8| {
+        let Ok(rd) = fs::read_dir(&dir) else { return };
+        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("js")).collect();
         files.sort();
         for f in files {
-            let name = f
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
             if let Ok(src) = fs::read_to_string(&f) {
+                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let priority = parse_js_filter_priority(&src);
-                out.push(JsFilterEntry {
-                    name,
-                    source: src,
-                    priority,
-                    tier,
-                });
+                out.push(JsFilterEntry { name, source: src, priority, tier });
             }
         }
     };
-
-    load_dir(cwd.join(".lsh").join("filters"), 0);
-    if let Some(h) = home_dir() {
-        load_dir(h.join(".lsh").join("filters"), 1);
+    load(cwd.join(".lsh").join("filters"), 0);
+    if let Some(h) = home_dir() { load(h.join(".lsh").join("filters"), 1); }
+    for &(name, src) in EMBEDDED_JS_FILTERS {
+        out.push(JsFilterEntry { name: name.into(), source: src.into(), priority: parse_js_filter_priority(src), tier: 2 });
     }
-    for (name, src) in EMBEDDED_JS_FILTERS {
-        let priority = parse_js_filter_priority(src);
-        out.push(JsFilterEntry {
-            name: (*name).to_string(),
-            source: (*src).to_string(),
-            priority,
-            tier: 2,
-        });
-    }
-
-    out.sort_by(|a, b| {
-        b.priority
-            .cmp(&a.priority)
-            .then_with(|| a.tier.cmp(&b.tier))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    out.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.tier.cmp(&b.tier)).then_with(|| a.name.cmp(&b.name)));
     out
 }
 
-/// Evaluate a batch of trusted embedded filters in a single shared QuickJS runtime for low latency.
-fn eval_js_filter_batch(
-    entries: &[&JsFilterEntry],
-    input: &JsFilterInput,
-    timeout_ms: u64,
-) -> Option<JsFilterOutput> {
-    if entries.is_empty() {
-        return None;
-    }
-    let rt = Runtime::new().ok()?;
-    rt.set_memory_limit(16 * 1024 * 1024);
-    rt.set_max_stack_size(512 * 1024);
-    let budget = Duration::from_millis((timeout_ms * entries.len() as u64).max(50));
-    let deadline = Instant::now() + budget;
-    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
-
-    let ctx = Context::full(&rt).ok()?;
-    let cwd_for_rel = input.cwd.clone();
-
-    ctx.with(|js| {
-        let globals = js.globals();
-        let lsh_obj = Object::new(js.clone()).ok()?;
-        let cwd_cap = cwd_for_rel.clone();
-        let relpath_fn = Function::new(js.clone(), move |s: String| -> String {
-            relativize_path_in_line(&s, &cwd_cap)
-        })
-        .ok()?;
-        let strip_fn = Function::new(js.clone(), |s: String| -> String { strip_ansi(&s) }).ok()?;
-        let truncate_fn = Function::new(js.clone(), |s: String, max_chars: usize| -> String {
-            truncate_head_tail(&s, max_chars).0
-        })
-        .ok()?;
-        let chunks_fn = Function::new(
-            js.clone(),
-            |entries_json: String, total_lines: usize, max_chars: usize| -> String {
-                let items = parse_chunk_entries_json(&entries_json);
-                let (text, truncated) = format_hunks(&items, total_lines, max_chars);
-                json!({ "text": text, "truncated": truncated }).to_string()
-            },
-        )
-        .ok()?;
-        lsh_obj.set("relpath", relpath_fn).ok()?;
-        lsh_obj.set("stripAnsi", strip_fn).ok()?;
-        lsh_obj.set("truncate", truncate_fn).ok()?;
-        lsh_obj.set("__formatChunksJson", chunks_fn).ok()?;
-        globals.set("lsh", lsh_obj).ok()?;
-        let _: JsValue = js
-            .eval(b"lsh.formatChunks = function(entries, total, maxChars) { return JSON.parse(lsh.__formatChunksJson(JSON.stringify(entries || []), total || 0, maxChars || 0)); };")
-            .ok()?;
-
-        let ctx_json = json!({
-            "cmd": input.cmd,
-            "stdout": input.stdout,
-            "stderr": input.stderr,
-            "combined": input.combined,
-            "lines": input.lines,
-            "cwd": input.cwd,
-            "exit_code": input.exit_code,
-            "duration_ms": input.duration_ms,
-            "builtin": input.builtin,
-            "max_chars": input.max_chars,
-        })
-        .to_string();
-        globals.set("__lsh_ctx_json", ctx_json).ok()?;
-        let _: JsValue = js.eval(b"const __ctx = JSON.parse(__lsh_ctx_json);").ok()?;
-
-        for entry in entries {
-            let runner = format!(
-                "(function() {{\n{}\n\
-                  if (typeof match !== 'function' || typeof filter !== 'function') return null;\n\
-                  if (!match(__ctx)) return null;\n\
-                  const __res = filter(__ctx);\n\
-                  if (__res === null || __res === undefined) return null;\n\
-                  if (typeof __res === 'string') return JSON.stringify({{ text: __res, summary: '', truncated: false }});\n\
-                  return JSON.stringify({{ text: String(__res.text ?? ''), summary: String(__res.summary ?? ''), truncated: Boolean(__res.truncated) }});\n\
-                }})();",
-                entry.source
-            );
-            let Ok(val) = js.eval::<JsValue, _>(runner.as_bytes()) else {
-                continue;
-            };
-            if val.is_null() || val.is_undefined() {
-                continue;
-            }
-            let s = val
-                .as_string()
-                .and_then(|st| st.to_string().ok())
-                .unwrap_or_default();
-            if s.is_empty() {
-                continue;
-            }
-            if let Ok(parsed) = serde_json::from_str::<Value>(&s) {
-                return Some(JsFilterOutput {
-                    filter_name: entry.name.clone(),
-                    text: parsed
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    summary: parsed
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    truncated: parsed
-                        .get("truncated")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                });
-            }
-        }
-        None
-    })
+// Native Rust Fast-Path for ALL 10 Embedded Filters (~0.02ms, zero QuickJS boot)
+struct RuleSpec {
+    name: &'static str, cmd_re: &'static str, noise_re: Option<&'static str>,
+    ok_re: &'static str, ok_lbl: &'static str, ok_tail: usize,
+    err_re: &'static str, err_ctx: (usize, usize), err_cap: usize, err_lbl: &'static str,
 }
 
-/// Priority-ordered First-Match-Wins QuickJS filter chain.
-/// Contiguous embedded scripts share a single QuickJS runtime for speed; external user scripts
-/// run in isolated sandboxes with a strict 50ms timeout so a faulty user script never breaks the chain.
+const LANG_RULES: &[RuleSpec] = &[
+    RuleSpec { name: "cargo.js", cmd_re: r"(?i)(?:^|[\s/\\])cargo(?:\.exe)?\s+(?:\+\S+\s+)?(?:build|test|check|clippy|run|nextest)(?:\s|$)", noise_re: Some(r"^\s*(?:Compiling|Downloading|Downloaded|Checking|Fresh)\s+"), ok_re: r"(?i)^\s*(?:Finished|test result:|running \d+ test)", ok_lbl: "cargo OK", ok_tail: 6, err_re: r"^(?:error(?:\[[A-Z0-9]+\])?:|panicked at|thread '.*' panicked at|test .* FAILED$)|^\s*-->\s+", err_ctx: (1, 3), err_cap: 60, err_lbl: "cargo failed" },
+    RuleSpec { name: "cpp.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:cmake|ninja|make|g\+\+|clang\+\+|gcc|clang)(?:\.exe)?(?:\s|$)", noise_re: Some(r"^\[\d+/\d+\]\s+Building\s+|^--\s+(?:Check for|Detecting|Found)\s+"), ok_re: r"(?i)Built target|Configuring done|Generating done|Nothing to be done", ok_lbl: "c/c++ build OK", ok_tail: 6, err_re: r"(?i)^.+?:\d+:(?:\d+:)?\s*(?:fatal )?error:|undefined reference|ld returned \d+ exit|CMake Error", err_ctx: (1, 2), err_cap: 60, err_lbl: "c/c++ build failed" },
+    RuleSpec { name: "go.js", cmd_re: r"(?i)(?:^|[\s/\\])go(?:\.exe)?\s+(?:build|test|vet|run)(?:\s|$)", noise_re: Some(r"^go: downloading "), ok_re: r"^(?:ok\s+\S+|PASS$|\?\s+\S+\s+\[no test files\])", ok_lbl: "go OK", ok_tail: 6, err_re: r"(?i)^(?:---\s+FAIL:|#\s+\S+|FAIL\s+\S+|panic:|.+?:\d+:(?:\d+:)?\s+)|\bfail\b|\berror\b", err_ctx: (0, 2), err_cap: 60, err_lbl: "go failed" },
+    RuleSpec { name: "jvm.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:mvn|mvnw|gradle|gradlew)(?:\.cmd|\.bat)?(?:\s|$)", noise_re: Some(r"^\[INFO\]\s+(?:Downloading|Downloaded)|^>\s+Task\s+:\S+\s+(?:UP-TO-DATE|FROM-CACHE)"), ok_re: r"(?i)BUILD SUCCESS|Tests run:", ok_lbl: "jvm build OK", ok_tail: 6, err_re: r"^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+", err_ctx: (0, 0), err_cap: 60, err_lbl: "jvm build failed" },
+    RuleSpec { name: "node.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:tsc|jest|vitest|(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:test|build)|(?:vite|next)\s+build)(?:\s|$)", noise_re: Some(r"(?i)^\s*>\s+|^\s*RUNS\s+|^\s*✓\s+|^added \d+ packages|^npm warn"), ok_re: r"(?i)^\s*(?:Test Files|Tests|Test Suites|Time:|built in|compiled successfully)", ok_lbl: "node/ts OK", ok_tail: 5, err_re: r"(?i)error TS\d+:|^\s*FAIL\s+|^\s*●\s+|AssertionError:|SyntaxError:|TypeError:|ReferenceError:|Module not found|Found \d+ errors?", err_ctx: (0, 1), err_cap: 60, err_lbl: "node/ts failed" },
+    RuleSpec { name: "powershell.js", cmd_re: r"(?i)^\s*(?:&?\s*['\x22]?(?:[^\s'\x22]*[/\\])?(?:pwsh|powershell)(?:\.exe)?['\x22]?(?:\s|$)|(?:[^\s]*[/\\]|\.[/\\])?[^\s]+\.ps1(?:\s|$))", noise_re: None, ok_re: r"(?i)Tests completed|Passed:\s*\d+|Failed:\s*0|\[\+\]", ok_lbl: "pwsh OK", ok_tail: 6, err_re: r"(?i)^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|\bthrow\b|\berror\b", err_ctx: (1, 3), err_cap: 50, err_lbl: "pwsh failed" },
+    RuleSpec { name: "python.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:pytest(?:\.exe)?|python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+-m\s+(?:pytest|unittest))(?:\s|$)", noise_re: Some(r"(?i)^(?:platform |cachedir:|rootdir:|plugins:|collecting \.\.\.)"), ok_re: r"(?i)={3,}\s+.*(?:passed|skipped|xfailed).*={3,}|^Ran \d+ test|^OK$", ok_lbl: "python tests OK", ok_tail: 5, err_re: r#"^(?:_{3,}|={3,}\s*(?:FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)"#, err_ctx: (0, 0), err_cap: 60, err_lbl: "python tests failed" },
+];
+
+struct CompiledRule { spec: &'static RuleSpec, cmd: Regex, noise: Option<Regex>, ok: Regex, err: Regex }
+fn compiled_rules() -> &'static [CompiledRule] {
+    static R: OnceLock<Vec<CompiledRule>> = OnceLock::new();
+    R.get_or_init(|| LANG_RULES.iter().map(|s| CompiledRule { spec: s, cmd: Regex::new(s.cmd_re).unwrap(), noise: s.noise_re.map(|p| Regex::new(p).unwrap()), ok: Regex::new(s.ok_re).unwrap(), err: Regex::new(s.err_re).unwrap() }).collect())
+}
+
+fn extract_windowed(entries: &[(usize, String)], re: &Regex, before: usize, after: usize) -> Vec<(usize, String)> {
+    let mut keep = vec![false; entries.len()];
+    for (i, (_, l)) in entries.iter().enumerate() {
+        if re.is_match(l) { for s in &mut keep[i.saturating_sub(before)..=(i + after).min(entries.len() - 1)] { *s = true; } }
+    }
+    entries.iter().enumerate().filter(|(i, _)| keep[*i]).map(|(_, e)| e.clone()).collect()
+}
+
+fn eval_embedded_native(name: &str, input: &JsFilterInput) -> Option<JsFilterOutput> {
+    if name == "builtin.js" {
+        if !input.builtin { return None; }
+        let trunc = input.max_chars > 0 && input.combined.len() > input.max_chars && input.combined.chars().count() > input.max_chars;
+        let text = if trunc { truncate_head_tail(&input.combined, input.max_chars).0 } else { input.combined.clone() };
+        return Some(JsFilterOutput { filter_name: "builtin.js".into(), text, summary: String::new(), truncated: trunc });
+    }
+    if name == "default.js" { return Some(eval_native_default(input)); }
+    if input.builtin { return None; }
+    if name == "dotnet.js" { return eval_native_dotnet(input); }
+
+    let rule = compiled_rules().iter().find(|r| r.spec.name == name)?;
+    if !rule.cmd.is_match(&input.cmd) { return None; }
+    let total = input.lines.len();
+    let entries: Vec<(usize, String)> = input.lines.iter().enumerate()
+        .map(|(i, l)| (i + 1, relativize_path_in_line(l, &input.cwd)))
+        .filter(|(_, l)| rule.noise.as_ref().is_none_or(|re| !re.is_match(l)))
+        .collect();
+    if input.exit_code == 0 {
+        let sum: Vec<_> = entries.iter().filter(|(_, l)| rule.ok.is_match(l.trim())).cloned().collect();
+        if !sum.is_empty() {
+            let slice = if matches!(name, "cpp.js" | "jvm.js" | "powershell.js") && sum.len() > 6 { &sum[sum.len() - 6..] } else { &sum[..] };
+            let (text, truncated) = format_hunks(slice, total, input.max_chars);
+            let summary = slice.last().map(|(_, l)| l.replace("===", "").trim().to_string()).unwrap_or_default();
+            return Some(JsFilterOutput { filter_name: name.into(), text, summary, truncated });
+        }
+        let non_empty: Vec<_> = entries.into_iter().filter(|(_, l)| !l.trim().is_empty()).collect();
+        if name == "powershell.js" && non_empty.len() <= 12 { return None; }
+        if name == "go.js" && non_empty.is_empty() { return Some(JsFilterOutput { filter_name: name.into(), text: "OK".into(), summary: "go OK".into(), truncated: false }); }
+        let (text, truncated) = format_hunks(&non_empty[non_empty.len().saturating_sub(rule.spec.ok_tail)..], total, input.max_chars);
+        return Some(JsFilterOutput { filter_name: name.into(), text, summary: rule.spec.ok_lbl.into(), truncated });
+    }
+    let kept = extract_windowed(&entries, &rule.err, rule.spec.err_ctx.0, rule.spec.err_ctx.1);
+    if name == "powershell.js" && kept.is_empty() { return None; }
+    let final_e = if kept.is_empty() { &entries[entries.len().saturating_sub(25)..] } else { &kept[..kept.len().min(rule.spec.err_cap)] };
+    let (text, truncated) = format_hunks(final_e, total, input.max_chars);
+    Some(JsFilterOutput { filter_name: name.into(), text, summary: format!("{} (exit={})", rule.spec.err_lbl, input.exit_code), truncated })
+}
+
+fn eval_native_dotnet(input: &JsFilterInput) -> Option<JsFilterOutput> {
+    static RES: OnceLock<(Regex, Regex, Regex, Regex, Regex, Regex)> = OnceLock::new();
+    let (cmd_re, noise_re, w1, w2, sum_re, err_re) = RES.get_or_init(|| (
+        Regex::new(r"(?i)(?:^|[\s/\\])(?:dotnet(?:\.exe)?\s+(?:build|test|publish|restore)|msbuild(?:\.exe)?)(?:\s|$)").unwrap(),
+        Regex::new(r"(?i)Determining projects to restore|All projects are up-to-date for restore|You are using a preview version of \.NET|^\s*Restore complete|正在确定要还原的项目|所有项目均是最新的，无法还原|还原完成").unwrap(),
+        Regex::new(r"(?i)^(.+?)\((\d+)(?:,\d+)?\):\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:").unwrap(),
+        Regex::new(r"(?i)^(.+?)\s*:\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:").unwrap(),
+        Regex::new(r"(?i)^(?:Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|生成成功|已通过!|测试运行成功|已用时间|总计:|通过:|失败:)").unwrap(),
+        Regex::new(r"(?i)(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|失败)\s+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:").unwrap(),
+    ));
+    if !cmd_re.is_match(&input.cmd) { return None; }
+    let (mut order, mut counts, mut first, mut out) = (Vec::new(), HashMap::<String, usize>::new(), HashMap::<String, String>::new(), Vec::new());
+    for (i, raw) in input.lines.iter().enumerate() {
+        let line = relativize_path_in_line(raw, &input.cwd);
+        if noise_re.is_match(&line) { continue; }
+        let wm = w1.captures(&line).map(|c| (c[3].to_ascii_uppercase(), format!("{}:{}", &c[1], &c[2])))
+            .or_else(|| w2.captures(&line).map(|c| (c[2].to_ascii_uppercase(), c[1].trim().to_string())));
+        if let Some((code, loc)) = wm {
+            if !counts.contains_key(&code) { order.push(code.clone()); first.insert(code.clone(), loc); }
+            *counts.entry(code).or_insert(0) += 1;
+            continue;
+        }
+        out.push((i + 1, line));
+    }
+    let mut final_e = if input.exit_code == 0 {
+        let mut s: Vec<_> = out.iter().filter(|(_, l)| sum_re.is_match(l.trim())).cloned().collect();
+        if s.is_empty() { let ne: Vec<_> = out.into_iter().filter(|(_, l)| !l.trim().is_empty()).collect(); s.extend_from_slice(&ne[ne.len().saturating_sub(5)..]); }
+        s
+    } else {
+        let kept = extract_windowed(&out, err_re, 1, 2);
+        if kept.is_empty() { out[out.len().saturating_sub(20)..].to_vec() } else { kept[..kept.len().min(50)].to_vec() }
+    };
+    let summary = if input.exit_code == 0 {
+        final_e.first().map(|(_, l)| l.trim().to_string()).unwrap_or_else(|| format!("dotnet OK ({} warn codes)", counts.len()))
+    } else { format!("dotnet failed (exit={})", input.exit_code) };
+    for code in &order { final_e.push((0, format!("warning {} x {} (first: {})", code, counts[code], first[code]))); }
+    let (text, truncated) = format_hunks(&final_e, input.lines.len(), input.max_chars);
+    Some(JsFilterOutput { filter_name: "dotnet.js".into(), text, summary, truncated })
+}
+
+fn eval_native_default(input: &JsFilterInput) -> JsFilterOutput {
+    static RES: OnceLock<(Regex, Regex)> = OnceLock::new();
+    let (diag_re, warn_re) = RES.get_or_init(|| (
+        Regex::new(r"(?i)^.+?:\d+(?::\d+)?:\s*(?:error|fatal|warning)|^(?:error|fatal|panic|traceback|exception|fail(?:ed)?)\b|\b(?:CS\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b").unwrap(),
+        Regex::new(r"(?i)\bwarning(?:\s+[A-Z0-9]+)?\s*:").unwrap(),
+    ));
+    let (mut deduped, mut prev, mut rc, mut blanks) = (Vec::with_capacity(input.lines.len()), None::<String>, 0usize, 0usize);
+    let flush = |out: &mut Vec<(usize, String)>, rc: &mut usize| { if *rc > 0 { out.push((0, format!("  ... (repeated {} more times)", *rc))); *rc = 0; } };
+    for (i, raw) in input.lines.iter().enumerate() {
+        let line = relativize_path_in_line(raw, &input.cwd);
+        if line.trim().is_empty() { flush(&mut deduped, &mut rc); blanks += 1; if blanks <= 1 { deduped.push((i + 1, String::new())); } prev = Some(String::new()); continue; }
+        blanks = 0;
+        if prev.as_deref() == Some(line.as_str()) { rc += 1; continue; }
+        flush(&mut deduped, &mut rc);
+        prev = Some(line.clone());
+        deduped.push((i + 1, line));
+    }
+    flush(&mut deduped, &mut rc);
+
+    let entries = if input.exit_code != 0 {
+        let kept = extract_windowed(&deduped, diag_re, 1, 2);
+        if kept.is_empty() { deduped } else { kept }
+    } else {
+        let (mut counts, mut non_warn, mut total_w) = (HashMap::<String, usize>::new(), Vec::new(), 0usize);
+        for (n, l) in &deduped {
+            if warn_re.is_match(l) {
+                total_w += 1;
+                *counts.entry(l.rsplit_once(':').map(|(_, r)| r).unwrap_or(l).trim().chars().take(80).collect()).or_insert(0) += 1;
+            } else { non_warn.push((*n, l.clone())); }
+        }
+        if total_w > 6 { non_warn.push((0, format!("[aggregated {} warnings across {} distinct types]", total_w, counts.len()))); non_warn } else { deduped }
+    };
+    let (text, truncated) = format_hunks(&entries, input.lines.len(), input.max_chars);
+    let dur = format_duration_ms(input.duration_ms);
+    let summary = if input.exit_code == 0 { format!("OK ({}L, {})", entries.len(), dur) } else { format!("exit={} ({}L, {})", input.exit_code, entries.len(), dur) };
+    JsFilterOutput { filter_name: "default.js".into(), text, summary, truncated }
+}
+
 pub fn run_js_filters(input: &JsFilterInput, cwd: &Path) -> Option<JsFilterOutput> {
-    let filters = collect_js_filters(cwd);
-    let mut i = 0;
-    while i < filters.len() {
-        if filters[i].tier == 2 {
-            let start = i;
-            while i < filters.len() && filters[i].tier == 2 {
-                i += 1;
-            }
-            let slice: Vec<&JsFilterEntry> = filters[start..i].iter().collect();
-            if let Some(res) = eval_js_filter_batch(&slice, input, DEFAULT_JS_FILTER_TIMEOUT_MS) {
-                return Some(res);
-            }
-        } else {
-            let f = &filters[i];
-            if let Ok(Some(res)) =
-                eval_single_js_filter(&f.name, &f.source, input, DEFAULT_JS_FILTER_TIMEOUT_MS)
-            {
-                return Some(res);
-            }
-            i += 1;
+    if !has_custom_js_filters(cwd) {
+        return EMBEDDED_JS_FILTERS.iter().find_map(|(name, _)| eval_embedded_native(name, input));
+    }
+    for f in collect_js_filters(cwd) {
+        if f.tier == 2 {
+            if let Some(res) = eval_embedded_native(&f.name, input) { return Some(res); }
+        } else if let Ok(Some(res)) = eval_single_js_filter(&f.name, &f.source, input, DEFAULT_JS_FILTER_TIMEOUT_MS) {
+            return Some(res);
         }
     }
     None
 }
 
-/// `lsh filter test <script.js> --cmd "<cmd>" [--exit N] [--input <file>]`
-pub fn cmd_filter_test(
-    script_path: &Path,
-    cmd: &str,
-    exit_code: i32,
-    raw_input: &str,
-    cwd: &Path,
-) -> Result<(String, Value), ApiError> {
-    let src = fs::read_to_string(script_path).map_err(|e| {
-        ApiError::not_found(format!(
-            "cannot read filter script '{}': {}",
-            script_path.display(),
-            e
-        ))
-    })?;
-    let name = script_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "custom.js".to_string());
-    let cleaned = strip_ansi(raw_input);
-    let lines: Vec<String> = cleaned.lines().map(|l| l.to_string()).collect();
-    let input = JsFilterInput {
-        cmd: cmd.to_string(),
-        stdout: cleaned.clone(),
-        stderr: String::new(),
-        combined: cleaned,
-        lines,
-        cwd: cwd.display().to_string(),
-        exit_code,
-        duration_ms: 0,
-        builtin: false,
-        max_chars: CLIENT_INLINE_CHARS,
-    };
-    let start = Instant::now();
+pub fn cmd_filter_test(script_path: &Path, cmd: &str, exit_code: i32, raw_input: &str, cwd: &Path) -> Result<(String, Value), ApiError> {
+    let src = fs::read_to_string(script_path).map_err(|e| ApiError::not_found(format!("cannot read filter script '{}': {}", script_path.display(), e)))?;
+    let name = script_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "custom.js".into());
+    let cleaned = normalize_cr_overwrites(&strip_ansi(raw_input));
+    let input = JsFilterInput { cmd: cmd.into(), stdout: cleaned.clone(), stderr: String::new(), lines: cleaned.lines().map(str::to_string).collect(), combined: cleaned, cwd: cwd.display().to_string(), exit_code, duration_ms: 0, builtin: false, max_chars: CLIENT_INLINE_CHARS };
+    let t0 = Instant::now();
     let res = eval_single_js_filter(&name, &src, &input, DEFAULT_JS_FILTER_TIMEOUT_MS)?;
-    let elapsed_ms = start.elapsed().as_millis() as u64;
-    match res {
-        Some(out) => {
-            let display = format!(
-                "[matched: {} ({}ms)] {}\n{}\n",
-                out.filter_name, elapsed_ms, out.summary, out.text
-            );
-            Ok((
-                display,
-                json!({
-                    "matched": true,
-                    "filter": out.filter_name,
-                    "summary": out.summary,
-                    "text": out.text,
-                    "elapsed_ms": elapsed_ms,
-                }),
-            ))
-        }
-        None => {
-            let display = format!("[not matched: {} ({}ms)]\n", name, elapsed_ms);
-            Ok((
-                display,
-                json!({
-                    "matched": false,
-                    "filter": name,
-                    "elapsed_ms": elapsed_ms,
-                }),
-            ))
-        }
-    }
+    let ms = t0.elapsed().as_millis() as u64;
+    Ok(match res {
+        Some(o) => (format!("[matched: {} ({}ms)] {}\n{}\n", o.filter_name, ms, o.summary, o.text), json!({ "matched": true, "filter": o.filter_name, "summary": o.summary, "text": o.text, "elapsed_ms": ms })),
+        None => (format!("[not matched: {} ({}ms)]\n", name, ms), json!({ "matched": false, "filter": name, "elapsed_ms": ms })),
+    })
 }
 
-/// `lsh filter install <script.js> [--local]`
-pub fn cmd_filter_install(
-    script_path: &Path,
-    local: bool,
-    cwd: &Path,
-) -> Result<(String, Value), ApiError> {
-    let src = fs::read_to_string(script_path).map_err(|e| {
-        ApiError::not_found(format!(
-            "cannot read filter script '{}': {}",
-            script_path.display(),
-            e
-        ))
-    })?;
-    let name = script_path
-        .file_name()
-        .ok_or_else(|| ApiError::usage("invalid filter script path"))?
-        .to_string_lossy()
-        .to_string();
-    if !name.ends_with(".js") {
-        return Err(ApiError::usage("filter file must end with .js"));
-    }
-    let dest_dir = if local {
-        cwd.join(".lsh").join("filters")
-    } else {
-        home_dir()
-            .ok_or_else(|| ApiError::internal("cannot determine home directory"))?
-            .join(".lsh")
-            .join("filters")
-    };
+pub fn cmd_filter_install(script_path: &Path, local: bool, cwd: &Path) -> Result<(String, Value), ApiError> {
+    let src = fs::read_to_string(script_path).map_err(|e| ApiError::not_found(format!("cannot read filter script '{}': {}", script_path.display(), e)))?;
+    let name = script_path.file_name().ok_or_else(|| ApiError::usage("invalid filter script path"))?.to_string_lossy().into_owned();
+    if !name.ends_with(".js") { return Err(ApiError::usage("filter file must end with .js")); }
+    let dest_dir = if local { cwd.join(".lsh").join("filters") } else { home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?.join(".lsh").join("filters") };
     fs::create_dir_all(&dest_dir)?;
     let dest = dest_dir.join(&name);
     fs::write(&dest, src.as_bytes())?;
-    let msg = format!("installed filter to {}\n", dest.display());
-    Ok((
-        msg,
-        json!({
-            "installed": true,
-            "name": name,
-            "path": dest.display().to_string(),
-        }),
-    ))
+    Ok((format!("installed filter to {}\n", dest.display()), json!({ "installed": true, "name": name, "path": dest.display().to_string() })))
 }

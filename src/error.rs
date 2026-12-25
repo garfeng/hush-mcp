@@ -12,57 +12,17 @@ pub struct ApiError {
 
 impl ApiError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            details: None,
-        }
+        Self { code: code.into(), message: message.into(), details: None }
     }
-
-    pub fn with_details(
-        code: impl Into<String>,
-        message: impl Into<String>,
-        details: Value,
-    ) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            details: Some(details),
-        }
+    pub fn with_details(code: impl Into<String>, message: impl Into<String>, details: Value) -> Self {
+        Self { code: code.into(), message: message.into(), details: Some(details) }
     }
-
-    pub fn usage(message: impl Into<String>) -> Self {
-        Self::new("USAGE_ERROR", message)
-    }
-
-    pub fn not_found(message: impl Into<String>) -> Self {
-        Self::new("NOT_FOUND", message)
-    }
-
-    pub fn denied(message: impl Into<String>) -> Self {
-        Self::new("ACCESS_DENIED", message)
-    }
-
-    pub fn readonly(message: impl Into<String>) -> Self {
-        Self::new("READONLY", message)
-    }
-
-    pub fn conflict(message: impl Into<String>) -> Self {
-        Self::new("CONFLICT", message)
-    }
-
-    pub fn internal(message: impl Into<String>) -> Self {
-        Self::new("INTERNAL_ERROR", message)
-    }
-}
-
-/// Parse a numeric CLI/DSL flag value strictly, returning `USAGE_ERROR` on invalid input.
-pub fn parse_num_flag<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
-    val.parse::<T>()
-        .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
-}
-
-impl ApiError {
+    pub fn usage(msg: impl Into<String>) -> Self { Self::new("USAGE_ERROR", msg) }
+    pub fn not_found(msg: impl Into<String>) -> Self { Self::new("NOT_FOUND", msg) }
+    pub fn denied(msg: impl Into<String>) -> Self { Self::new("ACCESS_DENIED", msg) }
+    pub fn readonly(msg: impl Into<String>) -> Self { Self::new("READONLY", msg) }
+    pub fn conflict(msg: impl Into<String>) -> Self { Self::new("CONFLICT", msg) }
+    pub fn internal(msg: impl Into<String>) -> Self { Self::new("INTERNAL_ERROR", msg) }
 
     pub fn exit_code(&self) -> i32 {
         match self.code.as_str() {
@@ -76,19 +36,14 @@ impl ApiError {
     }
 
     pub fn to_json_value(&self) -> Value {
-        let mut obj = json!({
-            "error": {
-                "code": self.code,
-                "message": self.message,
-            }
-        });
-        if let Some(d) = &self.details {
-            if let Some(m) = obj.get_mut("error").and_then(|v| v.as_object_mut()) {
-                m.insert("details".to_string(), d.clone());
-            }
-        }
-        obj
+        json!({ "error": self })
     }
+}
+
+/// Parse a numeric CLI/DSL flag value strictly, returning `USAGE_ERROR` on invalid input.
+pub fn parse_num_flag<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
+    val.parse::<T>()
+        .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
 }
 
 impl fmt::Display for ApiError {
@@ -115,20 +70,22 @@ impl From<std::io::Error> for ApiError {
 }
 
 pub fn format_edit_nearby_context(err: &ApiError) -> String {
-    let Some(details) = &err.details else {
+    let Some(details) = err.details.as_ref() else {
         return String::new();
     };
-    let Some(arr) = details.get("nearby_context").and_then(|v| v.as_array()) else {
-        return String::new();
-    };
-    if arr.is_empty() {
-        return String::new();
+    let mut out = String::new();
+    if let Some(arr) = details.get("nearby_context").and_then(|v| v.as_array()) {
+        if !arr.is_empty() {
+            out.push_str("nearby lines:\n");
+            for item in arr {
+                let ln = item.get("line_number").and_then(|v| v.as_i64()).unwrap_or(0);
+                let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                out.push_str(&format!("  {}|{}\n", ln, text));
+            }
+        }
     }
-    let mut out = String::from("nearby lines:\n");
-    for item in arr {
-        let ln = item.get("line_number").and_then(|v| v.as_i64()).unwrap_or(0);
-        let text = item.get("text").and_then(|v| v.as_str()).unwrap_or("");
-        out.push_str(&format!("  {}|{}\n", ln, text));
+    if let Some(hint) = details.get("hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("hint: {}\n", hint));
     }
     out.trim_end_matches('\n').to_string()
 }

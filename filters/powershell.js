@@ -20,19 +20,8 @@ function filter(ctx) {
     return { text: r.text, summary: `pwsh OK (${nonEmpty.length}L -> 6L)`, truncated: Boolean(r.truncated) };
   }
 
-  const kept = [];
-  const include = new Array(entries.length).fill(false);
-  for (let i = 0; i < entries.length; i++) {
-    if (/^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|\bthrow\b|\berror\b/i.test(entries[i][1])) {
-      for (let j = Math.max(0, i - 1); j <= Math.min(entries.length - 1, i + 3); j++) {
-        include[j] = true;
-      }
-    }
-  }
-  for (let i = 0; i < entries.length; i++) {
-    if (include[i]) kept.push(entries[i]);
-  }
-  if (kept.length === 0) return null;
-  const r = lsh.formatChunks(kept.slice(0, 50), total, ctx.max_chars || 0);
+  const g = lsh.grep(entries, /^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|\bthrow\b|\berror\b/i, { before: 1, after: 3 });
+  if (g.count === 0) return null;
+  const r = lsh.formatChunks(g.matches.slice(0, 50), total, ctx.max_chars || 0);
   return { text: r.text, summary: `pwsh failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

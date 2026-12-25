@@ -1,4 +1,5 @@
 target/
 dist/
+.lsh/
 *.exe
 *.test

@@ -1,6 +1,5 @@
-use lsh::batch::execute_batch;
+use lsh::batch::{execute_batch, execute_batch_opts};
 use lsh::batch_dsl::parse_batch_input;
-use lsh::check::{run_check_cases, CheckCase};
 use lsh::ctx::build_workspace_ctx;
 use lsh::denoise::{denoise_command_output, normalize_cr_overwrites, strip_ansi};
 use lsh::fs_ops::{
@@ -591,24 +590,21 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert_eq!(lsh::stats::format_bytes(3 * 1024 * 1024), "3.00 MB");
     assert_eq!(lsh::stats::format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
 
-    let cases = vec![
-        CheckCase {
-            label: "pass_case".into(),
-            command: "git --version".into(),
-        },
-        CheckCase {
-            label: "fail_case".into(),
-            command: "git --definitely-not-a-real-git-flag-xyz".into(),
-        },
-    ];
-    let (chk_txt, chk_json, all_passed) = run_check_cases(&ctx, &cases).unwrap();
+    let (chk_txt, chk_json, all_passed) = execute_batch_opts(
+        &ctx,
+        "@run git --version\n@run git --definitely-not-a-real-git-flag-xyz",
+        true,
+        None,
+    )
+    .unwrap();
     assert!(!all_passed);
-    assert!(chk_txt.contains("pass_case"));
     assert_eq!(chk_json["ok"], json!(false));
-    let case_arr = chk_json["cases"].as_array().unwrap();
-    assert_eq!(case_arr.len(), 2);
-    assert_eq!(case_arr[0]["ok"], json!(true));
-    assert_eq!(case_arr[1]["ok"], json!(false));
+    assert_eq!(chk_json["async"], json!(true));
+    let res_arr = chk_json["results"].as_array().unwrap();
+    assert_eq!(res_arr.len(), 2);
+    assert_eq!(res_arr[0]["ok"], json!(true));
+    assert_eq!(res_arr[1]["ok"], json!(false));
+    assert!(chk_txt.contains("[1]") && chk_txt.contains("[2]"));
 
     let cmd_str = build_command_string(&["echo".into(), "hello world".into()], "sh");
     assert!(cmd_str.contains("hello world"));
@@ -1428,6 +1424,278 @@ C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5):
         ]),
         2
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_unescape_unicode_from_json_and_smart_quote_hint() {
+    use lsh::args::unescape_unicode;
+    use lsh::cli::run_cli_with_stdin;
+    use lsh::error::format_edit_nearby_context;
+
+    // 1. Single-pass Unicode-only unescape invariants
+    assert_eq!(
+        unescape_unicode(r"这是\u201c中文引号\u201d与\u2018单引号\u2019"),
+        "这是\u{201C}中文引号\u{201D}与\u{2018}单引号\u{2019}"
+    );
+    assert_eq!(unescape_unicode(r"\u{201c}\u{1F600}\u{201d}"), "\u{201C}😀\u{201D}");
+    assert_eq!(unescape_unicode(r"\uD83D\uDE00"), "😀");
+    // Lossless single-pass escape for literal \u201c
+    assert_eq!(unescape_unicode(r"\u005cu201c"), r"\u201c");
+    // Non-unicode escapes, Windows paths, regexes, malformed escapes stay untouched
+    assert_eq!(
+        unescape_unicode(r"C:\work\lsh\n\t\\d+\u123\uZZZZ\uD800\u{110000}\u{}"),
+        r"C:\work\lsh\n\t\\d+\u123\uZZZZ\uD800\u{110000}\u{}"
+    );
+
+    let dir = temp_dir("unescape_json");
+    let cwd = dir.display().to_string();
+
+    // 2. Global --unescape write (stdin) + local --unescape edit + no double-unescape
+    assert_eq!(
+        run_cli_with_stdin(
+            &["--cwd".into(), cwd.clone(), "--unescape".into(), "write".into(), "doc.md".into()],
+            Some(r"路径 C:\work\lsh，文案 \u201c旧标题\u201d，字面 \u005cu201c".into()),
+        ),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("doc.md")).unwrap(),
+        "路径 C:\\work\\lsh，文案 \u{201C}旧标题\u{201D}，字面 \\u201c"
+    );
+
+    // Local --unescape on edit
+    assert_eq!(
+        lsh::run(&[
+            "--cwd".into(), cwd.clone(), "edit".into(), "--unescape".into(),
+            "--old".into(), r"\u201c旧标题\u201d".into(),
+            "--new".into(), r"\u201c新标题\u201d".into(),
+            "doc.md".into(),
+        ]),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("doc.md")).unwrap(),
+        "路径 C:\\work\\lsh，文案 \u{201C}新标题\u{201D}，字面 \\u201c"
+    );
+
+    // Passing both global and local --unescape must NOT double-unescape \u005cu201c
+    assert_eq!(
+        lsh::run(&[
+            "--cwd".into(), cwd.clone(), "--unescape".into(), "write".into(), "--unescape".into(),
+            "--content".into(), r"\u005cu201c".into(), "lit.txt".into(),
+        ]),
+        0
+    );
+    assert_eq!(fs::read_to_string(dir.join("lit.txt")).unwrap(), r"\u201c");
+
+    // 3. --unescape grep -F finds smart-quoted text
+    assert_eq!(
+        lsh::run(&[
+            "--cwd".into(), cwd.clone(), "--unescape".into(),
+            "grep".into(), "-F".into(), r"\u201c新标题\u201d".into(), "doc.md".into(),
+        ]),
+        0
+    );
+
+    // 4. Smart-quote NOT_FOUND hint in edit_file_replace
+    let ctx = ctx_for(&dir);
+    let err = edit_file_replace(&ctx, "doc.md", "\"新标题\"", "\"改\"", false, None, false, false).unwrap_err();
+    assert_eq!(err.code, "NOT_FOUND");
+    let formatted = format_edit_nearby_context(&err);
+    assert!(formatted.contains("smart quotes"), "expected smart-quote hint, got: {}", formatted);
+    assert!(formatted.contains("--unescape"), "expected --unescape hint, got: {}", formatted);
+
+    // 5. --from-json array & object with stdin (multi-line + smart quotes)
+    let json_arr = r#"["write","--content","第一行\n这是\u201cJSON直传\u201d","from_json.md"]"#;
+    assert_eq!(
+        run_cli_with_stdin(&["--cwd".into(), cwd.clone(), "--from-json".into()], Some(json_arr.into())),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("from_json.md")).unwrap(),
+        "第一行\n这是\u{201C}JSON直传\u{201D}"
+    );
+
+    let json_obj = r#"{"argv":["write","from_stdin.md"],"stdin":"A\n\u201cB\u201d\n"}"#;
+    assert_eq!(
+        run_cli_with_stdin(&["--cwd".into(), cwd.clone(), "--from-json".into()], Some(json_obj.into())),
+        0
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("from_stdin.md")).unwrap(),
+        "A\n\u{201C}B\u{201D}\n"
+    );
+
+    // 6. Security: outer --readonly CANNOT be bypassed by inner --readonly=false, and nested --from-json is rejected
+    let bypass_ro = r#"["--readonly=false","write","--content","evil","evil.txt"]"#;
+    assert_eq!(
+        run_cli_with_stdin(
+            &["--cwd".into(), cwd.clone(), "--readonly".into(), "--from-json".into()],
+            Some(bypass_ro.into()),
+        ),
+        6
+    );
+    assert!(!dir.join("evil.txt").exists());
+
+    let nested = r#"["--from-json"]"#;
+    assert_eq!(
+        run_cli_with_stdin(&["--cwd".into(), cwd.clone(), "--from-json".into()], Some(nested.into())),
+        2
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_jsfilter_lsh_grep_and_batch_head_tail() {
+    // 1. QuickJS host lsh.grep with symmetric/asymmetric context, RegExp, invert, and hunk merging
+    let lines: Vec<String> = vec![
+        "line1 ok",
+        "line2 before_err",
+        "line3 ERROR: boom",
+        "line4 after_1",
+        "line5 after_2",
+        "line6 quiet",
+        "line7 Fatal crash",
+        "line8 tail_info",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let input = JsFilterInput {
+        cmd: "mytool build".into(),
+        stdout: lines.join("\n"),
+        stderr: String::new(),
+        combined: lines.join("\n"),
+        lines: lines.clone(),
+        cwd: ".".into(),
+        exit_code: 1,
+        duration_ms: 10,
+        builtin: false,
+        max_chars: 16384,
+    };
+
+    let script = r#"
+function match(ctx) { return ctx.cmd.includes("mytool"); }
+function filter(ctx) {
+    const r = lsh.grep(ctx.lines, /error|fatal/i, { before: 1, after: 2 });
+    const inv = lsh.grep(ctx.combined, "quiet", { fixed: true, invert: true });
+    return {
+        text: r.text + "\nCOUNT=" + r.count + " INV=" + inv.count,
+        summary: "grep:" + r.count,
+        truncated: r.truncated
+    };
+}
+"#;
+    let out = eval_single_js_filter("mytool.js", script, &input, 200).unwrap().unwrap();
+    assert!(out.text.contains("line2 before_err"));
+    assert!(out.text.contains("line3 ERROR: boom"));
+    assert!(out.text.contains("line5 after_2"));
+    assert!(out.text.contains("line7 Fatal crash"));
+    assert!(out.text.contains("line8 tail_info"));
+    assert!(out.text.contains("COUNT=2 INV=7"));
+
+    // Shorthand numeric context: lsh.grep(ctx.lines, "ERROR", 1)
+    let script_num = r#"
+function match(ctx) { return true; }
+function filter(ctx) {
+    const r = lsh.grep(ctx.lines, "ERROR", 1);
+    return { text: r.text, summary: "num:" + r.matches.length };
+}
+"#;
+    let out2 = eval_single_js_filter("num.js", script_num, &input, 200).unwrap().unwrap();
+    assert_eq!(out2.summary, "num:3");
+    assert!(out2.text.contains("line2 before_err"));
+    assert!(out2.text.contains("line4 after_1"));
+    assert!(!out2.text.contains("line5 after_2"));
+
+    // 2. Embedded cargo.js running inside QuickJS preserves original 1-based line numbers after noise filtering
+    let cargo_lines: Vec<String> = vec![
+        "   Compiling a v0.1.0",
+        "   Compiling b v0.1.0",
+        "   Compiling c v0.1.0",
+        "error[E0425]: cannot find value `x`",
+        " --> src/main.rs:10:5",
+        "  |",
+        "10|     x",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let cargo_input = JsFilterInput {
+        cmd: "cargo build".into(),
+        stdout: cargo_lines.join("\n"),
+        stderr: String::new(),
+        combined: cargo_lines.join("\n"),
+        lines: cargo_lines,
+        cwd: ".".into(),
+        exit_code: 101,
+        duration_ms: 20,
+        builtin: false,
+        max_chars: 16384,
+    };
+    let cargo_src = EMBEDDED_JS_FILTERS.iter().find(|(n, _)| *n == "cargo.js").unwrap().1;
+    let cargo_out = eval_single_js_filter("cargo.js", cargo_src, &cargo_input, 200).unwrap().unwrap();
+    assert!(cargo_out.text.contains("@@ lines 4-7 / 7 @@"), "expected original 1-based line header @@ lines 4-7 / 7 @@, got:\n{}", cargo_out.text);
+    assert!(cargo_out.text.contains("error[E0425]"));
+
+    // 3. @head and @tail in batch DSL + .lsh ignored by grep/find/tree
+    let dir = temp_dir("batch_head_tail");
+    fs::write(dir.join("nums.txt"), "1\n2\n3\n4\n5\n").unwrap();
+    fs::create_dir_all(dir.join(".lsh/history")).unwrap();
+    fs::write(dir.join(".lsh/history/secret.log"), "NEEDLE_IN_LSH_HISTORY\n").unwrap();
+    let ctx = ctx_for(&dir);
+    let (formatted, _, ok) = execute_batch(&ctx, "@head -2 nums.txt\n@tail -n 2 nums.txt", None).unwrap();
+    assert!(ok);
+    assert!(formatted.contains("1\n2"));
+    assert!(formatted.contains("4\n5"));
+
+    let mut gopts = GrepOptions::default();
+    gopts.pattern = "NEEDLE_IN_LSH_HISTORY".into();
+    let (g_out, _) = grep_search(&ctx, &gopts).unwrap();
+    assert!(!g_out.contains("secret.log"), ".lsh directory should be ignored by grep, got: {}", g_out);
+    let (f_out, _) = find_files(&ctx, ".", "secret", "", "", 0, 50).unwrap();
+    assert!(!f_out.contains("secret.log"), ".lsh directory should be ignored by find, got: {}", f_out);
+    let (t_out, _) = tree_dir(&ctx, ".", 3, 50, true).unwrap();
+    assert!(!t_out.contains(".lsh"), ".lsh directory should be ignored by tree, got: {}", t_out);
+
+    // 4. Stdio MCP works in BOTH stdio (--no-default-features) and http (default) editions
+    let rt = lsh::mcp::tools::McpToolRuntime {
+        workspace_root: dir.clone(),
+        readonly: false,
+        exec_policy: std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
+        history_dir: dir.join(".lsh_hist").display().to_string(),
+        audit: std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
+    };
+    let list_resp = lsh::mcp::handle_jsonrpc_request(
+        &rt,
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 7);
+
+    // 5. Depth bounds for grep & find (default cap + explicit depth + hard clamp at 64)
+    let deep = dir.join("d1/d2/d3/d4");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("deep.txt"), "DEEP_NEEDLE_XYZ\n").unwrap();
+    let mut g_shallow = GrepOptions::default();
+    g_shallow.pattern = "DEEP_NEEDLE_XYZ".into();
+    g_shallow.max_depth = 2;
+    let (gs_out, _) = grep_search(&ctx, &g_shallow).unwrap();
+    assert!(!gs_out.contains("deep.txt"), "depth=2 grep should not reach depth 5 file");
+    let mut g_deep = GrepOptions::default();
+    g_deep.pattern = "DEEP_NEEDLE_XYZ".into();
+    g_deep.max_depth = 5;
+    let (gd_out, _) = grep_search(&ctx, &g_deep).unwrap();
+    assert!(gd_out.contains("deep.txt"), "depth=5 grep should find depth 5 file");
+    assert_eq!(lsh::fs_ops::clamp_walk_depth(0, 20), 20);
+    assert_eq!(lsh::fs_ops::clamp_walk_depth(9999, 20), lsh::fs_ops::MAX_WALK_DEPTH);
 
     let _ = fs::remove_dir_all(&dir);
 }

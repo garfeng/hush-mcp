@@ -21,8 +21,8 @@ function filter(ctx) {
     return { text: r.text, summary: "jvm build OK", truncated: Boolean(r.truncated) };
   }
 
-  const kept = entries.filter(([, l]) => /^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+/.test(l));
-  const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
+  const g = lsh.grep(entries, /^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+/);
+  const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 60);
   const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `jvm build failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

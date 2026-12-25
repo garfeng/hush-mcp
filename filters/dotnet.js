@@ -45,19 +45,8 @@ function filter(ctx) {
   }
 
   // Exit != 0: keep MSBuild errors, test failures, summary, and exception context (English & Chinese)
-  const kept = [];
-  const include = new Array(out.length).fill(false);
-  for (let i = 0; i < out.length; i++) {
-    if (/(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|失败)\s+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:/i.test(out[i][1])) {
-      for (let j = Math.max(0, i - 1); j <= Math.min(out.length - 1, i + 2); j++) {
-        include[j] = true;
-      }
-    }
-  }
-  for (let i = 0; i < out.length; i++) {
-    if (include[i]) kept.push(out[i]);
-  }
-  const finalEntries = kept.length === 0 ? out.slice(-20) : kept.slice(0, 50);
+  const g = lsh.grep(out, /(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|失败)\s+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:/i, { before: 1, after: 2 });
+  const finalEntries = g.count === 0 ? out.slice(-20) : g.matches.slice(0, 50);
   for (const [code, cnt] of warnCounts.entries()) {
     finalEntries.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
   }

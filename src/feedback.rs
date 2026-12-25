@@ -29,44 +29,35 @@ pub fn feedback_file_path() -> Result<PathBuf, ApiError> {
 
 pub fn record_feedback(ctx: &ExecContext, message: &str) -> Result<(String, Value), ApiError> {
     let path = feedback_file_path()?;
+    if let Some(sb) = &ctx.sandbox_root {
+        if !crate::sandbox::is_path_within_root(sb, &path) {
+            return Err(ApiError::new("SANDBOX_VIOLATION", format!("feedback path escapes sandbox: {}", path.display())));
+        }
+    }
     record_feedback_to_path(ctx, message, &path)
 }
 
-pub fn record_feedback_to_path(
-    ctx: &ExecContext,
-    message: &str,
-    path: &Path,
-) -> Result<(String, Value), ApiError> {
+pub fn record_feedback_to_path(ctx: &ExecContext, message: &str, path: &Path) -> Result<(String, Value), ApiError> {
     ctx.check_readonly("feedback")?;
     let msg = message.trim();
     if msg.is_empty() {
         return Err(ApiError::usage("usage: lsh feedback \"<message>\""));
     }
-
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-
-    let edition = if cfg!(feature = "mcp") {
-        "mcp"
-    } else {
-        "nomcp"
-    };
-    let shell = resolve_shell(&ctx.opts.shell);
-
     let rec = FeedbackRecord {
         timestamp: Utc::now().to_rfc3339(),
         lsh_version: CLI_VERSION.to_string(),
-        edition: edition.to_string(),
+        edition: if cfg!(feature = "mcp-http") { "http" } else { "stdio" }.to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        shell,
+        shell: resolve_shell(&ctx.opts.shell),
         message: msg.to_string(),
     };
-
-    let line = serde_json::to_string(&rec).map_err(|e| ApiError::internal(e.to_string()))?;
-    let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(f, "{}", line)?;
+    let mut line = serde_json::to_string(&rec).map_err(|e| ApiError::internal(e.to_string()))?;
+    line.push('\n');
+    OpenOptions::new().create(true).append(true).open(path)?.write_all(line.as_bytes())?;
 
     let hint = FEEDBACK_HINT_MD.trim();
     let text = if hint.is_empty() {
@@ -74,11 +65,5 @@ pub fn record_feedback_to_path(
     } else {
         format!("Feedback recorded: {}\n{}\n", path.display(), hint)
     };
-    let val = json!({
-        "recorded": true,
-        "path": path.display().to_string(),
-        "hint": hint,
-        "record": rec,
-    });
-    Ok((text, val))
+    Ok((text, json!({ "recorded": true, "path": path.display().to_string(), "hint": hint, "record": rec })))
 }

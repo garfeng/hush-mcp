@@ -1,13 +1,22 @@
-use crate::batch::execute_batch;
+use crate::batch::execute_batch_opts;
 use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
+use crate::error::{format_edit_nearby_context, ApiError};
+use crate::fs_ops::{
+    copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
+    mkdir_path, move_path, normalize_write_eol, read_file_lines, read_text_file_bounded, stat_path,
+    sysinfo, tree_dir_opts, write_file_atomic, GrepOptions, DEFAULT_WALK_DEPTH,
+};
 use crate::history::run_history_command;
+use crate::map::build_repo_map;
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
-use crate::mcp::oauth::AuthPrincipal;
 use crate::patch::{apply_patch, PatchOptions};
 use crate::sandbox::McpExecPolicy;
 use crate::shell::{exec_shell_raw, resolve_shell, ShellExecRequest};
+use crate::stats::run_stats;
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
+use crate::view::apply_view;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +25,23 @@ use std::sync::Arc;
 use std::time::Instant;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+pub const SCOPE_READ: &str = "lsh:read";
+pub const SCOPE_EXEC: &str = "lsh:exec";
+pub const SCOPE_WRITE: &str = "lsh:write";
+
+#[derive(Debug, Clone)]
+pub struct AuthPrincipal {
+    pub client_id: String,
+    pub subject: String,
+    pub scopes: Vec<String>,
+}
+
+impl AuthPrincipal {
+    pub fn has_scope(&self, scope: &str) -> bool { self.scopes.iter().any(|s| s == scope) }
+    pub fn can_read(&self) -> bool { self.has_scope(SCOPE_READ) || self.has_scope(SCOPE_EXEC) || self.has_scope(SCOPE_WRITE) }
+    pub fn can_exec(&self) -> bool { self.has_scope(SCOPE_EXEC) }
+    pub fn can_write(&self) -> bool { self.has_scope(SCOPE_WRITE) }
+}
 
 #[derive(Clone)]
 pub struct McpToolRuntime {
@@ -26,23 +52,147 @@ pub struct McpToolRuntime {
     pub audit: Arc<McpAuditLogger>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ExploreArgs {
+    action: Option<String>,
+    path: Option<String>,
+    cwd: Option<String>,
+    pattern: Option<String>,
+    query: Option<String>,
+    glob: Option<String>,
+    kind: Option<String>,
+    depth: Option<usize>,
+    max_entries: Option<usize>,
+    limit: Option<usize>,
+    include_map: Option<bool>,
+    show_hidden: bool,
+    dirs_only: bool,
+    ignore_case: bool,
+    fixed: bool,
+    files_only: bool,
+    count_only: bool,
+    context: Option<usize>,
+    before_context: usize,
+    after_context: usize,
+    start: Option<usize>,
+    end: Option<usize>,
+    lines: Option<usize>,
+    line_numbers: bool,
+    max_files: Option<usize>,
+    max_symbols: Option<usize>,
+    full: bool,
+    max_chars: usize,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MetaArgs {
+    action: Option<String>,
+    days: Option<i64>,
+    history_action: Option<String>,
+    history_id: Option<String>,
+    pattern: Option<String>,
+    lines: Option<u64>,
+    start: Option<u64>,
+    end: Option<u64>,
+    ignore_case: bool,
+    is_regex: bool,
+    context: Option<u64>,
+    limit: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct HistoryArgs {
+    action: Option<String>, history_id: Option<String>, pattern: Option<String>,
+    lines: Option<u64>, start: Option<u64>, end: Option<u64>,
+    ignore_case: bool, is_regex: bool, context: Option<u64>, limit: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BatchArgs {
+    cwd: Option<String>,
+    full: bool,
+    max_chars: usize,
+    #[serde(rename = "async", alias = "parallel")]
+    parallel: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RunArgs {
+    #[serde(alias = "cmd")]
+    command: String,
+    cwd: Option<String>, shell: Option<String>, timeout_sec: Option<i64>,
+    full: bool, max_chars: usize, tail: Option<usize>, head: Option<usize>, grep: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct PatchArgs {
+    #[serde(alias = "diff")]
+    patch: String,
+    cwd: Option<String>, dry_run: bool, reverse: bool, three_way: bool, strip: Option<usize>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct FsArgs {
+    action: String,
+    path: Option<String>,
+    paths: Vec<String>,
+    src: Option<String>,
+    dst: Option<String>,
+    cwd: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct EditArgs {
+    path: String,
+    mode: Option<String>,
+    #[serde(alias = "old_string")]
+    old: Option<String>,
+    #[serde(alias = "new_string")]
+    new: Option<String>,
+    #[serde(alias = "all")]
+    replace_all: bool,
+    #[serde(alias = "start_line")]
+    start: Option<usize>,
+    #[serde(alias = "end_line")]
+    end: Option<usize>,
+    content: Option<String>,
+    eol: Option<String>,
+    cwd: Option<String>,
+    sha256: Option<String>,
+    dry_run: bool,
+    backup: bool,
+}
+
+fn tool_def(name: &str, desc: &str, props: Value, req: &[&str], title: &str, ro: bool, destr: bool, idem: bool, open: bool) -> Value {
+    let mut schema = json!({ "type": "object", "properties": props });
+    if !req.is_empty() { schema["required"] = json!(req); }
+    json!({
+        "name": name, "description": desc, "inputSchema": schema,
+        "annotations": { "title": title, "readOnlyHint": ro, "destructiveHint": destr, "idempotentHint": idem, "openWorldHint": open }
+    })
+}
+
 impl McpToolRuntime {
-    pub fn build_exec_context(
-        &self,
-        readonly_override: bool,
-        cwd_opt: Option<&str>,
-        max_chars: usize,
-        full_output: bool,
-    ) -> ExecContext {
+    pub fn build_exec_context(&self, readonly_override: bool, cwd_opt: Option<&str>, max_chars: usize, full_output: bool) -> ExecContext {
         let mut opts = GlobalOptions::default();
         opts.readonly = self.readonly || readonly_override;
         opts.full_output = full_output;
         opts.max_chars = max_chars;
-        opts.history_dir = self.history_dir.clone();
-        if let Some(c) = cwd_opt {
-            if !c.trim().is_empty() {
-                opts.cwd = c.trim().to_string();
-            }
+        opts.history_dir = if !self.history_dir.is_empty() {
+            self.history_dir.clone()
+        } else {
+            self.workspace_root.join(".lsh").join("history").display().to_string()
+        };
+        if let Some(c) = cwd_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            opts.cwd = c.to_string();
         }
         let mut ctx = ExecContext::new(opts);
         ctx.sandbox_root = Some(self.workspace_root.clone());
@@ -52,41 +202,20 @@ impl McpToolRuntime {
     }
 
     pub fn can_exec(&self, principal: Option<&AuthPrincipal>) -> bool {
-        if self.readonly {
-            return false;
-        }
-        match principal {
-            Some(p) => p.can_exec(),
-            None => true,
-        }
+        !self.readonly && principal.is_none_or(|p| p.can_exec())
     }
-
     pub fn can_write(&self, principal: Option<&AuthPrincipal>) -> bool {
-        if self.readonly {
-            return false;
-        }
-        match principal {
-            Some(p) => p.can_write(),
-            None => true,
-        }
+        !self.readonly && principal.is_none_or(|p| p.can_write())
     }
 
-    /// Determine the minimum OAuth scope required for a given tool invocation.
     pub fn required_scope_for_call(&self, tool_name: &str, args: &Value) -> &'static str {
-        use crate::mcp::oauth::{SCOPE_EXEC, SCOPE_READ, SCOPE_WRITE};
         match tool_name {
-            "lsh_patch" => SCOPE_WRITE,
+            "lsh_patch" | "lsh_write" | "lsh_edit" | "lsh_fs" => SCOPE_WRITE,
             "lsh_run" => SCOPE_EXEC,
             "lsh_batch" => {
                 if let Some(script) = extract_batch_script(args) {
                     if let Ok(steps) = crate::batch_dsl::parse_batch_input(&script) {
-                        let needs_exec = steps.iter().any(|s| {
-                            matches!(
-                                s.op.to_ascii_lowercase().as_str(),
-                                "run" | "exec" | "shell" | "build" | "test"
-                            )
-                        });
-                        if needs_exec {
+                        if steps.iter().any(|s| matches!(s.op.to_ascii_lowercase().as_str(), "run" | "exec" | "shell" | "build" | "test")) {
                             return SCOPE_EXEC;
                         }
                     }
@@ -98,503 +227,448 @@ impl McpToolRuntime {
     }
 
     pub fn server_info(&self) -> Value {
+        let root_str = self.workspace_root.display().to_string();
         json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {
-                "tools": {
-                    "listChanged": false
-                }
-            },
-            "serverInfo": {
-                "name": CLI_NAME,
-                "version": CLI_VERSION,
-            }
+            "capabilities": { "tools": { "listChanged": false } },
+            "serverInfo": { "name": CLI_NAME, "version": CLI_VERSION },
+            "instructions": format!(
+                "MCP root: {}. If your active project differs from MCP root, pass `cwd` (absolute path or path relative to MCP root). Start with lsh_explore (defaults to ctx snapshot; also supports grep/find/cat/head/tail/ls/tree/map/stat) or lsh_batch for multi-step reads. Edit single files via lsh_edit (replace/lines/write), multi-file diffs via lsh_patch, and query archived history_id via lsh_meta.",
+                root_str
+            )
         })
     }
 
-    /// Return the 5 orthogonal MCP tools (hiding `lsh_run` without exec scope and `lsh_patch` without write scope).
     pub fn list_tools(&self, principal: Option<&AuthPrincipal>) -> Value {
-        let executable = self.can_exec(principal);
-        let writable = self.can_write(principal);
+        let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
+        let root_str = self.workspace_root.display().to_string();
+        let cwd_desc = format!(
+            "Working directory within MCP root ({}); pass absolute path or path relative to MCP root if your active project differs",
+            root_str
+        );
+        let explore_desc = format!(
+            "Read-only workspace explorer [MCP root: {}; if your active project differs, pass 'cwd' (absolute or relative to MCP root)]. Defaults to action='ctx' (tree + symbol map) when action is omitted; also supports grep, find, cat, head, tail, ls, tree, map, stat.",
+            root_str
+        );
+        let batch_desc = if executable {
+            format!(
+                "Execute multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run) with 16K per-step budget [MCP root: {}; pass 'cwd' if active project differs].",
+                root_str
+            )
+        } else {
+            format!(
+                "Execute read-only multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history) with 16K per-step budget [MCP root: {}; pass 'cwd' if active project differs].",
+                root_str
+            )
+        };
         let mut tools = vec![
-            json!({
-                "name": "lsh_ctx",
-                "description": "Inspect workspace directory tree and optional code symbol map.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string", "description": "Subdirectory relative to workspace root (default '.')" },
-                        "depth": { "type": "integer", "description": "Directory tree depth (default 2)" },
-                        "max_entries": { "type": "integer", "description": "Maximum tree entries (default 120)" },
-                        "include_map": { "type": "boolean", "description": "Include code symbol skeleton map" },
-                        "full": { "type": "boolean", "description": "Disable filtering and truncation, return raw output" }
-                    }
-                },
-                "annotations": {
-                    "title": "Workspace Context Snapshot",
-                    "readOnlyHint": true,
-                    "destructiveHint": false,
-                    "idempotentHint": true,
-                    "openWorldHint": false
-                }
-            }),
-            json!({
-                "name": "lsh_history",
-                "description": "Query archived command outputs by history_id using tail, head, grep, cat, full, or list.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action" },
-                        "history_id": { "type": "string", "description": "22-char base62 history ID (optional for list)" },
-                        "pattern": { "type": "string", "description": "Search pattern for grep" },
-                        "lines": { "type": "integer", "description": "Number of lines for tail/head" },
-                        "start": { "type": "integer", "description": "1-based start line for cat" },
-                        "end": { "type": "integer", "description": "1-based inclusive end line for cat" },
-                        "ignore_case": { "type": "boolean" },
-                        "is_regex": { "type": "boolean" },
-                        "context": { "type": "integer" },
-                        "limit": { "type": "integer" }
-                    },
-                    "required": ["action"]
-                },
-                "annotations": {
-                    "title": "Query Command History",
-                    "readOnlyHint": true,
-                    "destructiveHint": false,
-                    "idempotentHint": true,
-                    "openWorldHint": false
-                }
-            }),
-            json!({
-                "name": "lsh_batch",
-                "description": "Execute a multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @stat, @which, @sysinfo, @history, @run) with automatic 16K per-step budget.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "script": { "type": "string", "description": "Multi-line @directive batch DSL or JSON step array" },
-                        "steps": { "type": "array", "description": "Alias for script: array of @directive strings or step objects" },
-                        "cwd": { "type": "string", "description": "Working directory within workspace root" },
-                        "full": { "type": "boolean", "description": "Disable inline truncation" },
-                        "max_chars": { "type": "integer", "description": "Override inline character budget" }
-                    }
-                },
-                "annotations": {
-                    "title": "Run Batch DSL",
-                    "readOnlyHint": !executable,
-                    "destructiveHint": executable,
-                    "idempotentHint": false,
-                    "openWorldHint": false
-                }
-            }),
+            tool_def("lsh_explore", &explore_desc, json!({
+                "action": { "type": "string", "enum": ["ctx", "grep", "find", "cat", "head", "tail", "ls", "tree", "map", "stat"], "description": "Explore action (default 'ctx')" },
+                "path": { "type": "string", "description": "File or directory path within workspace root (default '.')" },
+                "cwd": { "type": "string", "description": &cwd_desc },
+                "pattern": { "type": "string", "description": "Search regex/literal (grep) or filename glob/substring (find)" },
+                "query": { "type": "string", "description": "Fuzzy filename query (find)" },
+                "glob": { "type": "string", "description": "File glob filter for grep (e.g. '*.rs')" },
+                "kind": { "type": "string", "enum": ["file", "dir"], "description": "Entry type filter for find" },
+                "depth": { "type": "integer", "description": "Max traversal depth (ctx/tree/ls/find/grep; default 20 for find/grep, hard cap 64)" },
+                "limit": { "type": "integer", "description": "Max results or entries (grep/find/tree/ls/ctx)" },
+                "include_map": { "type": "boolean", "description": "Include code symbol skeleton map in ctx (default true)" },
+                "show_hidden": { "type": "boolean", "description": "Include hidden files/dirs (tree/ls)" },
+                "dirs_only": { "type": "boolean", "description": "Show directories only (tree)" },
+                "ignore_case": { "type": "boolean", "description": "Case-insensitive grep" },
+                "fixed": { "type": "boolean", "description": "Literal substring grep (disable regex)" },
+                "files_only": { "type": "boolean", "description": "Return matching file paths only (grep)" },
+                "count_only": { "type": "boolean", "description": "Return match count per file (grep)" },
+                "context": { "type": "integer", "description": "Context lines before & after match (grep, default 1)" },
+                "before_context": { "type": "integer", "description": "Context lines before match (grep)" },
+                "after_context": { "type": "integer", "description": "Context lines after match (grep)" },
+                "start": { "type": "integer", "description": "1-based start line (cat)" },
+                "end": { "type": "integer", "description": "1-based inclusive end line (cat)" },
+                "lines": { "type": "integer", "description": "Number of lines for head/tail (default 20)" },
+                "line_numbers": { "type": "boolean", "description": "Prefix lines with 1-based line numbers (cat/head/tail)" },
+                "max_files": { "type": "integer", "description": "Max source files to scan (map)" },
+                "max_symbols": { "type": "integer", "description": "Max symbols per file (map)" },
+                "full": { "type": "boolean", "description": "Bypass filtering and 16K truncation" },
+                "max_chars": { "type": "integer", "description": "Override inline character budget" }
+            }), &[], "Explore Workspace", true, false, true, false),
+            tool_def("lsh_batch", &batch_desc, json!({
+                "script": { "type": "string", "description": "Multi-line @directive batch DSL or JSON step array" },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings" },
+                "cwd": { "type": "string", "description": &cwd_desc },
+                "async": { "type": "boolean", "description": "Run all steps concurrently instead of serially (every step still goes through the same denoising/filter pipeline)" },
+                "full": { "type": "boolean", "description": "Disable inline truncation" },
+                "max_chars": { "type": "integer", "description": "Override inline character budget" }
+            }), &[], "Run Batch DSL", !executable, executable, false, executable),
+            tool_def("lsh_meta", "Inspect lsh status/sysinfo, token-savings stats, or query archived command history by history_id.", json!({
+                "action": { "type": "string", "enum": ["status", "stats", "history"], "description": "Meta action (default 'status')" },
+                "days": { "type": "integer", "description": "Lookback window in days (stats, default 7)" },
+                "history_action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action (when action='history', default 'list')" },
+                "history_id": { "type": "string", "description": "22-char base62 history ID" },
+                "pattern": { "type": "string", "description": "Search pattern for history grep" },
+                "lines": { "type": "integer", "description": "Line count for history tail/head" },
+                "start": { "type": "integer", "description": "1-based start line for history cat" },
+                "end": { "type": "integer", "description": "1-based inclusive end line for history cat" },
+                "ignore_case": { "type": "boolean", "description": "Case-insensitive history grep" },
+                "is_regex": { "type": "boolean", "description": "Regex history grep" },
+                "context": { "type": "integer", "description": "Context lines around history grep hits" },
+                "limit": { "type": "integer", "description": "Max history grep matches or list entries" }
+            }), &[], "Meta & History Info", true, false, true, false),
         ];
-
-        if executable {
-            tools.push(json!({
-                "name": "lsh_run",
-                "description": "Run a shell command inside the workspace sandbox with 3-layer denoising, QuickJS filters, and offline history archiving.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "command": { "type": "string", "description": "Command line to execute" },
-                        "cmd": { "type": "string", "description": "Alias for command" },
-                        "cwd": { "type": "string", "description": "Working directory within workspace root" },
-                        "shell": { "type": "string", "description": "Shell override (auto/pwsh/powershell/cmd/bash/sh)" },
-                        "timeout_sec": { "type": "integer", "description": "Command timeout in seconds" },
-                        "full": { "type": "boolean", "description": "Bypass JS filters and 16K truncation (raw output)" },
-                        "max_chars": { "type": "integer", "description": "Override inline character budget" },
-                        "tail": { "type": "integer", "description": "First-call tail N lines" },
-                        "head": { "type": "integer", "description": "First-call head N lines" },
-                        "grep": { "type": "string", "description": "First-call grep filter" }
-                    }
-                },
-                "annotations": {
-                    "title": "Run Shell Command",
-                    "readOnlyHint": false,
-                    "destructiveHint": true,
-                    "idempotentHint": false,
-                    "openWorldHint": true
-                }
-            }));
-        }
-
         if writable {
-            tools.push(json!({
-                "name": "lsh_patch",
-                "description": "Atomically verify (`git apply --check`) and apply a unified diff inside the workspace sandbox.",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "patch": { "type": "string", "description": "Unified diff content" },
-                        "diff": { "type": "string", "description": "Alias for patch" },
-                        "cwd": { "type": "string", "description": "Working directory within workspace root" },
-                        "dry_run": { "type": "boolean", "description": "Validate only without modifying files" },
-                        "reverse": { "type": "boolean", "description": "Apply patch in reverse (-R)" },
-                        "three_way": { "type": "boolean", "description": "Enable 3-way merge (--3way)" },
-                        "strip": { "type": "integer", "description": "Strip leading path components (-pN, default 1)" }
-                    }
-                },
-                "annotations": {
-                    "title": "Apply Unified Diff Patch",
-                    "readOnlyHint": false,
-                    "destructiveHint": true,
-                    "idempotentHint": false,
-                    "openWorldHint": false
-                }
-            }));
+            tools.push(tool_def("lsh_edit", "Create, overwrite, or edit a single UTF-8 file inside the workspace sandbox (preserves CRLF/LF; mode auto-inferred from args if omitted).", json!({
+                "path": { "type": "string", "description": "Target file path within workspace root" },
+                "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old->replace, start->lines, content->write)" },
+                "old": { "type": "string", "description": "Text to find (replace mode)" },
+                "new": { "type": "string", "description": "Replacement text (replace mode)" },
+                "replace_all": { "type": "boolean", "description": "Replace all occurrences (replace mode)" },
+                "start": { "type": "integer", "description": "1-based start line (lines mode)" },
+                "end": { "type": "integer", "description": "1-based inclusive end line (lines mode)" },
+                "content": { "type": "string", "description": "Full file content (write mode) or replacement lines (lines mode)" },
+                "eol": { "type": "string", "enum": ["keep", "crlf", "lf"], "description": "Line ending mode for write (default keep)" },
+                "cwd": { "type": "string", "description": &cwd_desc },
+                "sha256": { "type": "string", "description": "Optimistic lock against current file sha256" },
+                "dry_run": { "type": "boolean", "description": "Preview diff without modifying the file (replace/lines)" },
+                "backup": { "type": "boolean", "description": "Save a `.bak` copy before writing" }
+            }), &["path"], "Edit or Write Single File", false, true, false, false));
+            tools.push(tool_def("lsh_patch", "Atomically verify (`git apply --check`) and apply a multi-file unified diff inside the workspace sandbox.", json!({
+                "patch": { "type": "string", "description": "Unified diff content" },
+                "cwd": { "type": "string", "description": &cwd_desc },
+                "dry_run": { "type": "boolean", "description": "Validate only without modifying files" },
+                "reverse": { "type": "boolean", "description": "Apply patch in reverse (-R)" },
+                "three_way": { "type": "boolean", "description": "Enable 3-way merge (--3way)" },
+                "strip": { "type": "integer", "description": "Strip leading path components (-pN, default 1)" }
+            }), &["patch"], "Apply Unified Diff Patch", false, true, false, false));
+            tools.push(tool_def("lsh_fs", "Manage files and directories inside the workspace sandbox: mkdir, cp, mv, rm.", json!({
+                "action": { "type": "string", "enum": ["mkdir", "cp", "mv", "rm"], "description": "Filesystem action" },
+                "path": { "type": "string", "description": "Target path (mkdir/rm)" },
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Multiple target paths (mkdir/rm)" },
+                "src": { "type": "string", "description": "Source path (cp/mv)" },
+                "dst": { "type": "string", "description": "Destination path (cp/mv)" },
+                "cwd": { "type": "string", "description": &cwd_desc }
+            }), &["action"], "Manage Files & Directories", false, true, false, false));
         }
-
+        if executable {
+            tools.push(tool_def("lsh_run", "Run a shell command inside the workspace sandbox with denoising, filters, and history archiving.", json!({
+                "command": { "type": "string", "description": "Command line to execute" },
+                "cwd": { "type": "string", "description": &cwd_desc },
+                "shell": { "type": "string", "enum": ["auto", "pwsh", "powershell", "cmd", "bash", "sh"], "description": "Shell override" },
+                "timeout_sec": { "type": "integer", "description": "Command timeout in seconds" },
+                "full": { "type": "boolean", "description": "Bypass filters and 16K truncation" },
+                "max_chars": { "type": "integer", "description": "Override inline character budget" },
+                "tail": { "type": "integer", "description": "First-call tail N lines" },
+                "head": { "type": "integer", "description": "First-call head N lines" },
+                "grep": { "type": "string", "description": "First-call grep filter" }
+            }), &[], "Run Shell Command", false, true, false, true));
+        }
         json!({ "tools": tools })
     }
 
-    pub fn call_tool(
-        &self,
-        tool_name: &str,
-        args: &Value,
-        principal: Option<&AuthPrincipal>,
-        client_ip: &str,
-        cancel: Option<Arc<AtomicBool>>,
-    ) -> Value {
+    pub fn call_tool(&self, tool_name: &str, args: &Value, principal: Option<&AuthPrincipal>, client_ip: &str, cancel: Option<Arc<AtomicBool>>) -> Value {
         let start = Instant::now();
-        let client_id = principal
-            .map(|p| p.client_id.clone())
-            .unwrap_or_else(|| "stdio".to_string());
-        let executable = self.can_exec(principal);
-        let writable = self.can_write(principal);
+        let client_id = principal.map(|p| p.client_id.clone()).unwrap_or_else(|| "stdio".into());
+        let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
 
-        let result = match tool_name {
-            "lsh_ctx" => self.exec_ctx(args, !executable),
-            "lsh_history" => self.exec_history(args, !executable),
+        let result: Result<(String, Option<i32>), ApiError> = match tool_name {
+            "lsh_explore" => self.exec_explore(args, !executable),
+            "lsh_ctx" => self.exec_explore(&merge_action(args, "ctx"), !executable), // hidden compat alias
             "lsh_batch" => self.exec_batch(args, !executable, cancel),
-            "lsh_run" => {
-                if !executable {
-                    Err(("EXEC_DENIED", "lsh_run requires exec permission (readonly mode or missing lsh:exec scope)".to_string()))
-                } else {
-                    self.exec_run(args, cancel)
-                }
-            }
-            "lsh_patch" => {
-                if !writable {
-                    Err(("WRITE_DENIED", "lsh_patch requires write permission (readonly mode or missing lsh:write scope)".to_string()))
-                } else {
-                    self.exec_patch(args)
-                }
-            }
-            other => Err(("UNKNOWN_TOOL", format!("unknown tool '{}'", other))),
+            "lsh_meta" => self.exec_meta(args, !executable),
+            "lsh_history" => self.exec_history(args, !executable), // hidden compat alias
+            "lsh_run" if !executable => Err(ApiError::new("EXEC_DENIED", "lsh_run requires exec permission (readonly mode or missing lsh:exec scope)")),
+            "lsh_run" => self.exec_run(args, cancel),
+            "lsh_write" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_write requires write permission (readonly mode or missing lsh:write scope)")),
+            "lsh_write" => self.exec_edit(&merge_mode(args, "write")), // hidden compat alias
+            "lsh_edit" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_edit requires write permission (readonly mode or missing lsh:write scope)")),
+            "lsh_edit" => self.exec_edit(args),
+            "lsh_patch" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_patch requires write permission (readonly mode or missing lsh:write scope)")),
+            "lsh_patch" => self.exec_patch(args),
+            "lsh_fs" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_fs requires write permission (readonly mode or missing lsh:write scope)")),
+            "lsh_fs" => self.exec_fs(args),
+            other => Err(ApiError::new("UNKNOWN_TOOL", format!("unknown tool '{}'", other))),
         };
 
         let duration_ms = start.elapsed().as_millis() as i64;
-        let cmd_for_audit = args
-            .get("command")
-            .or_else(|| args.get("cmd"))
+        let cmd_for_audit = args.get("command").or_else(|| args.get("cmd"))
+            .or_else(|| args.get("script"))
+            .or_else(|| args.get("path"))
+            .or_else(|| args.get("action"))
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .map(|s| s.chars().take(160).collect::<String>())
+            .unwrap_or_default();
 
         match result {
             Ok((text, exit_code)) => {
-                self.audit.log(McpAuditEvent {
-                    event: "mcp_tool_call".to_string(),
-                    client_id,
-                    client_ip: client_ip.to_string(),
-                    tool: tool_name.to_string(),
-                    cmd: cmd_for_audit,
-                    exit_code,
-                    duration_ms,
-                    ..Default::default()
-                });
-                json!({
-                    "content": [{ "type": "text", "text": text }],
-                    "isError": false
-                })
+                self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
+                json!({ "content": [{ "type": "text", "text": text }], "isError": false })
             }
-            Err((code, msg)) => {
-                self.audit.log(McpAuditEvent {
-                    event: "mcp_tool_denied_or_error".to_string(),
-                    client_id,
-                    client_ip: client_ip.to_string(),
-                    tool: tool_name.to_string(),
-                    cmd: cmd_for_audit,
-                    duration_ms,
-                    denied_reason: format!("{}: {}", code, msg),
-                    ..Default::default()
-                });
-                json!({
-                    "content": [{ "type": "text", "text": format!("error [{}]: {}", code, msg) }],
-                    "isError": true
-                })
+            Err(e) => {
+                self.audit.log(McpAuditEvent { event: "mcp_tool_denied_or_error".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, duration_ms, denied_reason: format!("{}: {}", e.code, e.message), ..Default::default() });
+                let extra = format_edit_nearby_context(&e);
+                let mut err_text = if extra.is_empty() {
+                    format!("error [{}]: {}", e.code, e.message)
+                } else {
+                    format!("error [{}]: {}\n{}", e.code, e.message, extra)
+                };
+                err_text.push_str("\ntip: if this error is caused by lsh itself, record feedback via: lsh feedback \"<note>\"");
+                json!({ "content": [{ "type": "text", "text": err_text }], "isError": true })
             }
         }
     }
 
-    fn exec_ctx(&self, args: &Value, readonly_override: bool) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
-        let ctx = self.build_exec_context(readonly_override, None, 0, full);
-        let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
-        let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
-        let max_entries = args
-            .get("max_entries")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(120) as usize;
-        let include_map = args
-            .get("include_map")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-
-        let (text, _) = build_workspace_ctx(&ctx, path, depth, max_entries, include_map)
-            .map_err(|e| (leak_err_code(&e.code), e.message))?;
-        let cwd_str = ctx.effective_cwd().display().to_string();
-        let res = process_output(OutputRequest {
-            command: &format!("ctx {}", path),
-            stdout: &text,
-            stderr: "",
-            cwd: &cwd_str,
-            exit_code: 0,
-            duration_ms: 0,
-            builtin: true,
-            opts: &ctx.opts,
-            source_tag: "mcp",
-            record_stats: true,
-        });
-        Ok((res.text, Some(0)))
-    }
-
-    fn exec_history(
-        &self,
-        args: &Value,
-        readonly_override: bool,
-    ) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let ctx = self.build_exec_context(readonly_override, None, 0, false);
-        let action = args
-            .get("action")
-            .and_then(|v| v.as_str())
-            .unwrap_or("list");
-        let mut cli_args = vec![action.to_string()];
-        if let Some(pat) = args.get("pattern").and_then(|v| v.as_str()) {
-            if !pat.is_empty() {
-                cli_args.push(pat.to_string());
+    fn exec_explore(&self, args: &Value, ro: bool) -> Result<(String, Option<i32>), ApiError> {
+        let a: ExploreArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        let action = a.action.as_deref().unwrap_or("ctx").trim().to_ascii_lowercase();
+        let ctx = self.build_exec_context(ro, a.cwd.as_deref(), a.max_chars, a.full);
+        ctx.resolve_cwd()?;
+        let path = a.path.as_deref().unwrap_or(".");
+        let text = match action.as_str() {
+            "" | "ctx" => build_workspace_ctx(&ctx, path, a.depth.unwrap_or(2), a.max_entries.or(a.limit).unwrap_or(120), a.include_map.unwrap_or(true))?.0,
+            "grep" => {
+                let pat = a.pattern.as_deref().unwrap_or("");
+                let gopts = GrepOptions {
+                    pattern: pat.into(), path: path.into(), glob: a.glob.unwrap_or_default(),
+                    ignore_case: a.ignore_case, fixed: a.fixed,
+                    context: GrepOptions::resolve_context(a.context, a.before_context, a.after_context),
+                    before_context: a.before_context, after_context: a.after_context,
+                    limit: a.limit.unwrap_or(200), max_depth: a.depth.unwrap_or(DEFAULT_WALK_DEPTH), files_only: a.files_only, count_only: a.count_only,
+                };
+                grep_search(&ctx, &gopts)?.0
             }
-        }
-        if let Some(id) = args.get("history_id").and_then(|v| v.as_str()) {
-            if !id.is_empty() {
-                cli_args.push(id.to_string());
+            "find" => find_files(&ctx, path, a.pattern.as_deref().unwrap_or(""), a.query.as_deref().unwrap_or(""), a.kind.as_deref().unwrap_or(""), a.depth.unwrap_or(0), a.limit.unwrap_or(200))?.0,
+            "cat" => {
+                let target = a.path.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "cat requires 'path'"))?;
+                read_file_lines(&ctx, target, a.start, a.end, a.line_numbers)?.0
             }
-        }
-        if let Some(lines) = args.get("lines").and_then(|v| v.as_u64()) {
-            cli_args.push("-n".to_string());
-            cli_args.push(lines.to_string());
-        }
-        if let Some(start) = args.get("start").and_then(|v| v.as_u64()) {
-            cli_args.push("--start".to_string());
-            cli_args.push(start.to_string());
-        }
-        if let Some(end) = args.get("end").and_then(|v| v.as_u64()) {
-            cli_args.push("--end".to_string());
-            cli_args.push(end.to_string());
-        }
-        if args.get("ignore_case").and_then(|v| v.as_bool()).unwrap_or(false) {
-            cli_args.push("-i".to_string());
-        }
-        if args.get("is_regex").and_then(|v| v.as_bool()).unwrap_or(false) {
-            cli_args.push("-E".to_string());
-        }
-        if let Some(c) = args.get("context").and_then(|v| v.as_u64()) {
-            cli_args.push("-C".to_string());
-            cli_args.push(c.to_string());
-        }
-        if let Some(l) = args.get("limit").and_then(|v| v.as_u64()) {
-            cli_args.push("--limit".to_string());
-            cli_args.push(l.to_string());
-        }
-
-        let (text, _) = run_history_command(&ctx.opts, &cli_args)
-            .map_err(|e| (leak_err_code(&e.code), e.message))?;
-        Ok((text, Some(0)))
-    }
-
-    fn exec_batch(
-        &self,
-        args: &Value,
-        readonly_override: bool,
-        cancel: Option<Arc<AtomicBool>>,
-    ) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let Some(script) = extract_batch_script(args) else {
-            return Err(("INVALID_ARGUMENT", "script (or steps) is required".to_string()));
+            "head" | "tail" => {
+                let target = a.path.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", format!("{} requires 'path'", action)))?;
+                let bytes = read_text_file_bounded(&ctx.resolve_existing(target)?)?;
+                let content = String::from_utf8_lossy(&bytes);
+                apply_view(&content, &ViewOptions { mode: action.clone(), lines: a.lines.unwrap_or(20), line_numbers: a.line_numbers, ..Default::default() })?.0
+            }
+            "ls" => list_dir(&ctx, path, a.depth.unwrap_or(1), a.show_hidden, a.limit.unwrap_or(500))?.0,
+            "tree" => tree_dir_opts(&ctx, path, a.depth.unwrap_or(3), a.limit.or(a.max_entries).unwrap_or(200), a.show_hidden, a.dirs_only)?.0,
+            "map" => build_repo_map(&ctx, path, a.max_files.or(a.limit).unwrap_or(80), a.max_symbols.unwrap_or(40))?.0,
+            "stat" => {
+                let target = a.path.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "stat requires 'path'"))?;
+                stat_path(&ctx, target)?.0
+            }
+            other => return Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported explore action '{}'", other))),
         };
-        let cwd = args.get("cwd").and_then(|v| v.as_str());
-        let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
-        let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let ctx = self.build_exec_context(readonly_override, cwd, max_chars, full);
+        let cwd_str = ctx.effective_cwd().display().to_string();
+        let res = process_output(OutputRequest { command: &format!("{} {}", action, path), stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
+        let target_disp = format_mcp_target(a.cwd.as_deref(), path);
+        let header = if action == "grep" {
+            format!("[lsh_explore grep {:?} {}]\n", a.pattern.as_deref().unwrap_or(""), target_disp)
+        } else {
+            format!("[lsh_explore {} {}]\n", action, target_disp)
+        };
+        Ok((format!("{}{}", header, res.text), Some(0)))
+    }
 
-        let (formatted, _, all_ok) =
-            execute_batch(&ctx, &script, cancel).map_err(|e| (leak_err_code(&e.code), e.message))?;
+    fn exec_meta(&self, args: &Value, ro: bool) -> Result<(String, Option<i32>), ApiError> {
+        let a: MetaArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        let action = a.action.as_deref().unwrap_or("status").trim().to_ascii_lowercase();
+        let ctx = self.build_exec_context(ro, None, 0, false);
+        match action.as_str() {
+            "" | "status" => {
+                let (t, _) = sysinfo(&ctx);
+                Ok((format!("lsh {} OK\nmcp_root: {}\n{}", CLI_VERSION, self.workspace_root.display(), t), Some(0)))
+            }
+            "stats" => Ok((run_stats(a.days.unwrap_or(7))?.0, Some(0))),
+            "history" => {
+                let mut cli = vec![a.history_action.unwrap_or_else(|| "list".into())];
+                if let Some(p) = a.pattern.filter(|s| !s.is_empty()) { cli.push(p); }
+                if let Some(id) = a.history_id.filter(|s| !s.is_empty()) { cli.push(id); }
+                if let Some(n) = a.lines { cli.extend(["-n".into(), n.to_string()]); }
+                if let Some(s) = a.start { cli.extend(["--start".into(), s.to_string()]); }
+                if let Some(e) = a.end { cli.extend(["--end".into(), e.to_string()]); }
+                if a.ignore_case { cli.push("-i".into()); }
+                if a.is_regex { cli.push("-E".into()); }
+                if let Some(c) = a.context { cli.extend(["-C".into(), c.to_string()]); }
+                if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
+                Ok((run_history_command(&ctx.opts, &cli)?.0, Some(0)))
+            }
+            other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported meta action '{}' (expected status|stats|history)", other))),
+        }
+    }
+
+    fn exec_history(&self, args: &Value, ro: bool) -> Result<(String, Option<i32>), ApiError> {
+        let a: HistoryArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        let ctx = self.build_exec_context(ro, None, 0, false);
+        let mut cli = vec![a.action.unwrap_or_else(|| "list".into())];
+        if let Some(p) = a.pattern.filter(|s| !s.is_empty()) { cli.push(p); }
+        if let Some(id) = a.history_id.filter(|s| !s.is_empty()) { cli.push(id); }
+        if let Some(n) = a.lines { cli.extend(["-n".into(), n.to_string()]); }
+        if let Some(s) = a.start { cli.extend(["--start".into(), s.to_string()]); }
+        if let Some(e) = a.end { cli.extend(["--end".into(), e.to_string()]); }
+        if a.ignore_case { cli.push("-i".into()); }
+        if a.is_regex { cli.push("-E".into()); }
+        if let Some(c) = a.context { cli.extend(["-C".into(), c.to_string()]); }
+        if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
+        Ok((run_history_command(&ctx.opts, &cli)?.0, Some(0)))
+    }
+
+    fn exec_batch(&self, args: &Value, ro: bool, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
+        let script = extract_batch_script(args).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "script (or steps) is required"))?;
+        let a: BatchArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        let ctx = self.build_exec_context(ro, a.cwd.as_deref(), a.max_chars, a.full);
+        ctx.resolve_cwd()?; // Validate cwd inside sandbox before executing any step!
+        let (formatted, _, all_ok) = execute_batch_opts(&ctx, &script, a.parallel, cancel)?;
         Ok((formatted, Some(if all_ok { 0 } else { 1 })))
     }
 
-    fn exec_run(
-        &self,
-        args: &Value,
-        cancel: Option<Arc<AtomicBool>>,
-    ) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let command = args
-            .get("command")
-            .or_else(|| args.get("cmd"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
-        if command.is_empty() {
-            return Err(("INVALID_ARGUMENT", "command (or cmd) is required".to_string()));
-        }
-        let cwd = args.get("cwd").and_then(|v| v.as_str());
-        let shell = args.get("shell").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let timeout_sec = args.get("timeout_sec").and_then(|v| v.as_i64());
-        let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
-        let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    fn exec_run(&self, args: &Value, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
+        let a: RunArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        let command = a.command.trim();
+        if command.is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "command (or cmd) is required")); }
+        let mut ctx = self.build_exec_context(false, a.cwd.as_deref(), a.max_chars, a.full);
+        let eff_cwd = ctx.resolve_cwd()?; // Fixes relative cwd double-join AND enforces sandbox!
+        if let Some(t) = a.tail { ctx.opts.view = ViewOptions { mode: "tail".into(), lines: t, ..Default::default() }; }
+        else if let Some(h) = a.head { ctx.opts.view = ViewOptions { mode: "head".into(), lines: h, ..Default::default() }; }
+        else if let Some(g) = a.grep.filter(|s| !s.is_empty()) { ctx.opts.view = ViewOptions { mode: "grep".into(), pattern: g, ..Default::default() }; }
 
-        let mut ctx = self.build_exec_context(false, cwd, max_chars, full);
-        if let Some(t) = args.get("tail").and_then(|v| v.as_u64()) {
-            ctx.opts.view = ViewOptions {
-                mode: "tail".to_string(),
-                lines: t as usize,
-                ..Default::default()
-            };
-        } else if let Some(h) = args.get("head").and_then(|v| v.as_u64()) {
-            ctx.opts.view = ViewOptions {
-                mode: "head".to_string(),
-                lines: h as usize,
-                ..Default::default()
-            };
-        } else if let Some(g) = args.get("grep").and_then(|v| v.as_str()) {
-            if !g.is_empty() {
-                ctx.opts.view = ViewOptions {
-                    mode: "grep".to_string(),
-                    pattern: g.to_string(),
-                    ..Default::default()
-                };
-            }
-        }
-
-        let eff_cwd = ctx.effective_cwd();
         let req = ShellExecRequest {
             command: command.to_string(),
-            shell: Some(resolve_shell(shell.as_deref().unwrap_or("auto"))),
-            cwd: cwd.map(|s| s.to_string()),
-            env: HashMap::new(),
-            timeout_sec,
+            shell: Some(resolve_shell(a.shell.as_deref().unwrap_or("auto"))),
+            cwd: None, // already validated & set in ctx.opts.cwd (no double-join!)
+            env: HashMap::new(), timeout_sec: a.timeout_sec,
         };
-        let raw_map =
-            exec_shell_raw(&ctx, &req, cancel).map_err(|e| (leak_err_code(&e.code), e.message))?;
-        let stdout = raw_map
-            .get("stdout")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let stderr = raw_map
-            .get("stderr")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let exit_code = raw_map
-            .get("exit_code")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0) as i32;
-        let duration_ms = raw_map
-            .get("duration_ms")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
+        let mut raw_map = exec_shell_raw(&ctx, &req, cancel)?;
+        let exit_code = raw_map.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+        let duration_ms = raw_map.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+        let stdout = raw_map.remove("stdout").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        let stderr = raw_map.remove("stderr").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
 
-        let processed = process_output(OutputRequest {
-            command,
-            stdout: &stdout,
-            stderr: &stderr,
-            cwd: &eff_cwd.display().to_string(),
-            exit_code,
-            duration_ms,
-            builtin: false,
-            opts: &ctx.opts,
-            source_tag: "mcp",
-            record_stats: true,
-        });
-
-        let mut out = processed.text;
+        let processed = process_output(OutputRequest { command, stdout: &stdout, stderr: &stderr, cwd: &eff_cwd.display().to_string(), exit_code, duration_ms, builtin: false, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
+        let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
+        let mut out = format!("[lsh_run {}] {}\n{}", cwd_label, command, processed.text);
         if exit_code != 0 {
-            if !out.ends_with('\n') && !out.is_empty() {
-                out.push('\n');
-            }
+            if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
             out.push_str(&format!("[exit_code={}]\n", exit_code));
         }
         Ok((out, Some(exit_code)))
     }
 
-    fn exec_patch(&self, args: &Value) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let patch = args
-            .get("patch")
-            .or_else(|| args.get("diff"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if patch.trim().is_empty() {
-            return Err(("INVALID_ARGUMENT", "patch (or diff) is required".to_string()));
-        }
-        let cwd = args.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
-        let reverse = args.get("reverse").and_then(|v| v.as_bool()).unwrap_or(false);
-        let three_way = args.get("three_way").and_then(|v| v.as_bool()).unwrap_or(false);
-        let strip = args.get("strip").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-
-        let ctx = self.build_exec_context(false, cwd.as_deref(), 0, false);
-        let opts = PatchOptions {
-            patch,
-            dry_run,
-            reverse,
-            three_way,
-            strip,
-            cwd,
+    fn exec_edit(&self, args: &Value) -> Result<(String, Option<i32>), ApiError> {
+        let a: EditArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        if a.path.trim().is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "path is required")); }
+        let ctx = self.build_exec_context(false, a.cwd.as_deref(), 0, false);
+        ctx.resolve_cwd()?;
+        let inferred = if let Some(m) = a.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            m.to_ascii_lowercase()
+        } else if a.old.is_some() {
+            "replace".into()
+        } else if a.start.is_some() || a.end.is_some() {
+            "lines".into()
+        } else if a.content.is_some() {
+            "write".into()
+        } else {
+            "replace".into()
         };
-        let (text, _) =
-            apply_patch(&ctx, &opts).map_err(|e| (leak_err_code(&e.code), e.message))?;
-        Ok((text, Some(0)))
+        let target_disp = format_mcp_target(a.cwd.as_deref(), &a.path);
+        if inferred == "write" {
+            let content = a.content.ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "write mode requires 'content'"))?;
+            let body = normalize_write_eol(&ctx, &a.path, content, a.eol.as_deref().unwrap_or("keep"))?;
+            let val = write_file_atomic(&ctx, &a.path, &body, a.sha256.as_deref(), a.backup)?;
+            let out = format!(
+                "wrote {} ({} bytes, sha256={})\n",
+                target_disp,
+                val["bytes"].as_u64().unwrap_or(0),
+                val["sha256"].as_str().unwrap_or("")
+            );
+            return Ok((out, Some(0)));
+        }
+        let val = match inferred.as_str() {
+            "replace" => edit_file_replace(
+                &ctx, &a.path, a.old.as_deref().unwrap_or(""), a.new.as_deref().unwrap_or(""),
+                a.replace_all, a.sha256.as_deref(), a.dry_run, a.backup,
+            )?,
+            "lines" => edit_file_lines(
+                &ctx, &a.path, a.start.unwrap_or(0), a.end.unwrap_or(0),
+                a.content.as_deref().unwrap_or(""), a.sha256.as_deref(), a.dry_run, a.backup,
+            )?,
+            _ => return Err(ApiError::new("INVALID_ARGUMENT", "mode must be 'replace', 'lines', or 'write'")),
+        };
+        let mut out = String::new();
+        if val["dry_run"].as_bool() == Some(true) { out.push_str("dry_run=true (no file written)\n"); }
+        let diff = val["diff"].as_str().unwrap_or("");
+        if !diff.is_empty() {
+            out.push_str(&format!("--- a/{}\n+++ b/{}\n{}", target_disp, target_disp, diff));
+        } else {
+            out.push_str(&format!("{}: no changes\n", target_disp));
+        }
+        Ok((out, Some(0)))
     }
+
+    fn exec_fs(&self, args: &Value) -> Result<(String, Option<i32>), ApiError> {
+        let a: FsArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        let action = a.action.trim().to_ascii_lowercase();
+        let ctx = self.build_exec_context(false, a.cwd.as_deref(), 0, false);
+        ctx.resolve_cwd()?;
+        match action.as_str() {
+            "mkdir" | "rm" => {
+                let mut targets = a.paths;
+                if let Some(p) = a.path.filter(|s| !s.trim().is_empty()) { targets.insert(0, p); }
+                if targets.is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", format!("{} requires 'path' or 'paths'", action))); }
+                let mut out = String::new();
+                for t in &targets {
+                    let val = if action == "rm" { delete_path(&ctx, t)? } else { mkdir_path(&ctx, t)? };
+                    out.push_str(&format!("{}: {}\n", if action == "rm" { "removed" } else { "created" }, val["path"].as_str().unwrap_or(t)));
+                }
+                Ok((out, Some(0)))
+            }
+            "cp" | "mv" => {
+                let src = a.src.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", format!("{} requires 'src'", action)))?;
+                let dst = a.dst.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", format!("{} requires 'dst'", action)))?;
+                if action == "mv" { move_path(&ctx, src, dst)?; } else { copy_path(&ctx, src, dst)?; }
+                Ok((format!("{}: {} -> {}\n", if action == "mv" { "moved" } else { "copied" }, src, dst), Some(0)))
+            }
+            other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported fs action '{}' (expected mkdir|cp|mv|rm)", other))),
+        }
+    }
+
+    fn exec_patch(&self, args: &Value) -> Result<(String, Option<i32>), ApiError> {
+        let a: PatchArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        if a.patch.trim().is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "patch (or diff) is required")); }
+        let ctx = self.build_exec_context(false, a.cwd.as_deref(), 0, false);
+        ctx.resolve_cwd()?;
+        let opts = PatchOptions { patch: a.patch, dry_run: a.dry_run, reverse: a.reverse, three_way: a.three_way, strip: a.strip.unwrap_or(1), cwd: None };
+        Ok((apply_patch(&ctx, &opts)?.0, Some(0)))
+    }
+}
+
+fn format_mcp_target(cwd: Option<&str>, path: &str) -> String {
+    let c = cwd.map(str::trim).unwrap_or("").trim_end_matches(&['/', '\\'][..]);
+    let p = path.trim();
+    if c.is_empty() || c == "." { return if p.is_empty() { ".".into() } else { p.replace('\\', "/") }; }
+    if p.is_empty() || p == "." { return c.replace('\\', "/"); }
+    if std::path::Path::new(p).is_absolute() { return p.replace('\\', "/"); }
+    format!("{}/{}", c.replace('\\', "/"), p.replace('\\', "/"))
+}
+
+fn merge_action(args: &Value, action: &str) -> Value {
+    let mut map = args.as_object().cloned().unwrap_or_default();
+    map.insert("action".into(), json!(action));
+    Value::Object(map)
+}
+
+fn merge_mode(args: &Value, mode: &str) -> Value {
+    let mut map = args.as_object().cloned().unwrap_or_default();
+    map.insert("mode".into(), json!(mode));
+    Value::Object(map)
 }
 
 fn extract_batch_script(args: &Value) -> Option<String> {
-    if let Some(s) = args.get("script").and_then(|v| v.as_str()) {
-        if !s.trim().is_empty() {
-            return Some(s.to_string());
-        }
+    if let Some(s) = args.get("script").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some(s.to_string());
     }
-    if let Some(steps) = args.get("steps") {
-        if let Some(s) = steps.as_str() {
-            if !s.trim().is_empty() {
-                return Some(s.to_string());
-            }
-        } else if let Some(arr) = steps.as_array() {
-            if arr.is_empty() {
-                return None;
-            }
-            if arr.iter().all(|v| v.is_string()) {
-                let joined: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
-                let text = joined.join("\n");
-                if !text.trim().is_empty() {
-                    return Some(text);
-                }
-            } else if let Ok(serialized) = serde_json::to_string(arr) {
-                return Some(serialized);
-            }
-        }
-    }
-    None
-}
-
-fn leak_err_code(code: &str) -> &'static str {
-    match code {
-        "SANDBOX_VIOLATION" => "SANDBOX_VIOLATION",
-        "POLICY_DENIED" => "POLICY_DENIED",
-        "READONLY_MODE" => "READONLY_MODE",
-        "NOT_FOUND" => "NOT_FOUND",
-        "CONFLICT" => "CONFLICT",
-        "USAGE_ERROR" => "USAGE_ERROR",
-        "TIMEOUT" => "TIMEOUT",
-        "CANCELED" => "CANCELED",
-        _ => "ERROR",
+    let steps = args.get("steps")?;
+    if let Some(s) = steps.as_str().filter(|s| !s.trim().is_empty()) { return Some(s.to_string()); }
+    let arr = steps.as_array().filter(|a| !a.is_empty())?;
+    if arr.iter().all(|v| v.is_string()) {
+        let text = arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("\n");
+        (!text.trim().is_empty()).then_some(text)
+    } else {
+        serde_json::to_string(arr).ok()
     }
 }

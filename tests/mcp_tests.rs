@@ -1,4 +1,4 @@
-#![cfg(feature = "mcp")]
+#![cfg(feature = "mcp-http")]
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -117,6 +117,9 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     )
     .unwrap();
     assert_eq!(init["result"]["serverInfo"]["name"], json!("lsh"));
+    let instr = init["result"]["instructions"].as_str().unwrap();
+    assert!(instr.contains(&dir.display().to_string()), "instructions should include MCP root: {}", instr);
+    assert!(instr.contains("cwd"), "instructions should mention cwd hint: {}", instr);
 
     let list = handle_jsonrpc_request(
         &runtime,
@@ -128,8 +131,20 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     )
     .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 7);
     assert!(tools.iter().all(|t| t.get("annotations").is_some()));
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"lsh_explore"));
+    assert!(names.contains(&"lsh_batch"));
+    assert!(names.contains(&"lsh_meta"));
+    assert!(names.contains(&"lsh_edit"));
+    assert!(names.contains(&"lsh_patch"));
+    assert!(names.contains(&"lsh_fs"));
+    assert!(names.contains(&"lsh_run"));
+    assert!(!names.contains(&"lsh_check"));
+    assert!(!names.contains(&"lsh_history"));
+    assert!(!names.contains(&"lsh_ctx"));
+    assert!(!names.contains(&"lsh_write"));
 
     let ctx_res = handle_jsonrpc_request(
         &runtime,
@@ -165,7 +180,9 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
+    assert!(!ro_names.contains(&"lsh_edit"));
     assert!(!ro_names.contains(&"lsh_patch"));
+    assert!(!ro_names.contains(&"lsh_fs"));
     assert!(!ro_names.contains(&"lsh_run"));
     assert_eq!(ro_names.len(), 3);
 
@@ -1036,6 +1053,197 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
         .unwrap();
     assert!(sub_srv.verify_bearer_token(&tok_allowed).is_ok());
     assert!(sub_srv.verify_bearer_token(&tok_mallory).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
+    let dir = temp_dir("mcp_write_edit");
+    let audit = Arc::new(McpAuditLogger::stderr());
+    let runtime = McpToolRuntime {
+        workspace_root: dir.clone(),
+        readonly: false,
+        exec_policy: Arc::new(McpExecPolicy::default()),
+        history_dir: dir.join(".hist").display().to_string(),
+        audit: audit.clone(),
+    };
+
+    // 1. lsh_write with Chinese smart quotes (JSON-RPC bypasses shell completely)
+    let w = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "lsh_write",
+                "arguments": {
+                    "path": "docs/note.md",
+                    "content": "标题：\u{201C}测试\u{201D}\n第二行\n"
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(w["result"]["isError"], json!(false));
+    assert_eq!(
+        fs::read_to_string(dir.join("docs/note.md")).unwrap(),
+        "标题：\u{201C}测试\u{201D}\n第二行\n"
+    );
+
+    // 2. lsh_edit replace mode with smart quotes
+    let e = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "docs/note.md",
+                    "old": "\u{201C}测试\u{201D}",
+                    "new": "\u{201C}通过\u{201D}"
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(e["result"]["isError"], json!(false));
+    assert!(e["result"]["content"][0]["text"].as_str().unwrap().contains("+\u{6807}"));
+    assert_eq!(
+        fs::read_to_string(dir.join("docs/note.md")).unwrap(),
+        "标题：\u{201C}通过\u{201D}\n第二行\n"
+    );
+
+    // 3. lsh_edit lines mode + dry_run
+    let dry = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "docs/note.md",
+                    "mode": "lines",
+                    "start": 2,
+                    "end": 2,
+                    "content": "第三行",
+                    "dry_run": true
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(dry["result"]["isError"], json!(false));
+    assert!(dry["result"]["content"][0]["text"].as_str().unwrap().contains("dry_run=true"));
+    assert!(fs::read_to_string(dir.join("docs/note.md")).unwrap().contains("第二行"));
+
+    // 4. Sandbox escape is rejected for both lsh_write and lsh_edit
+    let esc_w = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "lsh_write", "arguments": { "path": "../escape.txt", "content": "x" } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(esc_w["result"]["isError"], json!(true));
+
+    // 5. Readonly runtime & read-only scope reject lsh_write and lsh_edit
+    let ro_runtime = McpToolRuntime { readonly: true, ..runtime.clone() };
+    let ro_w = handle_jsonrpc_request(
+        &ro_runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "lsh_write", "arguments": { "path": "a.txt", "content": "x" } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(ro_w["result"]["isError"], json!(true));
+    assert_eq!(runtime.required_scope_for_call("lsh_write", &json!({})), "lsh:write");
+    assert_eq!(runtime.required_scope_for_call("lsh_edit", &json!({})), "lsh:write");
+    assert_eq!(runtime.required_scope_for_call("lsh_fs", &json!({})), "lsh:write");
+
+    // 6. lsh_explore defaults to ctx, plus grep/find/cat/head/tail/ls/tree/stat
+    let exp_ctx = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "lsh_explore", "arguments": {} } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(exp_ctx["result"]["isError"], json!(false));
+    assert!(exp_ctx["result"]["content"][0]["text"].as_str().unwrap().contains("note.md"));
+
+    let exp_grep = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "lsh_explore", "arguments": { "action": "grep", "pattern": "\u{201C}通过\u{201D}", "fixed": true } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(exp_grep["result"]["isError"], json!(false));
+    assert!(exp_grep["result"]["content"][0]["text"].as_str().unwrap().contains("note.md"));
+
+    let exp_tail = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "lsh_explore", "arguments": { "action": "tail", "path": "docs/note.md", "lines": 1 } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(exp_tail["result"]["isError"], json!(false));
+    assert!(exp_tail["result"]["content"][0]["text"].as_str().unwrap().contains("第二行"));
+
+    // 7. lsh_edit auto-infers write mode when only path + content provided
+    let auto_w = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "lsh_edit", "arguments": { "path": "auto.txt", "content": "hello\n" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(auto_w["result"]["isError"], json!(false));
+    assert_eq!(fs::read_to_string(dir.join("auto.txt")).unwrap(), "hello\n");
+
+    // 8. lsh_fs: mkdir, cp, mv, rm + sandbox escape rejection
+    let fs_mk = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "lsh_fs", "arguments": { "action": "mkdir", "path": "sub/dir" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(fs_mk["result"]["isError"], json!(false));
+    assert!(dir.join("sub/dir").is_dir());
+
+    let fs_cp = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "lsh_fs", "arguments": { "action": "cp", "src": "auto.txt", "dst": "sub/dir/copy.txt" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(fs_cp["result"]["isError"], json!(false));
+    assert!(dir.join("sub/dir/copy.txt").exists());
+
+    let fs_rm_esc = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "lsh_fs", "arguments": { "action": "rm", "path": "../outside.txt" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(fs_rm_esc["result"]["isError"], json!(true));
+
+    // 9. lsh_meta (status / stats / history) + lsh_check
+    let meta_st = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "status" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(meta_st["result"]["isError"], json!(false));
+    assert!(meta_st["result"]["content"][0]["text"].as_str().unwrap().contains("OK"));
+
+    let meta_hist = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "history", "history_action": "list" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(meta_hist["result"]["isError"], json!(false));
+
+    let b_async = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "lsh_batch", "arguments": { "steps": ["@run echo hi1", "@run echo hi2"], "async": true } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(b_async["result"]["isError"], json!(false));
+    let b_txt = b_async["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(b_txt.contains("hi1") && b_txt.contains("hi2"));
 
     let _ = fs::remove_dir_all(&dir);
 }

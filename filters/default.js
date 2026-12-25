@@ -43,22 +43,8 @@ function dedupEntries(entries) {
 
 function extractDiagnostics(entries) {
   const diagRe = /(?:^.+?:\d+(?::\d+)?:\s*(?:error|fatal|warning)|^(?:error|fatal|panic|traceback|exception|fail(?:ed)?)\b|\b(?:CS\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b)/i;
-  const include = new Array(entries.length).fill(false);
-  let hits = 0;
-  for (let i = 0; i < entries.length; i++) {
-    if (diagRe.test(entries[i][1])) {
-      hits++;
-      const lo = Math.max(0, i - 1);
-      const hi = Math.min(entries.length, i + 3);
-      for (let j = lo; j < hi; j++) include[j] = true;
-    }
-  }
-  if (hits === 0) return null;
-  const kept = [];
-  for (let i = 0; i < entries.length; i++) {
-    if (include[i]) kept.push(entries[i]);
-  }
-  return kept;
+  const g = lsh.grep(entries, diagRe, { before: 1, after: 2 });
+  return g.count > 0 ? g.matches : null;
 }
 
 function aggregateWarnings(entries) {

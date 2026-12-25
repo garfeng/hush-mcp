@@ -1,12 +1,13 @@
 [package]
 name = "lsh"
-version = "2.0.17"
+version = "2.0.27"
 edition = "2021"
 description = "Cross-Language Agent-Native Local Shell with MCP Server"
 
 [features]
-default = ["mcp"]
-mcp = [
+default = ["mcp-http"]
+mcp = ["mcp-http"]
+mcp-http = [
     "dep:base64",
     "dep:subtle",
     "dep:tokio",

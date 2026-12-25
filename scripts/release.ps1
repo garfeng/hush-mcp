@@ -46,8 +46,8 @@ try {
         @{ OS = "darwin";  Arch = "arm64"; RustTarget = "aarch64-apple-darwin";        ZigTarget = "aarch64-apple-darwin";           Ext = "" }
     )
     $editions = @(
-        @{ Suffix = "";       NoDefault = $false; Label = "full (with MCP)" },
-        @{ Suffix = "-nomcp"; NoDefault = $true;  Label = "lite (no MCP)" }
+        @{ Suffix = "";       NoDefault = $false; Label = "http (full MCP)" },
+        @{ Suffix = "-stdio"; NoDefault = $true;  Label = "stdio (local MCP)" }
     )
 
     $checksumLines = New-Object System.Collections.Generic.List[string]

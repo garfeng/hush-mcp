@@ -1,238 +1,104 @@
-use crate::error::ApiError;
+use crate::chunks::{format_grep_hunks, format_line_slice, normalize_lines, split_normalized_lines};
+use crate::error::{parse_num_flag, ApiError};
 use crate::types::ViewOptions;
 use regex_lite::{Regex, RegexBuilder};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
+pub enum LineMatcher { Regex(Regex), Literal(String), AsciiCi(Vec<u8>), UnicodeCi(String) }
+
+impl LineMatcher {
+    pub fn new(pattern: &str, ignore_case: bool, fixed: bool) -> Self {
+        if !fixed { if let Ok(re) = RegexBuilder::new(pattern).case_insensitive(ignore_case).build() { return Self::Regex(re); } }
+        if !ignore_case { Self::Literal(pattern.into()) }
+        else if pattern.is_ascii() { Self::AsciiCi(pattern.bytes().map(|b| b.to_ascii_lowercase()).collect()) }
+        else { Self::UnicodeCi(pattern.to_lowercase()) }
+    }
+    #[inline]
+    pub fn is_match(&self, line: &str) -> bool {
+        match self {
+            Self::Regex(re) => re.is_match(line),
+            Self::Literal(p) => line.contains(p.as_str()),
+            Self::AsciiCi(n) => n.is_empty() || line.as_bytes().windows(n.len()).any(|w| w.iter().zip(n).all(|(a, b)| a.to_ascii_lowercase() == *b)),
+            Self::UnicodeCi(p) => line.to_lowercase().contains(p.as_str()),
+        }
+    }
+}
+
 pub fn parse_view_spec(spec: &str) -> Result<ViewOptions, ApiError> {
     let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        return Ok(ViewOptions::default());
-    }
-    let (mode, arg) = match trimmed.split_once(':') {
-        Some((m, a)) => (m.trim().to_ascii_lowercase(), a.trim()),
-        None => (trimmed.to_ascii_lowercase(), ""),
-    };
+    if trimmed.is_empty() { return Ok(ViewOptions::default()); }
+    let (mode, arg) = trimmed.split_once(':').map(|(m, a)| (m.trim().to_ascii_lowercase(), a.trim())).unwrap_or_else(|| (trimmed.to_ascii_lowercase(), ""));
     let mut v = ViewOptions::default();
     match mode.as_str() {
-        "tail" | "head" => {
-            v.mode = mode;
-            v.lines = if arg.is_empty() {
-                50
-            } else {
-                crate::error::parse_num_flag(&format!("view {}", v.mode), arg)?
-            };
+        "tail" | "head" => { v.lines = if arg.is_empty() { 50 } else { parse_num_flag(&format!("view {}", mode), arg)? }; v.mode = mode; }
+        "grep" | "fuzzy" => {
+            if arg.is_empty() { return Err(ApiError::usage(format!("view {}:<pattern> requires a pattern", mode))); }
+            v.limit = if mode == "grep" { 100 } else { 40 };
+            v.mode = mode; v.pattern = arg.into();
         }
-        "grep" => {
-            if arg.is_empty() {
-                return Err(ApiError::usage("view grep:<pattern> requires a pattern"));
-            }
-            v.mode = "grep".to_string();
-            v.pattern = arg.to_string();
-            v.limit = 100;
-        }
-        "fuzzy" => {
-            if arg.is_empty() {
-                return Err(ApiError::usage("view fuzzy:<query> requires a query"));
-            }
-            v.mode = "fuzzy".to_string();
-            v.pattern = arg.to_string();
-            v.limit = 40;
-        }
-        _ => {
-            return Err(ApiError::usage(format!(
-                "unsupported view mode '{}' (expected tail|head|grep|fuzzy)",
-                mode
-            )));
-        }
+        _ => return Err(ApiError::usage(format!("unsupported view mode '{}' (expected tail|head|grep|fuzzy)", mode))),
     }
     Ok(v)
 }
 
 pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), ApiError> {
-    let norm = crate::chunks::normalize_lines(text);
-    let lines = crate::chunks::split_normalized_lines(&norm);
-    let total_lines = lines.len();
-
+    let norm = normalize_lines(text);
+    let lines = split_normalized_lines(&norm);
+    let total = lines.len();
     match opts.mode.as_str() {
-        "tail" => {
+        "tail" | "head" => {
             let n = if opts.lines == 0 { 50 } else { opts.lines };
-            let start = total_lines.saturating_sub(n);
-            let slice = &lines[start..];
-            let start_line = if slice.is_empty() { 0 } else { start + 1 };
-            let out = crate::chunks::format_line_slice(slice, start + 1, total_lines, opts.line_numbers);
-            Ok((
-                out,
-                json!({
-                    "mode": "tail",
-                    "lines": slice.len(),
-                    "total_lines": total_lines,
-                    "start_line": start_line,
-                    "end_line": total_lines,
-                }),
-            ))
+            let (s, e) = if opts.mode == "tail" { (total.saturating_sub(n), total) } else { (0, n.min(total)) };
+            let slice = &lines[s..e];
+            Ok((format_line_slice(slice, s + 1, total, opts.line_numbers), json!({ "mode": opts.mode, "lines": slice.len(), "total_lines": total, "start_line": if slice.is_empty() { 0 } else { s + 1 }, "end_line": e })))
         }
-        "head" => {
-            let n = if opts.lines == 0 { 50 } else { opts.lines };
-            let end = n.min(total_lines);
-            let slice = &lines[..end];
-            let start_line = if slice.is_empty() { 0 } else { 1 };
-            let out = crate::chunks::format_line_slice(slice, 1, total_lines, opts.line_numbers);
-            Ok((
-                out,
-                json!({
-                    "mode": "head",
-                    "lines": slice.len(),
-                    "total_lines": total_lines,
-                    "start_line": start_line,
-                    "end_line": end,
-                }),
-            ))
+        "grep" => {
+            let m = LineMatcher::new(&opts.pattern, opts.ignore_case, opts.fixed);
+            let hits: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| m.is_match(l)).map(|(i, _)| i).take(if opts.limit == 0 { 100 } else { opts.limit }).collect();
+            Ok((format_grep_hunks(None, &lines, &hits, opts.context, opts.context, true), json!({ "mode": "grep", "pattern": opts.pattern, "matched_lines": hits.len(), "total_lines": total })))
         }
-        "grep" => apply_grep_view(&lines, opts),
         "fuzzy" => Ok(apply_fuzzy_view(&lines, opts)),
-        _ => Ok((
-            text.to_string(),
-            json!({ "mode": "none", "total_lines": total_lines }),
-        )),
+        _ => Ok((text.into(), json!({ "mode": "none", "total_lines": total }))),
     }
 }
 
-fn apply_grep_view(lines: &[&str], opts: &ViewOptions) -> Result<(String, Value), ApiError> {
-    let limit = if opts.limit == 0 { 100 } else { opts.limit };
-    let ctx = opts.context;
-    let mut matched_indices: Vec<usize> = Vec::new();
-
-    // Try regex unless --fixed; fall back to literal matching on invalid regex.
-    let re_opt: Option<Regex> = if opts.fixed {
-        None
-    } else {
-        RegexBuilder::new(&opts.pattern)
-            .case_insensitive(opts.ignore_case)
-            .build()
-            .ok()
-    };
-    if let Some(re) = re_opt {
-        for (i, line) in lines.iter().enumerate() {
-            if re.is_match(line) {
-                matched_indices.push(i);
-                if matched_indices.len() >= limit {
-                    break;
-                }
-            }
-        }
-    } else {
-        let needle = if opts.ignore_case {
-            opts.pattern.to_lowercase()
-        } else {
-            opts.pattern.clone()
-        };
-        for (i, line) in lines.iter().enumerate() {
-            let hit = if opts.ignore_case {
-                line.to_lowercase().contains(&needle)
-            } else {
-                line.contains(&needle)
-            };
-            if hit {
-                matched_indices.push(i);
-                if matched_indices.len() >= limit {
-                    break;
-                }
-            }
-        }
+fn contains_term(lower: &str, term: &str, bounded: bool) -> bool {
+    if !bounded || term.len() > 3 || !term.is_ascii() { return lower.contains(term); }
+    let (bytes, mut off) = (lower.as_bytes(), 0);
+    while let Some(pos) = lower[off..].find(term) {
+        let abs = off + pos;
+        if (abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric()) && (abs + term.len() >= bytes.len() || !bytes[abs + term.len()].is_ascii_alphanumeric()) { return true; }
+        off = abs + 1;
     }
-
-    let out = crate::chunks::format_grep_hunks(None, lines, &matched_indices, ctx, ctx, true);
-
-    Ok((
-        out,
-        json!({
-            "mode": "grep",
-            "pattern": opts.pattern,
-            "matched_lines": matched_indices.len(),
-            "total_lines": lines.len(),
-        }),
-    ))
-}
-
-fn expand_fuzzy_terms(query: &str) -> Vec<String> {
-    const SYNONYMS: &[&[&str]] = &[
-        &["error", "err", "fail", "failed", "failure", "fatal", "panic", "exception", "错误", "报错", "失败", "异常", "崩溃"],
-        &["warn", "warning", "警告"],
-        &["test", "tests", "passed", "failed", "测试", "用例"],
-        &["build", "compile", "link", "编译", "构建", "链接"],
-        &["timeout", "timed out", "deadline", "超时"],
-        &["permission", "denied", "unauthorized", "forbidden", "权限", "拒绝"],
-        &["not found", "missing", "enoent", "找不到", "不存在", "缺失"],
-        &["memory", "oom", "heap", "leak", "内存", "泄漏"],
-        &["network", "connection", "refused", "socket", "网络", "连接"],
-    ];
-
-    let base_terms: Vec<String> = query
-        .split_whitespace()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-
-    let mut expanded: Vec<String> = base_terms.clone();
-    let mut seen: HashSet<String> = base_terms.iter().cloned().collect();
-
-    for t in &base_terms {
-        for group in SYNONYMS {
-            if group.iter().any(|g| *g == t.as_str()) {
-                for g in *group {
-                    if seen.insert(g.to_string()) {
-                        expanded.push(g.to_string());
-                    }
-                }
-            }
-        }
-    }
-    expanded
+    false
 }
 
 fn apply_fuzzy_view(lines: &[&str], opts: &ViewOptions) -> (String, Value) {
-    let limit = if opts.limit == 0 { 40 } else { opts.limit };
-    let ctx = opts.context;
-    let terms = expand_fuzzy_terms(&opts.pattern);
-    if terms.is_empty() {
-        return (
-            String::new(),
-            json!({ "mode": "fuzzy", "query": opts.pattern, "matched_lines": 0, "total_lines": lines.len() }),
-        );
+    const SYNONYMS: &[&[&str]] = &[
+        &["error", "err", "fail", "failed", "failure", "fatal", "panic", "exception", "错误", "报错", "失败", "异常", "崩溃"],
+        &["warn", "warning", "警告"], &["test", "tests", "passed", "failed", "测试", "用例"],
+        &["build", "compile", "link", "编译", "构建", "链接"], &["timeout", "timed out", "deadline", "超时"],
+        &["permission", "denied", "unauthorized", "forbidden", "权限", "拒绝"],
+        &["not found", "missing", "enoent", "找不到", "不存在", "缺失"],
+        &["memory", "oom", "heap", "leak", "内存", "泄漏"], &["network", "connection", "refused", "socket", "网络", "连接"],
+    ];
+    let base: Vec<String> = opts.pattern.split_whitespace().map(str::to_lowercase).filter(|s| !s.is_empty()).collect();
+    if base.is_empty() { return (String::new(), json!({ "mode": "fuzzy", "query": opts.pattern, "matched_lines": 0, "total_lines": lines.len() })); }
+    let (base_len, mut terms, mut seen) = (base.len(), base.clone(), base.iter().cloned().collect::<HashSet<_>>());
+    for t in &base {
+        for g in SYNONYMS { if g.contains(&t.as_str()) { for &w in *g { if seen.insert(w.into()) { terms.push(w.into()); } } } }
     }
-
-    let mut scored: Vec<(usize, usize)> = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let lower = line.to_lowercase();
-        let mut score = 0usize;
-        for (ti, term) in terms.iter().enumerate() {
-            if lower.contains(term.as_str()) {
-                // Direct query terms score higher than synonym expansions
-                score += if ti == 0 { 3 } else { 1 };
-            }
-        }
-        if score > 0 {
-            scored.push((i, score));
-        }
-    }
-
+    let mut scored: Vec<(usize, usize)> = lines.iter().enumerate().filter_map(|(i, l)| {
+        let lower = l.to_lowercase();
+        let sc: usize = terms.iter().enumerate().filter(|(ti, t)| contains_term(&lower, t, *ti >= base_len)).map(|(ti, _)| if ti < base_len { 3 } else { 1 }).sum();
+        (sc > 0).then_some((i, sc))
+    }).collect();
     scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    scored.truncate(limit);
-    scored.sort_by_key(|(idx, _)| *idx);
-
-    let matched_indices: Vec<usize> = scored.iter().map(|(i, _)| *i).collect();
-    let out = crate::chunks::format_grep_hunks(None, lines, &matched_indices, ctx, ctx, true);
-
-    (
-        out,
-        json!({
-            "mode": "fuzzy",
-            "query": opts.pattern,
-            "matched_lines": scored.len(),
-            "total_lines": lines.len(),
-        }),
-    )
+    scored.truncate(if opts.limit == 0 { 40 } else { opts.limit });
+    scored.sort_by_key(|(i, _)| *i);
+    let matched: Vec<usize> = scored.iter().map(|(i, _)| *i).collect();
+    (format_grep_hunks(None, lines, &matched, opts.context, opts.context, true), json!({ "mode": "fuzzy", "query": opts.pattern, "matched_lines": matched.len(), "total_lines": lines.len() }))
 }
 
 pub fn build_view_history_command(history_id: &str, v: &ViewOptions) -> String {

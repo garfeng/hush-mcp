@@ -10,7 +10,10 @@
   `pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
 - Multi-platform release packaging (`dist/*.zip` + `SHA256SUMS.txt`):
   `pwsh -NoProfile -File scripts/release.ps1` (or `./scripts/release.sh` on Linux/macOS)
-- Both default (`mcp`) and lite (`--no-default-features`) builds/tests must pass with zero warnings.
+- Both default (`mcp-http` / full HTTP+stdio) and local (`--no-default-features` / stdio) builds/tests must pass with zero warnings.
 
 ## 3. Evergreen Agent Guide Freeze
 - **`AGENT_USAGE.md` 已固化为常青场景版，除非用户明确要求，禁止修改。**（具体命令与参数说明只更新在 `lsh --help` 或命令输出本身。）
+
+## 4. Mandatory Auto-Commit After Changes
+- **修改任何功能、重构或修完任何 Bug 后（在测试通过、版本号递增完成后），必须自动 `git add` 并 `git commit` 提交全部相关修改**，附上清晰准确的提交信息，禁止把已完成的工作遗留在未提交状态。

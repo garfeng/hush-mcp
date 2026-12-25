@@ -22,7 +22,7 @@ TARGETS=(
 )
 EDITIONS=(
   "full:"
-  "nomcp:--no-default-features"
+  "stdio:--no-default-features"
 )
 
 SUM_FILE="$OUT_DIR/SHA256SUMS.txt"
@@ -36,7 +36,7 @@ for t in "${TARGETS[@]}"; do
     extra_flag="${ed#*:}"
     suffix=""
     if [ -n "$extra_flag" ]; then
-      suffix="-nomcp"
+      suffix="-stdio"
     fi
 
     name="lsh-v${VERSION}-${os}-${arch}${suffix}"

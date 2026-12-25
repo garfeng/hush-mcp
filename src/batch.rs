@@ -2,19 +2,16 @@ use crate::batch_dsl::{parse_batch_input, BatchStep};
 use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
-use crate::fs_ops::{
-    find_files, grep_search, list_dir, merge_split_path_slices, read_file_lines, stat_path,
-    sysinfo, which_cmds, GrepOptions,
-};
-use crate::history::{run_history_command, truncate_head_tail};
+use crate::fs_ops::{find_files, grep_search, list_dir, merge_split_path_slices, read_file_lines, read_text_file_bounded, stat_path, sysinfo, tree_dir_opts, which_cmds, GrepOptions, DEFAULT_WALK_DEPTH};
+use crate::history::run_history_command;
 use crate::map::build_repo_map;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::record_stat_ext;
-use crate::types::{ExecContext, GlobalOptions};
-use crate::view::parse_view_spec;
+use crate::types::{ExecContext, GlobalOptions, ViewOptions};
+use crate::view::{apply_view, parse_view_spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -34,256 +31,179 @@ pub struct BatchStepResult {
 }
 
 pub fn is_readonly_batch_op(op: &str) -> bool {
-    matches!(
-        op,
-        "ctx" | "map" | "tree" | "ls" | "find" | "grep" | "cat" | "stat" | "which" | "sysinfo" | "history"
-    )
+    matches!(op, "ctx" | "map" | "tree" | "ls" | "find" | "grep" | "cat" | "head" | "tail" | "stat" | "which" | "sysinfo" | "history")
 }
 
-pub fn execute_batch(
-    ctx: &ExecContext,
-    input: &str,
-    cancel: Option<Arc<AtomicBool>>,
-) -> Result<(String, Value, bool), ApiError> {
+pub fn execute_batch(ctx: &ExecContext, input: &str, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Value, bool), ApiError> {
+    execute_batch_opts(ctx, input, false, cancel)
+}
+
+pub fn execute_batch_opts(ctx: &ExecContext, input: &str, parallel: bool, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Value, bool), ApiError> {
     let steps = parse_batch_input(input)?;
     let total_steps = steps.len();
-    let mut results = Vec::with_capacity(total_steps);
-    let mut all_ok = true;
-
-    for (i, step) in steps.into_iter().enumerate() {
-        let idx = i + 1;
-        let op = step.op.to_ascii_lowercase();
-        let res = run_single_step(ctx, idx, &op, step, cancel.clone());
-        if !res.ok {
-            all_ok = false;
-            let ro = is_readonly_batch_op(&op);
-            results.push(res);
-            // Read-only steps continue on error; mutating/exec steps stop early.
-            if !ro {
+    let (results, all_ok) = if parallel && total_steps > 1 {
+        let res_vec: Vec<BatchStepResult> = std::thread::scope(|s| {
+            let handles: Vec<_> = steps.into_iter().enumerate().map(|(i, step)| {
+                let c = cancel.clone();
+                s.spawn(move || {
+                    if c.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                        return BatchStepResult { index: i + 1, op: step.op.to_ascii_lowercase(), ok: false, error: "canceled".into(), ..Default::default() };
+                    }
+                    let op = step.op.to_ascii_lowercase();
+                    run_single_step(ctx, i + 1, &op, step, c)
+                })
+            }).collect();
+            handles.into_iter().enumerate().map(|(i, h)| {
+                h.join().unwrap_or_else(|_| BatchStepResult { index: i + 1, op: "batch".into(), ok: false, error: "batch worker panicked".into(), ..Default::default() })
+            }).collect()
+        });
+        let ok = res_vec.iter().all(|r| r.ok);
+        (res_vec, ok)
+    } else {
+        let mut results = Vec::with_capacity(total_steps);
+        let mut all_ok = true;
+        for (i, step) in steps.into_iter().enumerate() {
+            if cancel.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                all_ok = false;
                 break;
             }
-        } else {
+            let op = step.op.to_ascii_lowercase();
+            let res = run_single_step(ctx, i + 1, &op, step, cancel.clone());
+            let failed = !res.ok;
             results.push(res);
+            if failed {
+                all_ok = false;
+                if !is_readonly_batch_op(&op) { break; }
+            }
         }
-    }
-
-    let formatted = format_batch_results_with_options(&results, total_steps, &ctx.opts);
-    let total_raw_bytes: usize = results
-        .iter()
-        .map(|r| r.raw_bytes.max(r.output.len()))
-        .sum();
-    let executed_steps = results.len();
-    record_stat_ext(
-        &format!("batch ({} steps)", executed_steps),
-        total_raw_bytes,
-        formatted.len(),
-        "batch",
-        if all_ok { 0 } else { 1 },
-        "batch",
-        executed_steps,
-    );
-    let json_val = json!({
-        "ok": all_ok,
-        "total_steps": total_steps,
-        "executed_steps": executed_steps,
-        "results": results,
-    });
-    Ok((formatted, json_val, all_ok))
-}
-
-fn run_single_step(
-    ctx: &ExecContext,
-    idx: usize,
-    op: &str,
-    s: BatchStep,
-    cancel: Option<Arc<AtomicBool>>,
-) -> BatchStepResult {
-    let mut res = BatchStepResult {
-        index: idx,
-        op: op.to_string(),
-        ..Default::default()
+        (results, all_ok)
     };
 
-    match op {
-        "ctx" => match build_workspace_ctx(ctx, &s.path, s.depth, s.limit, true) {
-            Ok((text, _)) => {
-                res.ok = true;
-                res.summary = format!("ctx {}", if s.path.is_empty() { "." } else { &s.path });
-                res.output = text;
-            }
-            Err(e) => res.error = e.to_string(),
-        },
-        "map" => match build_repo_map(ctx, &s.path, 60, 30) {
-            Ok((text, _)) => {
-                res.ok = true;
-                res.summary = format!("map {}", if s.path.is_empty() { "." } else { &s.path });
-                res.output = text;
-            }
-            Err(e) => res.error = e.to_string(),
-        },
-        "tree" => match crate::fs_ops::tree_dir_opts(ctx, &s.path, s.depth, s.limit, false, s.dirs_only) {
-            Ok((text, _)) => {
-                res.ok = true;
-                res.summary = format!("tree {}", if s.path.is_empty() { "." } else { &s.path });
-                res.output = text;
-            }
-            Err(e) => res.error = e.to_string(),
-        },
-        "ls" => match list_dir(ctx, &s.path, s.depth, false, s.limit) {
-            Ok((text, _)) => {
-                res.ok = true;
-                res.summary = format!("ls {}", if s.path.is_empty() { "." } else { &s.path });
-                res.output = text;
-            }
-            Err(e) => res.error = e.to_string(),
-        },
-        "find" => match find_files(ctx, &s.path, &s.pattern, &s.query, &s.kind, s.depth, s.limit) {
-            Ok((text, _)) => {
-                res.ok = true;
-                res.summary = format!("find {} {}", s.pattern, s.query).trim().to_string();
-                res.output = text;
-            }
-            Err(e) => res.error = e.to_string(),
-        },
+    let formatted = format_batch_results(&results, total_steps);
+    let total_raw_bytes: usize = results.iter().map(|r| r.raw_bytes.max(r.output.len())).sum();
+    let executed_steps = results.len();
+    record_stat_ext(&format!("batch ({} steps)", executed_steps), total_raw_bytes, formatted.len(), "batch", if all_ok { 0 } else { 1 }, "batch", executed_steps);
+    Ok((formatted, json!({ "ok": all_ok, "async": parallel, "total_steps": total_steps, "executed_steps": executed_steps, "results": results }), all_ok))
+}
+
+fn build_step_opts(base: &GlobalOptions, s: &BatchStep) -> GlobalOptions {
+    let mut opts = base.clone();
+    if s.full { opts.full_output = true; }
+    if s.max_chars > 0 { opts.max_chars = s.max_chars; }
+    if let Some(vo) = &s.view_opts {
+        if vo.active() { opts.view = vo.clone(); }
+    } else if !s.view.is_empty() {
+        if let Ok(parsed) = parse_view_spec(&s.view) { opts.view = parsed; }
+    }
+    opts
+}
+
+fn run_single_step(ctx: &ExecContext, idx: usize, op: &str, s: BatchStep, cancel: Option<Arc<AtomicBool>>) -> BatchStepResult {
+    if matches!(op, "run" | "exec") {
+        return run_batch_shell_step(ctx, idx, s, cancel);
+    }
+    let mut res = BatchStepResult { index: idx, op: op.to_string(), ..Default::default() };
+    let disp_path = if s.path.is_empty() { "." } else { &s.path };
+
+    let outcome: Result<(String, String), ApiError> = match op {
+        "ctx" => build_workspace_ctx(ctx, &s.path, s.depth, s.limit, !s.no_map).map(|(t, _)| (format!("ctx {}", disp_path), t)),
+        "map" => build_repo_map(ctx, &s.path, if s.limit == 0 { 60 } else { s.limit }, if s.depth == 0 { 30 } else { s.depth }).map(|(t, _)| (format!("map {}", disp_path), t)),
+        "tree" => tree_dir_opts(ctx, &s.path, s.depth, s.limit, s.show_hidden, s.dirs_only).map(|(t, _)| (format!("tree {}", disp_path), t)),
+        "ls" => list_dir(ctx, &s.path, s.depth, s.show_hidden, s.limit).map(|(t, _)| (format!("ls {}", disp_path), t)),
+        "find" => find_files(ctx, &s.path, &s.pattern, &s.query, &s.kind, s.depth, s.limit).map(|(t, _)| (format!("find {} {}", s.pattern, s.query).trim().into(), t)),
         "grep" => {
-            let ctx_lines = GrepOptions::resolve_context(s.context, s.before_context, s.after_context);
             let gopts = GrepOptions {
-                pattern: s.pattern.clone(),
-                path: if s.path.is_empty() {
-                    ".".to_string()
-                } else {
-                    s.path.clone()
-                },
-                glob: s.glob.clone(),
-                ignore_case: s.ignore_case,
-                fixed: s.fixed,
-                context: ctx_lines,
-                before_context: s.before_context,
-                after_context: s.after_context,
-                limit: if s.limit == 0 { 200 } else { s.limit },
-                files_only: s.files_only,
-                count_only: s.count_only,
+                pattern: s.pattern.clone(), path: disp_path.into(), glob: s.glob.clone(),
+                ignore_case: s.ignore_case, fixed: s.fixed,
+                context: GrepOptions::resolve_context(s.context, s.before_context, s.after_context),
+                before_context: s.before_context, after_context: s.after_context,
+                limit: if s.limit == 0 { 200 } else { s.limit }, max_depth: if s.depth == 0 { DEFAULT_WALK_DEPTH } else { s.depth }, files_only: s.files_only, count_only: s.count_only,
             };
-            match grep_search(ctx, &gopts) {
-                Ok((text, _)) => {
-                    res.ok = true;
-                    res.summary = format!("grep {:?}", s.pattern);
-                    res.output = text;
-                }
-                Err(e) => res.error = e.to_string(),
-            }
+            grep_search(ctx, &gopts).map(|(t, _)| (format!("grep {:?}", s.pattern), t))
         }
         "cat" => {
-            let mut line_numbers = false;
-            let mut filtered_args = Vec::new();
+            let mut ln = s.line_numbers;
+            let mut filtered = Vec::new();
             for a in &s.args {
                 match a.as_str() {
-                    "-n" | "--line-number" | "--line-numbers" => line_numbers = true,
-                    "--plain" | "--no-line-numbers" => line_numbers = false,
-                    _ => filtered_args.push(a.clone()),
+                    "-n" | "--line-number" | "--line-numbers" => ln = true,
+                    "--plain" | "--no-line-numbers" => ln = false,
+                    _ => filtered.push(a.clone()),
                 }
             }
-            let raw_paths = if !filtered_args.is_empty() {
-                merge_split_path_slices(&filtered_args)
-            } else if !s.path.is_empty() {
-                vec![s.path.clone()]
-            } else {
-                res.error = "cat requires at least one path".to_string();
-                return res;
-            };
+            let raw_paths = if !filtered.is_empty() { merge_split_path_slices(&filtered) }
+                else if !s.path.is_empty() { vec![s.path.clone()] }
+                else { return BatchStepResult { error: "cat requires at least one path".into(), ..res }; };
             let mut combined = String::new();
-            let mut all_good = true;
+            let mut err = None;
             for p in &raw_paths {
-                match read_file_lines(ctx, p, s.start, s.end, line_numbers) {
-                    Ok((text, _)) => {
-                        if raw_paths.len() > 1 {
-                            combined.push_str(&format!("=== {} ===\n", p));
-                        }
-                        combined.push_str(&text);
+                match read_file_lines(ctx, p, s.start, s.end, ln) {
+                    Ok((t, _)) => {
+                        if raw_paths.len() > 1 { combined.push_str(&format!("=== {} ===\n", p)); }
+                        combined.push_str(&t);
                     }
-                    Err(e) => {
-                        all_good = false;
-                        res.error = e.to_string();
-                        break;
-                    }
+                    Err(e) => { err = Some(e); break; }
                 }
             }
-            res.ok = all_good;
-            res.summary = format!("cat {}", raw_paths.join(", "));
-            res.output = combined;
-        }
-        "stat" => match stat_path(ctx, &s.path) {
-            Ok((text, _)) => {
-                res.ok = true;
-                res.summary = format!("stat {}", s.path);
-                res.output = text;
+            match err {
+                Some(e) => Err(e),
+                None => Ok((format!("cat {}", raw_paths.join(", ")), combined)),
             }
-            Err(e) => res.error = e.to_string(),
-        },
+        }
+        "head" | "tail" => {
+            let paths = if !s.args.is_empty() { s.args.clone() }
+                else if !s.path.is_empty() { vec![s.path.clone()] }
+                else { return BatchStepResult { error: format!("{} requires at least one path", op), ..res }; };
+            let n = if s.limit == 0 { 20 } else { s.limit };
+            let mut combined = String::new();
+            let mut err = None;
+            for p in &paths {
+                match ctx.resolve_path(p).and_then(|rp| read_text_file_bounded(&rp)) {
+                    Ok(bytes) => {
+                        let content = String::from_utf8_lossy(&bytes);
+                        match apply_view(&content, &ViewOptions { mode: op.into(), lines: n, line_numbers: s.line_numbers, ..Default::default() }) {
+                            Ok((t, _)) => {
+                                if paths.len() > 1 { combined.push_str(&format!("=== {} ===\n", p)); }
+                                combined.push_str(&t);
+                            }
+                            Err(e) => { err = Some(e); break; }
+                        }
+                    }
+                    Err(e) => { err = Some(e); break; }
+                }
+            }
+            match err {
+                Some(e) => Err(e),
+                None => Ok((format!("{} {}", op, paths.join(", ")), combined)),
+            }
+        }
+        "stat" => stat_path(ctx, &s.path).map(|(t, _)| (format!("stat {}", s.path), t)),
         "which" => {
-            let names = if !s.names.is_empty() {
-                s.names.clone()
-            } else if !s.path.is_empty() {
-                vec![s.path.clone()]
-            } else {
-                res.error = "which requires at least one command name".to_string();
-                return res;
-            };
-            let (text, _) = which_cmds(&names);
+            let names = if !s.names.is_empty() { s.names.clone() } else if !s.path.is_empty() { vec![s.path.clone()] }
+                else { return BatchStepResult { error: "which requires at least one command name".into(), ..res }; };
+            Ok((format!("which {}", names.join(", ")), which_cmds(&names).0))
+        }
+        "sysinfo" => Ok(("sysinfo OK".into(), sysinfo(ctx).0)),
+        "history" => run_history_command(&ctx.opts, &s.args).map(|(t, _)| (format!("history {}", s.args.join(" ")).trim().into(), t)),
+        _ => Err(ApiError::usage(format!("unsupported batch op '{}'", op))),
+    };
+
+    match outcome {
+        Ok((summary, output)) => {
             res.ok = true;
-            res.summary = format!("which {}", names.join(", "));
-            res.output = text;
+            res.summary = summary;
+            res.output = output;
         }
-        "sysinfo" => {
-            let (text, _) = sysinfo(ctx);
-            res.ok = true;
-            res.summary = "sysinfo OK".to_string();
-            res.output = text;
-        }
-        "history" => match run_history_command(&ctx.opts, &s.args) {
-            Ok((text, _)) => {
-                res.ok = true;
-                res.summary = format!("history {}", s.args.join(" ")).trim().to_string();
-                res.output = text;
-            }
-            Err(e) => res.error = e.to_string(),
-        },
-        "run" | "exec" => return run_batch_shell_step(ctx, idx, s, cancel),
-        _ => {
-            res.error = format!("unsupported batch op '{}'", op);
-        }
+        Err(e) => { res.error = e.to_string(); return res; }
     }
 
-    // Route every built-in batch step (except `history`) through the exact same JS filter pipeline
-    if res.ok && op != "history" && !res.output.is_empty() {
-        let mut step_opts = ctx.opts.clone();
-        if s.full {
-            step_opts.full_output = true;
-        }
-        if s.max_chars > 0 {
-            step_opts.max_chars = s.max_chars;
-        }
-        if let Some(vo) = s.view_opts {
-            if vo.active() {
-                step_opts.view = vo;
-            }
-        } else if !s.view.is_empty() {
-            if let Ok(parsed) = parse_view_spec(&s.view) {
-                step_opts.view = parsed;
-            }
-        }
+    if op != "history" && !res.output.is_empty() {
+        let step_opts = build_step_opts(&ctx.opts, &s);
         let cwd_str = ctx.effective_cwd().display().to_string();
         let processed = process_output(OutputRequest {
-            command: &res.summary,
-            stdout: &res.output,
-            stderr: "",
-            cwd: &cwd_str,
-            exit_code: 0,
-            duration_ms: res.duration_ms,
-            builtin: true,
-            opts: &step_opts,
-            source_tag: "batch",
-            record_stats: false,
+            command: &res.summary, stdout: &res.output, stderr: "", cwd: &cwd_str,
+            exit_code: 0, duration_ms: res.duration_ms, builtin: true,
+            opts: &step_opts, source_tag: "batch", record_stats: false,
         });
         res.raw_bytes = processed.raw_bytes;
         res.truncated = processed.truncated;
@@ -298,218 +218,66 @@ fn run_single_step(
 fn extract_cmd_args(val: Option<&Value>) -> Result<Vec<String>, ApiError> {
     match val {
         Some(Value::String(s)) if !s.trim().is_empty() => Ok(vec![s.clone()]),
-        Some(Value::Array(arr)) if !arr.is_empty() => Ok(arr
-            .iter()
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            })
-            .collect()),
+        Some(Value::Array(arr)) if !arr.is_empty() => Ok(arr.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect()),
         _ => Err(ApiError::usage("run step requires 'cmd'")),
     }
 }
 
-fn run_batch_shell_step(
-    ctx: &ExecContext,
-    idx: usize,
-    s: BatchStep,
-    cancel: Option<Arc<AtomicBool>>,
-) -> BatchStepResult {
-    let mut res = BatchStepResult {
-        index: idx,
-        op: "run".to_string(),
-        ..Default::default()
-    };
+fn run_batch_shell_step(ctx: &ExecContext, idx: usize, s: BatchStep, cancel: Option<Arc<AtomicBool>>) -> BatchStepResult {
+    let mut res = BatchStepResult { index: idx, op: "run".into(), ..Default::default() };
     let cmd_args = match extract_cmd_args(s.cmd.as_ref().or(s.command.as_ref())) {
         Ok(a) => a,
-        Err(e) => {
-            res.error = e.to_string();
-            return res;
-        }
+        Err(e) => { res.error = e.to_string(); return res; }
     };
-    let shell = resolve_shell(if !s.shell.is_empty() {
-        &s.shell
-    } else {
-        &ctx.opts.shell
-    });
+    let shell = resolve_shell(if !s.shell.is_empty() { &s.shell } else { &ctx.opts.shell });
     let command_text = build_command_string(&cmd_args, &shell);
-
     let req = ShellExecRequest {
         command: command_text.clone(),
-        shell: if s.shell.is_empty() {
-            None
-        } else {
-            Some(shell)
-        },
-        cwd: if s.cwd.is_empty() {
-            None
-        } else {
-            Some(s.cwd.clone())
-        },
+        shell: (!s.shell.is_empty()).then_some(shell),
+        cwd: (!s.cwd.is_empty()).then(|| s.cwd.clone()),
         env: s.env.clone(),
-        timeout_sec: if s.timeout_sec > 0 {
-            Some(s.timeout_sec)
-        } else {
-            None
-        },
+        timeout_sec: s.timeout_sec,
     };
-
-    let data = match exec_shell_raw(ctx, &req, cancel) {
+    let mut data = match exec_shell_raw(ctx, &req, cancel) {
         Ok(d) => d,
-        Err(e) => {
-            res.error = e.to_string();
-            return res;
-        }
+        Err(e) => { res.error = e.to_string(); return res; }
     };
-
     let exit_code = data.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
-    let duration_ms = data
-        .get("duration_ms")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    let raw_stdout = data
-        .get("stdout")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let raw_stderr = data
-        .get("stderr")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    res.duration_ms = duration_ms;
+    let duration_ms = data.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+    let raw_stdout = data.remove("stdout").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    let raw_stderr = data.remove("stderr").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    let cwd_str = data.remove("cwd").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
 
-    let label: String = if command_text.chars().count() > 60 {
-        format!("{}...", command_text.chars().take(57).collect::<String>())
-    } else {
-        command_text.clone()
-    };
-
-    let mut step_opts = ctx.opts.clone();
-    if s.full {
-        step_opts.full_output = true;
-    }
-    if s.max_chars > 0 {
-        step_opts.max_chars = s.max_chars;
-    }
-    if let Some(vo) = s.view_opts {
-        if vo.active() {
-            step_opts.view = vo;
-        }
-    } else if !s.view.is_empty() {
-        if let Ok(parsed) = parse_view_spec(&s.view) {
-            step_opts.view = parsed;
-        }
-    }
-
-    let cwd_str = data
-        .get("cwd")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    let step_opts = build_step_opts(&ctx.opts, &s);
     let processed = process_output(OutputRequest {
-        command: &command_text,
-        stdout: &raw_stdout,
-        stderr: &raw_stderr,
-        cwd: &cwd_str,
-        exit_code,
-        duration_ms,
-        builtin: false,
-        opts: &step_opts,
-        source_tag: "batch",
-        record_stats: false,
+        command: &command_text, stdout: &raw_stdout, stderr: &raw_stderr, cwd: &cwd_str,
+        exit_code, duration_ms, builtin: false, opts: &step_opts, source_tag: "batch", record_stats: false,
     });
-
+    let label = if command_text.chars().count() > 60 { format!("{}...", command_text.chars().take(57).collect::<String>()) } else { command_text };
+    res.duration_ms = duration_ms;
     res.ok = exit_code == 0;
     res.truncated = processed.truncated;
     res.history_id = processed.history_id;
     res.raw_bytes = processed.raw_bytes;
     res.summary = format!("run `{}`: {}", label, processed.summary);
     res.output = processed.text;
-    if !res.ok && res.output.is_empty() {
-        res.error = format!("exit={}", exit_code);
-    }
+    if !res.ok && res.output.is_empty() { res.error = format!("exit={}", exit_code); }
     res
 }
 
-pub fn format_batch_results_with_options(
-    results: &[BatchStepResult],
-    total_steps: usize,
-    _opts: &GlobalOptions,
-) -> String {
-    // Each step already enforces its own independent 16K (or max_chars) budget and
-    // archives its own history_id via process_output(); do not re-slice across step boundaries.
-    format_batch_results_with_headers(results, total_steps, None)
-}
-
-fn format_batch_results_with_headers(
-    results: &[BatchStepResult],
-    total_steps: usize,
-    override_outputs: Option<&[String]>,
-) -> String {
+fn format_batch_results(results: &[BatchStepResult], total_steps: usize) -> String {
     let mut out = String::new();
-    for (i, r) in results.iter().enumerate() {
-        let status = if r.ok { "OK" } else { "FAIL" };
-        if !r.summary.is_empty() {
-            out.push_str(&format!("[{}] {}\n", r.index, r.summary));
-        } else {
-            out.push_str(&format!("[{}] {}: {}\n", r.index, r.op, status));
-        }
-        if !r.error.is_empty() && !r.summary.contains(&r.error) {
-            out.push_str(&format!("  error: {}\n", r.error));
-        }
-        let body = override_outputs
-            .and_then(|ov| ov.get(i))
-            .map(|s| s.as_str())
-            .unwrap_or(&r.output);
-        if !body.is_empty() {
-            out.push_str(body);
-            if !body.ends_with('\n') {
-                out.push('\n');
-            }
+    for r in results {
+        if !r.summary.is_empty() { out.push_str(&format!("[{}] {}\n", r.index, r.summary)); }
+        else { out.push_str(&format!("[{}] {}: {}\n", r.index, r.op, if r.ok { "OK" } else { "FAIL" })); }
+        if !r.error.is_empty() && !r.summary.contains(&r.error) { out.push_str(&format!("  error: {}\n", r.error)); }
+        if !r.output.is_empty() {
+            out.push_str(&r.output);
+            if !r.output.ends_with('\n') { out.push('\n'); }
         }
     }
     if results.len() < total_steps {
-        out.push_str(&format!(
-            "[stopped early: {}/{} steps skipped]\n",
-            total_steps - results.len(),
-            total_steps
-        ));
-    }
-    out
-}
-
-/// Water-filling character budget allocation across batch step outputs (1:1 with Go `budgetOutputs`).
-pub fn budget_outputs(items: &[String], budget: usize) -> Vec<String> {
-    let mut total = 0usize;
-    let mut non_empty = Vec::new();
-    for (i, s) in items.iter().enumerate() {
-        let n = s.chars().count();
-        total += n;
-        if n > 0 {
-            non_empty.push(i);
-        }
-    }
-    let mut out = items.to_vec();
-    if total <= budget || non_empty.is_empty() {
-        return out;
-    }
-
-    non_empty.sort_by_key(|&idx| items[idx].chars().count());
-    let mut remaining = budget;
-    for (k, &idx) in non_empty.iter().enumerate() {
-        let rem_count = non_empty.len() - k;
-        let fair = remaining / rem_count;
-        let n = items[idx].chars().count();
-        if n <= fair {
-            remaining = remaining.saturating_sub(n);
-            continue;
-        }
-        let cap_chars = fair.max(120);
-        let (trunc, _) = truncate_head_tail(&items[idx], cap_chars);
-        let used = trunc.chars().count();
-        out[idx] = trunc;
-        remaining = remaining.saturating_sub(used);
+        out.push_str(&format!("[stopped early: {}/{} steps skipped]\n", total_steps - results.len(), total_steps));
     }
     out
 }

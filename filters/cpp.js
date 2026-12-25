@@ -21,19 +21,8 @@ function filter(ctx) {
     return { text: r.text, summary: "c/c++ build OK", truncated: Boolean(r.truncated) };
   }
 
-  const kept = [];
-  const include = new Array(entries.length).fill(false);
-  for (let i = 0; i < entries.length; i++) {
-    if (/^.+?:\d+:(?:\d+:)?\s*(?:fatal )?error:|undefined reference|ld returned \d+ exit|CMake Error/i.test(entries[i][1])) {
-      for (let j = Math.max(0, i - 1); j <= Math.min(entries.length - 1, i + 2); j++) {
-        include[j] = true;
-      }
-    }
-  }
-  for (let i = 0; i < entries.length; i++) {
-    if (include[i]) kept.push(entries[i]);
-  }
-  const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
+  const g = lsh.grep(entries, /^.+?:\d+:(?:\d+:)?\s*(?:fatal )?error:|undefined reference|ld returned \d+ exit|CMake Error/i, { before: 1, after: 2 });
+  const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 60);
   const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `c/c++ build failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

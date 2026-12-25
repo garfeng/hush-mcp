@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Fast local Windows-only build script for lsh (builds only x86_64-pc-windows-gnu full + nomcp).
+  Fast local Windows-only build script for lsh (builds x86_64-pc-windows-gnu stdio + http).
 .EXAMPLE
   pwsh -NoProfile -File scripts/dev-win.ps1
   pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install
@@ -28,37 +28,46 @@ try {
     $rows = New-Object System.Collections.Generic.List[object]
 
     if ($Test) {
-        Write-Host "Running Windows tests (full mcp)..."
-        $bins = cargo zigbuild --tests --target $target --message-format=json |
-            ConvertFrom-Json -ErrorAction SilentlyContinue |
-            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.kind -contains 'test' } |
-            Select-Object -ExpandProperty executable
-        foreach ($b in $bins) {
-            & $b
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        }
+        $prevStatsFile = $env:LSH_STATS_FILE
+        $tmpStatsFile = Join-Path $env:TEMP "lsh_test_stats_$PID.jsonl"
+        $env:LSH_STATS_FILE = $tmpStatsFile
+        try {
+            Write-Host "Running Windows tests (http full)..."
+            $bins = cargo zigbuild --tests --target $target --message-format=json |
+                ConvertFrom-Json -ErrorAction SilentlyContinue |
+                Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.kind -contains 'test' } |
+                Select-Object -ExpandProperty executable
+            foreach ($b in $bins) {
+                & $b
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
 
-        Write-Host "Running Windows tests (nomcp)..."
-        $bins2 = cargo zigbuild --tests --no-default-features --target $target --message-format=json |
-            ConvertFrom-Json -ErrorAction SilentlyContinue |
-            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.kind -contains 'test' } |
-            Select-Object -ExpandProperty executable
-        foreach ($b in $bins2) {
-            & $b
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "Running Windows tests (stdio local)..."
+            $bins2 = cargo zigbuild --tests --no-default-features --target $target --message-format=json |
+                ConvertFrom-Json -ErrorAction SilentlyContinue |
+                Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.kind -contains 'test' } |
+                Select-Object -ExpandProperty executable
+            foreach ($b in $bins2) {
+                & $b
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+        } finally {
+            if ($null -eq $prevStatsFile) { Remove-Item Env:LSH_STATS_FILE -ErrorAction SilentlyContinue }
+            else { $env:LSH_STATS_FILE = $prevStatsFile }
+            Remove-Item -Force $tmpStatsFile -ErrorAction SilentlyContinue
         }
     }
 
-    # Build nomcp first, then full last so target/.../release/lsh.exe ends up as the full mcp build
+    # Build stdio (local) first, then http (full) last so target/.../release/lsh.exe ends up as the full http build
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    Write-Host "Building windows-amd64-nomcp ($target)..."
+    Write-Host "Building windows-amd64-stdio ($target)..."
     cargo zigbuild --release --target $target --no-default-features
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    $nomcpSize = (Get-Item $binPath).Length
+    $stdioSize = (Get-Item $binPath).Length
     $rows.Add([pscustomobject]@{
-        Edition  = "lite (nomcp)"
-        BinaryMB = [math]::Round($nomcpSize / 1MB, 2)
-        Bytes    = $nomcpSize
+        Edition  = "stdio (local)"
+        BinaryMB = [math]::Round($stdioSize / 1MB, 2)
+        Bytes    = $stdioSize
         ElapsedS = [math]::Round($sw.Elapsed.TotalSeconds, 1)
     })
 
@@ -68,7 +77,7 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $fullSize = (Get-Item $binPath).Length
     $rows.Add([pscustomobject]@{
-        Edition  = "full (mcp)"
+        Edition  = "http (full)"
         BinaryMB = [math]::Round($fullSize / 1MB, 2)
         Bytes    = $fullSize
         ElapsedS = [math]::Round($sw.Elapsed.TotalSeconds, 1)
@@ -81,7 +90,17 @@ try {
         $dstDir = Join-Path $env:USERPROFILE ".local\bin"
         New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
         $dstBin = Join-Path $dstDir "lsh.exe"
-        Copy-Item -Force $binPath $dstBin
+        $oldBin = "$dstBin.old"
+        if (Test-Path $oldBin) { Remove-Item -Force $oldBin -ErrorAction SilentlyContinue }
+        if (Test-Path $dstBin) {
+            try { Copy-Item -Force $binPath $dstBin -ErrorAction Stop } catch {
+                Move-Item -Force $dstBin $oldBin
+                Copy-Item -Force $binPath $dstBin
+                Remove-Item -Force $oldBin -ErrorAction SilentlyContinue
+            }
+        } else {
+            Copy-Item -Force $binPath $dstBin
+        }
         Write-Host ("Installed single-file build to {0} ({1:N2} MB)" -f $dstBin, ($fullSize / 1MB))
         & $dstBin version
     }
