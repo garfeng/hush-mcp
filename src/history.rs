@@ -309,20 +309,25 @@ pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value
 
     let mut out = String::new();
     if head_end > 0 {
+        out.push_str(&format!("@@ lines 1-{} / {} @@\n", head_end, total_lines));
         out.push_str(&lines[..head_end].join("\n"));
         out.push('\n');
     }
     out.push_str(&format!(
-        "... [truncated: kept head {} + tail {} lines, omitted {} lines (lines {}..{} of {} total, {} chars)] ...\n",
-        head_end,
-        tail_count,
-        omitted,
+        "... [omitted lines {}-{} ({} lines) of {} total, {} chars] ...\n",
         head_end + 1,
         tail_start,
+        omitted,
         total_lines,
         total_chars
     ));
     if tail_count > 0 {
+        out.push_str(&format!(
+            "@@ lines {}-{} / {} @@\n",
+            tail_start + 1,
+            total_lines,
+            total_lines
+        ));
         out.push_str(&lines[tail_start..].join("\n"));
         out.push('\n');
     }
@@ -337,6 +342,158 @@ pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value
             "total_chars": total_chars,
         })),
     )
+}
+
+/// Render `(line_no_1based, text)` entries (where `line_no == 0` denotes a synthetic annotation line)
+/// as git-chunk hunks (`@@ lines A-B / total @@`) aligned to the original raw history line numbers.
+///
+/// - If all raw lines `1..=total_raw_lines` are present without gaps or synthetic lines and fit within
+///   `max_chars`, returns plain text with no chunk headers (zero noise for unfiltered short outputs).
+/// - If `max_chars > 0` and the rendered chunks exceed `max_chars`, performs head (2/5) + tail (3/5)
+///   truncation while preserving the exact 1-based raw history line numbers.
+pub fn format_indexed_chunks(
+    items: &[(usize, String)],
+    total_raw_lines: usize,
+    max_chars: usize,
+) -> (String, bool) {
+    if items.is_empty() {
+        return (String::new(), false);
+    }
+    let total = total_raw_lines.max(
+        items.iter().map(|(n, _)| *n).max().unwrap_or(0),
+    );
+
+    let is_complete_unfiltered = total > 0
+        && items.len() == total
+        && items.iter().enumerate().all(|(i, (n, _))| *n == i + 1);
+
+    if is_complete_unfiltered {
+        let plain: String = items
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if max_chars == 0 || plain.chars().count() <= max_chars {
+            return (plain, false);
+        }
+        let (trunc, info) = truncate_head_tail(&plain, max_chars);
+        return (trunc, info.is_some());
+    }
+
+    let render = |slice: &[(usize, String)]| -> String {
+        let mut out = String::new();
+        let mut i = 0usize;
+        while i < slice.len() {
+            if slice[i].0 == 0 {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&slice[i].1);
+                i += 1;
+                continue;
+            }
+            let run_start = i;
+            let first_line = slice[i].0;
+            let mut last_line = first_line;
+            i += 1;
+            while i < slice.len() && slice[i].0 == last_line + 1 {
+                last_line = slice[i].0;
+                i += 1;
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            if first_line == last_line {
+                out.push_str(&format!("@@ line {} / {} @@\n", first_line, total));
+            } else {
+                out.push_str(&format!("@@ lines {}-{} / {} @@\n", first_line, last_line, total));
+            }
+            for j in run_start..i {
+                if j > run_start {
+                    out.push('\n');
+                }
+                out.push_str(&slice[j].1);
+            }
+        }
+        out
+    };
+
+    let full_rendered = render(items);
+    if max_chars == 0 || full_rendered.chars().count() <= max_chars {
+        return (full_rendered, false);
+    }
+
+    const BANNER_RESERVE: usize = 180;
+    let budget = if max_chars > BANNER_RESERVE + 200 {
+        max_chars - BANNER_RESERVE
+    } else {
+        (max_chars / 2).max(60)
+    };
+    let head_budget = budget * 2 / 5;
+    let tail_budget = budget.saturating_sub(head_budget);
+
+    let mut head_end = 0usize;
+    let mut head_used = 0usize;
+    while head_end < items.len() && head_end < 40 {
+        let cost = items[head_end].1.chars().count() + 1;
+        if head_used + cost > head_budget {
+            break;
+        }
+        head_used += cost;
+        head_end += 1;
+    }
+
+    let mut tail_start = items.len();
+    let mut tail_used = 0usize;
+    let mut tail_count = 0usize;
+    while tail_start > head_end && tail_count < 60 {
+        let cost = items[tail_start - 1].1.chars().count() + 1;
+        if tail_used + cost > tail_budget {
+            break;
+        }
+        tail_used += cost;
+        tail_start -= 1;
+        tail_count += 1;
+    }
+
+    if head_end == 0 && tail_count == 0 {
+        let (trunc, _) = truncate_head_tail(&full_rendered, max_chars);
+        return (trunc, true);
+    }
+    let omitted_items = tail_start.saturating_sub(head_end);
+    if omitted_items == 0 {
+        return (full_rendered, false);
+    }
+
+    let mut out = String::new();
+    if head_end > 0 {
+        out.push_str(&render(&items[..head_end]));
+        out.push('\n');
+    }
+    let omit_first = items[head_end..tail_start]
+        .iter()
+        .find(|(n, _)| *n > 0)
+        .map(|(n, _)| *n);
+    let omit_last = items[head_end..tail_start]
+        .iter()
+        .rev()
+        .find(|(n, _)| *n > 0)
+        .map(|(n, _)| *n);
+    match (omit_first, omit_last) {
+        (Some(a), Some(b)) => out.push_str(&format!(
+            "... [omitted lines {}-{} ({} filtered lines) of {} total] ...",
+            a, b, omitted_items, total
+        )),
+        _ => out.push_str(&format!(
+            "... [omitted {} filtered lines of {} total] ...",
+            omitted_items, total
+        )),
+    }
+    if tail_count > 0 {
+        out.push('\n');
+        out.push_str(&render(&items[tail_start..]));
+    }
+    (out, true)
 }
 
 pub fn apply_client_output_policy(
@@ -500,22 +657,24 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             render_history_list(&dir, limit)
         }
         "tail" | "t" => {
-            let (n, id) = parse_lines_and_id(rest, 80)?;
+            let (n, id, line_numbers) = parse_lines_and_id(rest, 80)?;
             let content = load_history(&dir, &id)?;
             let v = ViewOptions {
                 mode: "tail".to_string(),
                 lines: n,
+                line_numbers,
                 ..Default::default()
             };
             let (out, meta) = apply_view(&content, &v)?;
             Ok((out, json!({ "history_id": id, "view": meta })))
         }
         "head" | "h" => {
-            let (n, id) = parse_lines_and_id(rest, 80)?;
+            let (n, id, line_numbers) = parse_lines_and_id(rest, 80)?;
             let content = load_history(&dir, &id)?;
             let v = ViewOptions {
                 mode: "head".to_string(),
                 lines: n,
+                line_numbers,
                 ..Default::default()
             };
             let (out, meta) = apply_view(&content, &v)?;
@@ -524,6 +683,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
         "grep" | "g" => {
             let mut v = ViewOptions {
                 mode: "grep".to_string(),
+                context: 1,
                 limit: 100,
                 ..Default::default()
             };
@@ -544,7 +704,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                         i += 1;
                     }
                     "-C" | "--context" if i + 1 < rest.len() => {
-                        v.context = rest[i + 1].parse().unwrap_or(0);
+                        v.context = rest[i + 1].parse().unwrap_or(1);
                         i += 2;
                     }
                     "-m" | "--limit" if i + 1 < rest.len() => {
@@ -571,6 +731,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
         "cat" | "c" => {
             let mut start = 1usize;
             let mut end = 0usize;
+            let mut line_numbers = false;
             let mut pos = Vec::new();
             let mut i = 0;
             while i < rest.len() {
@@ -583,6 +744,14 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                         end = rest[i + 1].parse().unwrap_or(0);
                         i += 2;
                     }
+                    "-n" | "--line-number" | "--line-numbers" => {
+                        line_numbers = true;
+                        i += 1;
+                    }
+                    "--plain" | "--no-line-numbers" => {
+                        line_numbers = false;
+                        i += 1;
+                    }
                     s => {
                         pos.push(s.to_string());
                         i += 1;
@@ -591,36 +760,81 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             }
             if pos.is_empty() {
                 return Err(ApiError::usage(
-                    "usage: lsh history cat [--start N] [--end N] <history_id>",
+                    "usage: lsh history cat [--start N] [--end N] [-n] <history_id>",
                 ));
             }
             let id = &pos[0];
             let content = load_history(&dir, id)?;
-            let lines: Vec<&str> = content.lines().collect();
-            let s_idx = start.saturating_sub(1).min(lines.len());
-            let e_idx = if end == 0 || end > lines.len() {
-                lines.len()
+            let norm = content.replace("\r\n", "\n").replace('\r', "\n");
+            let mut lines: Vec<&str> = norm.split('\n').collect();
+            if lines.last() == Some(&"") {
+                lines.pop();
+            }
+            let total_lines = lines.len();
+            let s_idx = start.saturating_sub(1).min(total_lines);
+            let e_idx = if end == 0 || end > total_lines {
+                total_lines
             } else {
                 end.max(s_idx)
             };
             let mut out = String::new();
-            for (offset, line) in lines[s_idx..e_idx].iter().enumerate() {
-                out.push_str(&format!("{}: {}\n", s_idx + offset + 1, line));
+            if s_idx < e_idx {
+                out.push_str(&format!("@@ lines {}-{} / {} @@\n", s_idx + 1, e_idx, total_lines));
+                for (offset, line) in lines[s_idx..e_idx].iter().enumerate() {
+                    if line_numbers {
+                        out.push_str(&format!("{}|{}\n", s_idx + offset + 1, line));
+                    } else {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
             }
             Ok((
                 out,
-                json!({ "history_id": id, "start_line": s_idx + 1, "end_line": e_idx, "total_lines": lines.len() }),
+                json!({ "history_id": id, "start_line": if s_idx < e_idx { s_idx + 1 } else { 0 }, "end_line": e_idx, "total_lines": total_lines }),
             ))
         }
         "full" | "f" => {
-            if rest.is_empty() {
-                return Err(ApiError::usage("usage: lsh history full <history_id>"));
+            let mut line_numbers = false;
+            let mut raw = opts.raw_output;
+            let mut id = String::new();
+            for a in rest {
+                match a.as_str() {
+                    "-n" | "--line-number" | "--line-numbers" => line_numbers = true,
+                    "--raw" | "--plain" => raw = true,
+                    s if id.is_empty() => id = s.to_string(),
+                    _ => {}
+                }
             }
-            let id = &rest[0];
-            let content = load_history(&dir, id)?;
+            if id.is_empty() {
+                return Err(ApiError::usage("usage: lsh history full [-n] [--raw] <history_id>"));
+            }
+            let content = load_history(&dir, &id)?;
+            let norm = content.replace("\r\n", "\n").replace('\r', "\n");
+            let mut lines: Vec<&str> = norm.split('\n').collect();
+            if lines.last() == Some(&"") {
+                lines.pop();
+            }
+            let total_lines = lines.len();
+            let out = if raw {
+                content.clone()
+            } else if total_lines == 0 {
+                String::new()
+            } else {
+                let mut buf = format!("@@ lines 1-{} / {} @@\n", total_lines, total_lines);
+                for (idx, line) in lines.iter().enumerate() {
+                    if line_numbers {
+                        buf.push_str(&format!("{}|{}\n", idx + 1, line));
+                    } else {
+                        buf.push_str(line);
+                        buf.push('\n');
+                    }
+                }
+                buf
+            };
             Ok((
-                content.clone(),
-                json!({ "history_id": id, "bytes": content.len(), "content": content }),
+                out,
+                json!({ "history_id": id, "bytes": content.len(), "lines": total_lines, "content": content }),
             ))
         }
         _ => {
@@ -638,12 +852,16 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
     }
 }
 
-fn parse_lines_and_id(args: &[String], default_lines: usize) -> Result<(usize, String), ApiError> {
+fn parse_lines_and_id(args: &[String], default_lines: usize) -> Result<(usize, String, bool), ApiError> {
     let mut n = default_lines;
     let mut id = String::new();
+    let mut line_numbers = false;
     let mut i = 0;
     while i < args.len() {
-        if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
+        if args[i] == "--line-numbers" || args[i] == "--line-number" {
+            line_numbers = true;
+            i += 1;
+        } else if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
             n = args[i + 1].parse().unwrap_or(default_lines);
             i += 2;
         } else if let Some(rest) = args[i].strip_prefix("-n") {
@@ -659,7 +877,7 @@ fn parse_lines_and_id(args: &[String], default_lines: usize) -> Result<(usize, S
     if id.is_empty() {
         return Err(ApiError::usage("history subcommand requires <history_id>"));
     }
-    Ok((n, id))
+    Ok((n, id, line_numbers))
 }
 
 fn render_history_list(dir: &Path, limit: usize) -> Result<(String, Value), ApiError> {
@@ -670,8 +888,8 @@ fn render_history_list(dir: &Path, limit: usize) -> Result<(String, Value), ApiE
     } else {
         for it in &items {
             out.push_str(&format!(
-                "{}  {:>8}B  {}  {}\n",
-                it.id, it.bytes, it.created_at, it.command
+                "{}  {:>6}L  {:>8}B  {}  {}\n",
+                it.id, it.lines, it.bytes, it.created_at, it.command
             ));
         }
     }

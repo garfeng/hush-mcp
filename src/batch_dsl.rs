@@ -30,7 +30,7 @@ pub struct BatchStep {
     #[serde(default)]
     pub dirs_only: bool,
     #[serde(default)]
-    pub context: usize,
+    pub context: Option<usize>,
     #[serde(default)]
     pub before_context: usize,
     #[serde(default)]
@@ -260,7 +260,7 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
                         i += 2;
                     }
                     "-C" | "--context" if i + 1 < tokens.len() => {
-                        s.context = tokens[i + 1].parse().unwrap_or(0);
+                        s.context = Some(tokens[i + 1].parse().unwrap_or(1));
                         i += 2;
                     }
                     "-A" | "--after-context" if i + 1 < tokens.len() => {

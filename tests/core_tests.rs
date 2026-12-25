@@ -843,9 +843,9 @@ fn test_feedback_regressions_per_step_budget_grep_context_paths_and_find_substri
     )
     .unwrap();
     assert!(ok, "grep -A/-B batch failed: {}", grep_ab);
-    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:2-line2_before1"));
+    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs-2-line2_before1"));
     assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:3:line3_MATCH_HERE"));
-    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:4-line4_after1"));
+    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs-4-line4_after1"));
     assert!(!grep_ab.contains("line1_before2"));
     assert!(!grep_ab.contains("line5_after2"));
     // Single-file grep also preserves workspace-relative directory prefix
@@ -934,6 +934,128 @@ fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
     // 3. AGENT_RULE_CARD is embedded from AGENT_USAGE.md and stays ultra-lean (<= 15 lines)
     assert!(lsh::init::AGENT_RULE_CARD.lines().count() <= 15);
     assert!(lsh::init::AGENT_RULE_CARD.contains("lsh --help"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_git_chunks_grep_context_and_history_line_numbers() {
+    use lsh::denoise::{process_output, OutputRequest};
+
+    let dir = temp_dir("chunks_and_grep_ctx");
+    let ctx = ctx_for(&dir);
+
+    // 1. Default grep includes 1-line context, merges overlapping hunks without duplicates, and honors -C 0
+    let multi = "l1\nl2_hit_a\nl3_shared\nl4_hit_b\nl5\nl6\nl7\nl8_hit_c\nl9\n";
+    fs::write(dir.join("multi.txt"), multi).unwrap();
+
+    let (g_default, _, ok) = execute_batch(&ctx, "@grep hit multi.txt\n", None).unwrap();
+    assert!(ok);
+    assert!(g_default.contains("multi.txt-1-l1"));
+    assert!(g_default.contains("multi.txt:2:l2_hit_a"));
+    assert!(g_default.contains("multi.txt-3-l3_shared"));
+    assert!(g_default.contains("multi.txt:4:l4_hit_b"));
+    assert!(g_default.contains("multi.txt-5-l5"));
+    // Overlapping line 3 must appear exactly once
+    assert_eq!(g_default.matches("l3_shared").count(), 1);
+    // Disjoint hunk separator between line 5 and line 7
+    assert!(g_default.contains("--\nmulti.txt-7-l7"));
+    assert!(g_default.contains("multi.txt:8:l8_hit_c"));
+    assert!(g_default.contains("multi.txt-9-l9"));
+
+    let (g_zero, _, ok) = execute_batch(&ctx, "@grep -C 0 hit multi.txt\n", None).unwrap();
+    assert!(ok);
+    assert!(g_zero.contains("multi.txt:2:l2_hit_a"));
+    assert!(!g_zero.contains("l3_shared"));
+    assert!(!g_zero.contains("l7"));
+
+    // 2. @cat defaults to token-saving git-chunk header without per-line numbers; -n enables per-line numbers
+    let (cat_chunk, _, ok) = execute_batch(&ctx, "@cat multi.txt:2-4\n", None).unwrap();
+    assert!(ok);
+    assert!(cat_chunk.contains("@@ lines 2-4 / 9 @@"));
+    assert!(cat_chunk.contains("l2_hit_a\n"));
+    assert!(!cat_chunk.contains("2|l2_hit_a"));
+
+    let (cat_num, _, ok) = execute_batch(&ctx, "@cat -n multi.txt:2-4\n", None).unwrap();
+    assert!(ok);
+    assert!(cat_num.contains("@@ lines 2-4 / 9 @@"));
+    assert!(cat_num.contains("2|l2_hit_a"));
+
+    // 3. History tail/head/cat/full/grep/list include git-chunk headers & line numbers
+    let hist_dir = dir.join("hist");
+    let mut log_buf = String::new();
+    for i in 1..=100 {
+        log_buf.push_str(&format!("entry_{:03}\n", i));
+    }
+    let (hid, _) = save_history_full(&hist_dir, &log_buf, "demo cmd", "").unwrap();
+    let mut hopts = GlobalOptions::default();
+    hopts.history_dir = hist_dir.display().to_string();
+
+    let (htail, _) = run_history_command(&hopts, &["tail".into(), "-n".into(), "5".into(), hid.clone()]).unwrap();
+    assert!(htail.contains("@@ lines 96-100 / 100 @@"));
+    assert!(htail.contains("entry_100"));
+    assert!(!htail.contains("96|entry_096"));
+
+    let (hcat_n, _) = run_history_command(&hopts, &["cat".into(), "-n".into(), "-s".into(), "10".into(), "-e".into(), "12".into(), hid.clone()]).unwrap();
+    assert!(hcat_n.contains("@@ lines 10-12 / 100 @@"));
+    assert!(hcat_n.contains("10|entry_010"));
+
+    let (hgrep, _) = run_history_command(&hopts, &["grep".into(), "entry_050".into(), hid.clone()]).unwrap();
+    assert!(hgrep.contains("@@ matched 1 / 100 lines @@"));
+    assert!(hgrep.contains("49-entry_049"));
+    assert!(hgrep.contains("50:entry_050"));
+    assert!(hgrep.contains("51-entry_051"));
+
+    let (hfull_raw, _) = run_history_command(&hopts, &["full".into(), "--raw".into(), hid.clone()]).unwrap();
+    assert!(!hfull_raw.contains("@@ lines"));
+    assert!(hfull_raw.starts_with("entry_001\n"));
+
+    let (hlist, _) = run_history_command(&hopts, &["list".into()]).unwrap();
+    assert!(hlist.contains("100L"));
+
+    // 4. JS filter (cargo.js) preserves exact 1-based raw history line numbers in @@ lines A-B / total @@
+    let mut cargo_out = String::new();
+    for i in 1..=20 {
+        cargo_out.push_str(&format!("   Compiling dep{} v0.1.0\n", i));
+    }
+    cargo_out.push_str("error[E0308]: mismatched types\n"); // raw line 21
+    cargo_out.push_str(" --> src/main.rs:10:5\n");           // raw line 22
+    cargo_out.push_str("  |\n");                             // raw line 23
+    cargo_out.push_str("10 | let x: u32 = \"bad\";\n");      // raw line 24
+    let cargo_res = process_output(OutputRequest {
+        command: "cargo build",
+        stdout: "",
+        stderr: &cargo_out,
+        cwd: &dir.display().to_string(),
+        exit_code: 1,
+        duration_ms: 50,
+        builtin: false,
+        opts: &hopts,
+        source_tag: "cli",
+        record_stats: false,
+    });
+    assert_eq!(cargo_res.filter_name, "cargo.js");
+    assert!(cargo_res.text.contains("@@ lines 21-24 / 24 @@"), "got: {}", cargo_res.text);
+    assert!(cargo_res.text.contains("lsh history cat -s A -e B"));
+
+    // 5. Truncation emits @@ lines 1-H / N @@ and @@ lines T-N / N @@ matching raw history
+    let huge: String = (1..=600).map(|i| format!("row_{:04}: payload_abcdefghijklmnopqrstuvwxyz\n", i)).collect();
+    let trunc_res = process_output(OutputRequest {
+        command: "dump huge",
+        stdout: &huge,
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 5,
+        builtin: false,
+        opts: &hopts,
+        source_tag: "cli",
+        record_stats: false,
+    });
+    assert!(trunc_res.truncated);
+    assert!(trunc_res.text.contains("@@ lines 1-"), "got: {}", trunc_res.text);
+    assert!(trunc_res.text.contains("/ 600 @@"), "got: {}", trunc_res.text);
+    assert!(trunc_res.text.contains("... [omitted lines"), "got: {}", trunc_res.text);
 
     let _ = fs::remove_dir_all(&dir);
 }

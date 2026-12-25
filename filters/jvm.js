@@ -4,21 +4,25 @@ function match(ctx) {
 }
 
 function filter(ctx) {
-  const lines = ctx.lines
-    .map(l => lsh.relpath(l))
-    .filter(l => !/^\[INFO\]\s+Downloading|^\[INFO\]\s+Downloaded|^>\s+Task\s+:\S+\s+(?:UP-TO-DATE|FROM-CACHE)/.test(l));
+  const total = ctx.lines.length;
+  const entries = ctx.lines
+    .map((l, i) => [i + 1, lsh.relpath(l)])
+    .filter(([, l]) => !/^\[INFO\]\s+Downloading|^\[INFO\]\s+Downloaded|^>\s+Task\s+:\S+\s+(?:UP-TO-DATE|FROM-CACHE)/.test(l));
 
   if (ctx.exit_code === 0) {
-    const summary = lines.filter(l => /BUILD SUCCESS|Tests run:/i.test(l));
+    const summary = entries.filter(([, l]) => /BUILD SUCCESS|Tests run:/i.test(l));
     if (summary.length > 0) {
-      return { text: summary.slice(-6).join("\n"), summary: summary[summary.length - 1].trim() };
+      const slice = summary.slice(-6);
+      const r = lsh.formatChunks(slice, total, ctx.max_chars || 0);
+      return { text: r.text, summary: slice[slice.length - 1][1].trim(), truncated: Boolean(r.truncated) };
     }
-    return { text: lines.filter(l => l.trim() !== "").slice(-6).join("\n"), summary: "jvm build OK" };
+    const tail = entries.filter(([, l]) => l.trim() !== "").slice(-6);
+    const r = lsh.formatChunks(tail, total, ctx.max_chars || 0);
+    return { text: r.text, summary: "jvm build OK", truncated: Boolean(r.truncated) };
   }
 
-  const kept = lines.filter(l => /^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+/.test(l));
-  if (kept.length === 0) {
-    return { text: lines.slice(-25).join("\n"), summary: `jvm build failed (exit=${ctx.exit_code})` };
-  }
-  return { text: kept.slice(0, 60).join("\n"), summary: `jvm build failed (exit=${ctx.exit_code})` };
+  const kept = entries.filter(([, l]) => /^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+/.test(l));
+  const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
+  const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+  return { text: r.text, summary: `jvm build failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

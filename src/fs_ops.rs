@@ -537,7 +537,7 @@ impl Default for GrepOptions {
             glob: String::new(),
             ignore_case: false,
             fixed: false,
-            context: 0,
+            context: 1,
             before_context: 0,
             after_context: 0,
             limit: 200,
@@ -563,8 +563,8 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     let base_cwd = ctx.effective_cwd();
 
     // Try ripgrep acceleration when available and not in strict symlink sandbox edge cases
-    if ctx.sandbox_root.is_none() && before_ctx == 0 && after_ctx == 0 {
-        if let Ok(res) = try_ripgrep(&base_cwd, &root, opts) {
+    if ctx.sandbox_root.is_none() {
+        if let Ok(res) = try_ripgrep(&base_cwd, &root, opts, before_ctx, after_ctx) {
             return Ok(res);
         }
     }
@@ -636,6 +636,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
         }
         let content = String::from_utf8_lossy(&bytes);
         let lines: Vec<&str> = content.lines().collect();
+        let mut file_hits: Vec<usize> = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             let hit = if let Some(re) = &re_opt {
                 re.is_match(line)
@@ -657,22 +658,49 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 }
                 break;
             }
-            if before_ctx > 0 || after_ctx > 0 {
-                let lo = i.saturating_sub(before_ctx);
-                let hi = (i + after_ctx + 1).min(lines.len());
-                for j in lo..hi {
-                    let sep = if j == i { ':' } else { '-' };
-                    text.push_str(&format!("{}:{}{}{}\n", rel, j + 1, sep, lines[j]));
-                }
-                text.push_str("--\n");
-            } else {
-                text.push_str(&format!("{}:{}:{}\n", rel, i + 1, line));
-            }
+            file_hits.push(i);
             results.push(json!({
                 "file": rel,
                 "line": i + 1,
                 "text": line,
             }));
+            if results.len() >= lim {
+                break;
+            }
+        }
+        if !opts.files_only && !file_hits.is_empty() {
+            if before_ctx > 0 || after_ctx > 0 {
+                let hit_set: HashSet<usize> = file_hits.iter().copied().collect();
+                let mut include = vec![false; lines.len()];
+                for &idx in &file_hits {
+                    let lo = idx.saturating_sub(before_ctx);
+                    let hi = (idx + after_ctx + 1).min(lines.len());
+                    for slot in &mut include[lo..hi] {
+                        *slot = true;
+                    }
+                }
+                let mut prev: Option<usize> = None;
+                for (idx, line) in lines.iter().enumerate() {
+                    if !include[idx] {
+                        continue;
+                    }
+                    if let Some(p) = prev {
+                        if idx > p + 1 {
+                            text.push_str("--\n");
+                        }
+                    }
+                    if hit_set.contains(&idx) {
+                        text.push_str(&format!("{}:{}:{}\n", rel, idx + 1, line));
+                    } else {
+                        text.push_str(&format!("{}-{}-{}\n", rel, idx + 1, line));
+                    }
+                    prev = Some(idx);
+                }
+            } else {
+                for idx in file_hits {
+                    text.push_str(&format!("{}:{}:{}\n", rel, idx + 1, lines[idx]));
+                }
+            }
             if results.len() >= lim {
                 break 'outer;
             }
@@ -690,7 +718,13 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     ))
 }
 
-fn try_ripgrep(base_cwd: &Path, root: &Path, opts: &GrepOptions) -> Result<(String, Value), ApiError> {
+fn try_ripgrep(
+    base_cwd: &Path,
+    root: &Path,
+    opts: &GrepOptions,
+    before_ctx: usize,
+    after_ctx: usize,
+) -> Result<(String, Value), ApiError> {
     let mut cmd = Command::new("rg");
     cmd.arg("--json").arg("--no-heading");
     if opts.ignore_case {
@@ -698,6 +732,14 @@ fn try_ripgrep(base_cwd: &Path, root: &Path, opts: &GrepOptions) -> Result<(Stri
     }
     if opts.fixed {
         cmd.arg("-F");
+    }
+    if !opts.files_only {
+        if before_ctx > 0 {
+            cmd.arg("-B").arg(before_ctx.to_string());
+        }
+        if after_ctx > 0 {
+            cmd.arg("-A").arg(after_ctx.to_string());
+        }
     }
     if !opts.glob.is_empty() {
         cmd.arg("-g").arg(&opts.glob);
@@ -713,12 +755,20 @@ fn try_ripgrep(base_cwd: &Path, root: &Path, opts: &GrepOptions) -> Result<(Stri
     let mut text = String::new();
     let mut results = Vec::new();
     let mut seen_files = HashSet::new();
+    let has_ctx = before_ctx > 0 || after_ctx > 0;
+    let mut last_file = String::new();
+    let mut last_line: u64 = 0;
+    let mut hit_limit = false;
 
     for line in stdout.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if v.get("type").and_then(|t| t.as_str()) != Some("match") {
+        let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        if kind != "match" && kind != "context" {
+            continue;
+        }
+        if kind == "context" && (opts.files_only || hit_limit) {
             continue;
         }
         let data = &v["data"];
@@ -733,16 +783,31 @@ fn try_ripgrep(base_cwd: &Path, root: &Path, opts: &GrepOptions) -> Result<(Stri
             if seen_files.insert(rel.clone()) {
                 text.push_str(&format!("{}\n", rel));
                 results.push(json!({ "file": rel }));
+                if results.len() >= lim {
+                    break;
+                }
             }
-        } else {
+            continue;
+        }
+        if has_ctx && rel == last_file && last_line > 0 && line_no > last_line + 1 {
+            text.push_str("--\n");
+        }
+        if kind == "match" {
             text.push_str(&format!("{}:{}:{}\n", rel, line_no, line_txt));
             results.push(json!({
                 "file": rel,
                 "line": line_no,
                 "text": line_txt,
             }));
+            if results.len() >= lim {
+                hit_limit = true;
+            }
+        } else {
+            text.push_str(&format!("{}-{}-{}\n", rel, line_no, line_txt));
         }
-        if results.len() >= lim {
+        last_file = rel;
+        last_line = line_no;
+        if hit_limit && after_ctx == 0 {
             break;
         }
     }
@@ -794,6 +859,7 @@ pub fn read_file_lines(
 
     let mut out = String::new();
     if start <= total_lines && end >= start {
+        out.push_str(&format!("@@ lines {}-{} / {} @@\n", start, end, total_lines));
         for idx in (start - 1)..end {
             if line_numbers {
                 out.push_str(&format!("{}|{}\n", idx + 1, lines[idx]));

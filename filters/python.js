@@ -4,27 +4,30 @@ function match(ctx) {
 }
 
 function filter(ctx) {
-  const lines = ctx.lines
-    .map(l => lsh.relpath(l))
-    .filter(l => !/^(platform |cachedir:|rootdir:|plugins:|collecting \.\.\.)/i.test(l));
+  const total = ctx.lines.length;
+  const entries = ctx.lines
+    .map((l, i) => [i + 1, lsh.relpath(l)])
+    .filter(([, l]) => !/^(platform |cachedir:|rootdir:|plugins:|collecting \.\.\.)/i.test(l));
 
   if (ctx.exit_code === 0) {
-    const summary = lines.filter(l => /={3,}\s+.*(passed|skipped|xfailed).*={3,}|^Ran \d+ test|^OK$/i.test(l.trim()));
+    const summary = entries.filter(([, l]) => /={3,}\s+.*(passed|skipped|xfailed).*={3,}|^Ran \d+ test|^OK$/i.test(l.trim()));
     if (summary.length > 0) {
-      return { text: summary.join("\n"), summary: summary[summary.length - 1].replace(/=+/g, "").trim() };
+      const r = lsh.formatChunks(summary, total, ctx.max_chars || 0);
+      return { text: r.text, summary: summary[summary.length - 1][1].replace(/=+/g, "").trim(), truncated: Boolean(r.truncated) };
     }
-    return { text: lines.filter(l => l.trim() !== "").slice(-5).join("\n"), summary: "python tests OK" };
+    const tail = entries.filter(([, l]) => l.trim() !== "").slice(-5);
+    const r = lsh.formatChunks(tail, total, ctx.max_chars || 0);
+    return { text: r.text, summary: "python tests OK", truncated: Boolean(r.truncated) };
   }
 
   const kept = [];
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
+  for (let i = 0; i < entries.length; i++) {
+    const [, l] = entries[i];
     if (/^(_{3,}|={3,}\s*(FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)/.test(l)) {
-      kept.push(l);
+      kept.push(entries[i]);
     }
   }
-  if (kept.length === 0) {
-    return { text: lines.slice(-25).join("\n"), summary: `python failed (exit=${ctx.exit_code})` };
-  }
-  return { text: kept.slice(0, 60).join("\n"), summary: `python tests failed (exit=${ctx.exit_code})` };
+  const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
+  const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+  return { text: r.text, summary: `python tests failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

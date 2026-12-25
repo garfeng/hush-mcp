@@ -147,6 +147,11 @@ fn run_single_step(
             Err(e) => res.error = e.to_string(),
         },
         "grep" => {
+            let ctx_lines = match s.context {
+                Some(c) => c,
+                None if s.before_context > 0 || s.after_context > 0 => 0,
+                None => 1,
+            };
             let gopts = GrepOptions {
                 pattern: s.pattern.clone(),
                 path: if s.path.is_empty() {
@@ -157,7 +162,7 @@ fn run_single_step(
                 glob: s.glob.clone(),
                 ignore_case: s.ignore_case,
                 fixed: s.fixed,
-                context: s.context,
+                context: ctx_lines,
                 before_context: s.before_context,
                 after_context: s.after_context,
                 limit: if s.limit == 0 { 200 } else { s.limit },
@@ -173,8 +178,17 @@ fn run_single_step(
             }
         }
         "cat" => {
-            let raw_paths = if !s.args.is_empty() {
-                merge_split_path_slices(&s.args)
+            let mut line_numbers = false;
+            let mut filtered_args = Vec::new();
+            for a in &s.args {
+                match a.as_str() {
+                    "-n" | "--line-number" | "--line-numbers" => line_numbers = true,
+                    "--plain" | "--no-line-numbers" => line_numbers = false,
+                    _ => filtered_args.push(a.clone()),
+                }
+            }
+            let raw_paths = if !filtered_args.is_empty() {
+                merge_split_path_slices(&filtered_args)
             } else if !s.path.is_empty() {
                 vec![s.path.clone()]
             } else {
@@ -184,7 +198,7 @@ fn run_single_step(
             let mut combined = String::new();
             let mut all_good = true;
             for p in &raw_paths {
-                match read_file_lines(ctx, p, s.start, s.end, true) {
+                match read_file_lines(ctx, p, s.start, s.end, line_numbers) {
                     Ok((text, _)) => {
                         if raw_paths.len() > 1 {
                             combined.push_str(&format!("=== {} ===\n", p));

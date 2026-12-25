@@ -121,6 +121,7 @@ pub fn format_single_footer(
     command: &str,
     filter_name: &str,
     history_id: &str,
+    raw_lines: usize,
     truncated: bool,
     compressed: bool,
     is_generic_fallback: bool,
@@ -138,8 +139,8 @@ pub fn format_single_footer(
     if truncated {
         if !history_id.is_empty() {
             format!(
-                "[truncated -> lsh history tail -n 80 {} | lsh history grep -C 2 <pat> {} | lsh history full {} (or --full){}]",
-                history_id, history_id, history_id, custom_suffix
+                "[truncated -> ({}L) lsh history cat -s A -e B {} | lsh history grep <pat> {} | lsh history full {} (or --full){}]",
+                raw_lines, history_id, history_id, history_id, custom_suffix
             )
         } else {
             format!(
@@ -150,13 +151,13 @@ pub fn format_single_footer(
         }
     } else if !history_id.is_empty() {
         format!(
-            "[filtered by {} -> lsh history full {} (or --full){}]",
-            filter_name, history_id, custom_suffix
+            "[filtered by {} -> ({}L) lsh history cat -s A -e B {} | lsh history full {} (or --full){}]",
+            filter_name, raw_lines, history_id, history_id, custom_suffix
         )
     } else {
         format!(
-            "[filtered by {} -> pass --full for raw output{}]",
-            filter_name, custom_suffix
+            "[filtered by {} -> ({}L) pass --full for raw output{}]",
+            filter_name, raw_lines, custom_suffix
         )
     }
 }
@@ -242,6 +243,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
             req.command,
             &filter_name,
             &history_id,
+            raw_line_count,
             truncated,
             compressed,
             false,
@@ -362,6 +364,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
         req.command,
         &filter_name,
         &history_id,
+        raw_line_count,
         truncated,
         compressed,
         is_generic_fallback,

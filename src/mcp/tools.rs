@@ -376,14 +376,14 @@ impl McpToolRuntime {
             .and_then(|v| v.as_str())
             .unwrap_or("list");
         let mut cli_args = vec![action.to_string()];
-        if let Some(id) = args.get("history_id").and_then(|v| v.as_str()) {
-            if !id.is_empty() {
-                cli_args.push(id.to_string());
-            }
-        }
         if let Some(pat) = args.get("pattern").and_then(|v| v.as_str()) {
             if !pat.is_empty() {
                 cli_args.push(pat.to_string());
+            }
+        }
+        if let Some(id) = args.get("history_id").and_then(|v| v.as_str()) {
+            if !id.is_empty() {
+                cli_args.push(id.to_string());
             }
         }
         if let Some(lines) = args.get("lines").and_then(|v| v.as_u64()) {

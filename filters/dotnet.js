@@ -4,17 +4,19 @@ function match(ctx) {
 }
 
 function filter(ctx) {
-  const lines = ctx.lines.filter(l =>
-    !/Determining projects to restore|All projects are up-to-date for restore|You are using a preview version of \.NET|^\s*Restore complete/i.test(l)
-  );
+  const total = ctx.lines.length;
+  const rawEntries = ctx.lines
+    .map((l, i) => [i + 1, lsh.relpath(l)])
+    .filter(([, l]) =>
+      !/Determining projects to restore|All projects are up-to-date for restore|You are using a preview version of \.NET|^\s*Restore complete/i.test(l)
+    );
 
   // Aggregate repeated MSBuild warnings by code
   const warnCounts = new Map();
   const warnFirst = new Map();
   const out = [];
 
-  for (const raw of lines) {
-    const line = lsh.relpath(raw);
+  for (const [n, line] of rawEntries) {
     const wm = line.match(/^(.+?)\((\d+)(?:,\d+)?\):\s*warning\s+([A-Z]+\d+):/i);
     if (wm) {
       const code = wm[3].toUpperCase();
@@ -22,48 +24,39 @@ function filter(ctx) {
       if (!warnFirst.has(code)) warnFirst.set(code, `${wm[1]}:${wm[2]}`);
       continue;
     }
-    out.push(line);
+    out.push([n, line]);
   }
 
   if (ctx.exit_code === 0) {
-    const summaryLines = out.filter(l =>
+    const summaryLines = out.filter(([, l]) =>
       /^(Build succeeded|Passed!|Total tests:|Tests run:|Time Elapsed)/i.test(l.trim())
     );
+    const firstSummary = summaryLines.length > 0 ? summaryLines[0][1].trim() : `dotnet OK (${warnCounts.size} warn codes)`;
     for (const [code, cnt] of warnCounts.entries()) {
-      summaryLines.push(`warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`);
+      summaryLines.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
     }
-    if (summaryLines.length === 0) {
-      const tail = out.filter(l => l.trim() !== "").slice(-5);
-      return { text: tail.join("\n"), summary: `dotnet OK (${warnCounts.size} warn codes)` };
-    }
-    return { text: summaryLines.join("\n"), summary: summaryLines[0].trim() };
+    const finalEntries = summaryLines.length === 0 ? out.filter(([, l]) => l.trim() !== "").slice(-5) : summaryLines;
+    const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+    return { text: r.text, summary: firstSummary, truncated: Boolean(r.truncated) };
   }
 
   // Exit != 0: keep MSBuild errors, test failures, and exception context
   const kept = [];
   const include = new Array(out.length).fill(false);
   for (let i = 0; i < out.length; i++) {
-    if (/\berror\s+[A-Z]{2,}\d+\b|Unhandled exception|^\s*Failed\s+|Build FAILED|Failed!/i.test(out[i])) {
+    if (/\berror\s+[A-Z]{2,}\d+\b|Unhandled exception|^\s*Failed\s+|Build FAILED|Failed!/i.test(out[i][1])) {
       for (let j = Math.max(0, i - 1); j <= Math.min(out.length - 1, i + 2); j++) {
         include[j] = true;
       }
     }
   }
-  let omitted = 0;
   for (let i = 0; i < out.length; i++) {
-    if (include[i]) {
-      if (omitted > 0 && kept.length > 0) kept.push(`... [${omitted} lines omitted] ...`);
-      omitted = 0;
-      kept.push(out[i]);
-    } else {
-      omitted++;
-    }
+    if (include[i]) kept.push(out[i]);
   }
-  if (kept.length === 0) {
-    return { text: out.slice(-20).join("\n"), summary: `dotnet failed (exit=${ctx.exit_code})` };
-  }
+  const finalEntries = kept.length === 0 ? out.slice(-20) : kept.slice(0, 50);
   for (const [code, cnt] of warnCounts.entries()) {
-    kept.push(`warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`);
+    finalEntries.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
   }
-  return { text: kept.slice(0, 50).join("\n"), summary: `dotnet failed (exit=${ctx.exit_code})` };
+  const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+  return { text: r.text, summary: `dotnet failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

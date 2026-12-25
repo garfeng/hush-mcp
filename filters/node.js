@@ -4,31 +4,33 @@ function match(ctx) {
 }
 
 function filter(ctx) {
-  const lines = ctx.lines
-    .map(l => lsh.relpath(l))
-    .filter(l => !/^\s*>\s+|^\s*RUNS\s+|^\s*✓\s+|^added \d+ packages|^npm warn/i.test(l));
+  const total = ctx.lines.length;
+  const entries = ctx.lines
+    .map((l, i) => [i + 1, lsh.relpath(l)])
+    .filter(([, l]) => !/^\s*>\s+|^\s*RUNS\s+|^\s*✓\s+|^added \d+ packages|^npm warn/i.test(l));
 
   if (ctx.exit_code === 0) {
-    const summary = lines.filter(l => /^\s*(Test Files|Tests|Test Suites|Time:|built in|compiled successfully)/i.test(l));
+    const summary = entries.filter(([, l]) => /^\s*(Test Files|Tests|Test Suites|Time:|built in|compiled successfully)/i.test(l));
     if (summary.length > 0) {
-      return { text: summary.join("\n"), summary: summary[summary.length - 1].trim() };
+      const r = lsh.formatChunks(summary, total, ctx.max_chars || 0);
+      return { text: r.text, summary: summary[summary.length - 1][1].trim(), truncated: Boolean(r.truncated) };
     }
-    const tail = lines.filter(l => l.trim() !== "").slice(-5);
-    return { text: tail.join("\n"), summary: "node/ts OK" };
+    const tail = entries.filter(([, l]) => l.trim() !== "").slice(-5);
+    const r = lsh.formatChunks(tail, total, ctx.max_chars || 0);
+    return { text: r.text, summary: "node/ts OK", truncated: Boolean(r.truncated) };
   }
 
   const kept = [];
-  for (let i = 0; i < lines.length; i++) {
-    const l = lines[i];
+  for (let i = 0; i < entries.length; i++) {
+    const [, l] = entries[i];
     if (/error TS\d+:|^\s*FAIL\s+|^\s*●\s+|AssertionError:|SyntaxError:|TypeError:|ReferenceError:|Module not found|Found \d+ errors?/i.test(l)) {
-      kept.push(l);
-      if (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) {
-        kept.push(lines[i + 1]);
+      kept.push(entries[i]);
+      if (i + 1 < entries.length && /^\s+/.test(entries[i + 1][1])) {
+        kept.push(entries[i + 1]);
       }
     }
   }
-  if (kept.length === 0) {
-    return { text: lines.slice(-25).join("\n"), summary: `node/ts failed (exit=${ctx.exit_code})` };
-  }
-  return { text: kept.slice(0, 60).join("\n"), summary: `node/ts failed (exit=${ctx.exit_code})` };
+  const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
+  const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+  return { text: r.text, summary: `node/ts failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

@@ -1,6 +1,6 @@
 use crate::denoise::{relativize_path_in_line, strip_ansi};
 use crate::error::ApiError;
-use crate::history::truncate_head_tail;
+use crate::history::{format_indexed_chunks, truncate_head_tail};
 use crate::types::{home_dir, CLIENT_INLINE_CHARS};
 use rquickjs::{Context, Function, Object, Runtime, Value as JsValue};
 use serde_json::{json, Value};
@@ -77,6 +77,42 @@ pub struct JsFilterOutput {
     pub truncated: bool,
 }
 
+fn parse_chunk_entries_json(entries_json: &str) -> Vec<(usize, String)> {
+    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(entries_json) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        match item {
+            Value::Array(pair) if pair.len() >= 2 => {
+                let n = pair[0].as_u64().unwrap_or(0) as usize;
+                let t = pair[1]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| pair[1].to_string());
+                out.push((n, t));
+            }
+            Value::Object(obj) => {
+                let n = obj
+                    .get("n")
+                    .or_else(|| obj.get("line"))
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0) as usize;
+                let t = obj
+                    .get("t")
+                    .or_else(|| obj.get("text"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push((n, t));
+            }
+            Value::String(s) => out.push((0, s)),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Evaluate a single JS filter source inside a zero-IO QuickJS sandbox with a hard interrupt timeout.
 pub fn eval_single_js_filter(
     name: &str,
@@ -111,6 +147,15 @@ pub fn eval_single_js_filter(
             truncate_head_tail(&s, max_chars).0
         })
         .map_err(|e| e.to_string())?;
+        let chunks_fn = Function::new(
+            js.clone(),
+            |entries_json: String, total_lines: usize, max_chars: usize| -> String {
+                let items = parse_chunk_entries_json(&entries_json);
+                let (text, truncated) = format_indexed_chunks(&items, total_lines, max_chars);
+                json!({ "text": text, "truncated": truncated }).to_string()
+            },
+        )
+        .map_err(|e| e.to_string())?;
         lsh_obj
             .set("relpath", relpath_fn)
             .map_err(|e| e.to_string())?;
@@ -120,7 +165,13 @@ pub fn eval_single_js_filter(
         lsh_obj
             .set("truncate", truncate_fn)
             .map_err(|e| e.to_string())?;
+        lsh_obj
+            .set("__formatChunksJson", chunks_fn)
+            .map_err(|e| e.to_string())?;
         globals.set("lsh", lsh_obj).map_err(|e| e.to_string())?;
+        let _: JsValue = js
+            .eval(b"lsh.formatChunks = function(entries, total, maxChars) { return JSON.parse(lsh.__formatChunksJson(JSON.stringify(entries || []), total || 0, maxChars || 0)); };")
+            .map_err(|e| e.to_string())?;
 
         // Pass ctx via JSON.parse so strings/arrays are cleanly marshaled
         let ctx_json = json!({
@@ -349,10 +400,23 @@ fn eval_js_filter_batch(
             truncate_head_tail(&s, max_chars).0
         })
         .ok()?;
+        let chunks_fn = Function::new(
+            js.clone(),
+            |entries_json: String, total_lines: usize, max_chars: usize| -> String {
+                let items = parse_chunk_entries_json(&entries_json);
+                let (text, truncated) = format_indexed_chunks(&items, total_lines, max_chars);
+                json!({ "text": text, "truncated": truncated }).to_string()
+            },
+        )
+        .ok()?;
         lsh_obj.set("relpath", relpath_fn).ok()?;
         lsh_obj.set("stripAnsi", strip_fn).ok()?;
         lsh_obj.set("truncate", truncate_fn).ok()?;
+        lsh_obj.set("__formatChunksJson", chunks_fn).ok()?;
         globals.set("lsh", lsh_obj).ok()?;
+        let _: JsValue = js
+            .eval(b"lsh.formatChunks = function(entries, total, maxChars) { return JSON.parse(lsh.__formatChunksJson(JSON.stringify(entries || []), total || 0, maxChars || 0)); };")
+            .ok()?;
 
         let ctx_json = json!({
             "cmd": input.cmd,

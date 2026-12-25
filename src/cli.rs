@@ -129,6 +129,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 
 pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<String>), ApiError> {
     let mut opts = GlobalOptions::default();
+    let mut explicit_view_ctx = false;
     let mut i = 0usize;
 
     while i < args.len() {
@@ -165,6 +166,7 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
                 opts.view.context = v
                     .parse()
                     .map_err(|_| ApiError::usage(format!("invalid -C value: {}", v)))?;
+                explicit_view_ctx = true;
             }
             "--full" | "--no-truncate" => opts.full_output = true,
             "--readonly" => opts.readonly = true,
@@ -211,14 +213,26 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
             "--grep" => {
                 opts.view.mode = "grep".to_string();
                 opts.view.pattern = next_val("--grep")?;
+                if !explicit_view_ctx {
+                    opts.view.context = 1;
+                }
             }
             "--fuzzy" => {
                 opts.view.mode = "fuzzy".to_string();
                 opts.view.pattern = next_val("--fuzzy")?;
+                if !explicit_view_ctx {
+                    opts.view.context = 1;
+                }
             }
             "--view" => {
                 let spec = next_val("--view")?;
+                let prev_ctx = opts.view.context;
                 opts.view = parse_view_spec(&spec)?;
+                if explicit_view_ctx {
+                    opts.view.context = prev_ctx;
+                } else if opts.view.mode == "grep" || opts.view.mode == "fuzzy" {
+                    opts.view.context = 1;
+                }
             }
             "-E" => opts.view.is_regex = true,
             "-F" => opts.view.fixed = true,
@@ -477,6 +491,8 @@ fn cmd_find(ctx: &ExecContext, args: &[String]) -> i32 {
 
 fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut gopts = GrepOptions::default();
+    let mut explicit_c = false;
+    let mut explicit_ab = false;
     let mut pos = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -501,15 +517,18 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 2;
             }
             "-C" | "--context" if i + 1 < args.len() => {
-                gopts.context = args[i + 1].parse().unwrap_or(0);
+                gopts.context = args[i + 1].parse().unwrap_or(1);
+                explicit_c = true;
                 i += 2;
             }
             "-A" | "--after-context" if i + 1 < args.len() => {
                 gopts.after_context = args[i + 1].parse().unwrap_or(0);
+                explicit_ab = true;
                 i += 2;
             }
             "-B" | "--before-context" if i + 1 < args.len() => {
                 gopts.before_context = args[i + 1].parse().unwrap_or(0);
+                explicit_ab = true;
                 i += 2;
             }
             "-m" | "--limit" if i + 1 < args.len() => {
@@ -525,6 +544,9 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 1;
             }
         }
+    }
+    if explicit_ab && !explicit_c {
+        gopts.context = 0;
     }
     if pos.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh grep [flags] <pattern> [path]"));
@@ -542,7 +564,7 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
 fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut start = None;
     let mut end = None;
-    let mut line_numbers = true;
+    let mut line_numbers = false;
     let mut raw_paths = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -559,7 +581,7 @@ fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
                 line_numbers = false;
                 i += 1;
             }
-            "-n" => {
+            "-n" | "--line-number" | "--line-numbers" => {
                 line_numbers = true;
                 i += 1;
             }
@@ -602,10 +624,14 @@ fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
 
 fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
     let mut n = 20usize;
+    let mut line_numbers = false;
     let mut paths = Vec::new();
     let mut i = 0;
     while i < args.len() {
-        if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
+        if args[i] == "--line-numbers" || args[i] == "--line-number" {
+            line_numbers = true;
+            i += 1;
+        } else if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
             n = args[i + 1].parse().unwrap_or(20);
             i += 2;
         } else if let Some(rest) = args[i].strip_prefix("-n") {
@@ -620,30 +646,55 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
     }
     if paths.is_empty() {
         return ctx.fail_error(&ApiError::usage(format!(
-            "usage: lsh {} [-n N] <file>",
+            "usage: lsh {} [-n N] [--line-numbers] <file>",
             if is_head { "head" } else { "tail" }
         )));
     }
-    match read_file_lines(ctx, &paths[0], None, None, false) {
-        Ok((text, _)) => {
-            let lines: Vec<&str> = text.lines().collect();
-            let slice = if is_head {
-                &lines[..n.min(lines.len())]
+    let path = match ctx.resolve_path(&paths[0]) {
+        Ok(p) => p,
+        Err(e) => return ctx.fail_error(&e),
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => return ctx.fail_error(&ApiError::from(e)),
+    };
+    let content = String::from_utf8_lossy(&bytes);
+    let norm = content.replace("\r\n", "\n");
+    let lines: Vec<&str> = norm.lines().collect();
+    let total_lines = lines.len();
+    let (start_idx, end_idx) = if is_head {
+        (0, n.min(total_lines))
+    } else {
+        (total_lines.saturating_sub(n), total_lines)
+    };
+    let slice = &lines[start_idx..end_idx];
+    let mut out = String::new();
+    if !slice.is_empty() {
+        out.push_str(&format!(
+            "@@ lines {}-{} / {} @@\n",
+            start_idx + 1,
+            end_idx,
+            total_lines
+        ));
+        for (offset, line) in slice.iter().enumerate() {
+            if line_numbers {
+                out.push_str(&format!("{}|{}\n", start_idx + offset + 1, line));
             } else {
-                let start = lines.len().saturating_sub(n);
-                &lines[start..]
-            };
-            let out = if slice.is_empty() {
-                String::new()
-            } else {
-                format!("{}\n", slice.join("\n"))
-            };
-            let val = json!({ "path": paths[0], "lines": slice.len(), "content": out });
-            let name = if is_head { "head" } else { "tail" };
-            emit_builtin_output(ctx, &format_builtin_cmd(name, args), &out, &val)
+                out.push_str(line);
+                out.push('\n');
+            }
         }
-        Err(e) => ctx.fail_error(&e),
     }
+    let val = json!({
+        "path": paths[0],
+        "start_line": if slice.is_empty() { 0 } else { start_idx + 1 },
+        "end_line": end_idx,
+        "total_lines": total_lines,
+        "lines": slice.len(),
+        "content": out
+    });
+    let name = if is_head { "head" } else { "tail" };
+    emit_builtin_output(ctx, &format_builtin_cmd(name, args), &out, &val)
 }
 
 fn cmd_stat(ctx: &ExecContext, args: &[String]) -> i32 {

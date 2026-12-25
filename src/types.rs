@@ -19,6 +19,7 @@ pub struct ViewOptions {
     pub ignore_case: bool,
     pub is_regex: bool,
     pub fixed: bool,
+    pub line_numbers: bool,
 }
 
 impl ViewOptions {

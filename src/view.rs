@@ -72,9 +72,18 @@ pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), Api
             let n = if opts.lines == 0 { 50 } else { opts.lines };
             let start = total_lines.saturating_sub(n);
             let slice = &lines[start..];
-            let mut out = slice.join("\n");
-            if !out.is_empty() {
-                out.push('\n');
+            let start_line = if slice.is_empty() { 0 } else { start + 1 };
+            let mut out = String::new();
+            if !slice.is_empty() {
+                out.push_str(&format!("@@ lines {}-{} / {} @@\n", start_line, total_lines, total_lines));
+                for (offset, line) in slice.iter().enumerate() {
+                    if opts.line_numbers {
+                        out.push_str(&format!("{}|{}\n", start + offset + 1, line));
+                    } else {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
             }
             Ok((
                 out,
@@ -82,7 +91,7 @@ pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), Api
                     "mode": "tail",
                     "lines": slice.len(),
                     "total_lines": total_lines,
-                    "start_line": if slice.is_empty() { 0 } else { start + 1 },
+                    "start_line": start_line,
                     "end_line": total_lines,
                 }),
             ))
@@ -91,9 +100,18 @@ pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), Api
             let n = if opts.lines == 0 { 50 } else { opts.lines };
             let end = n.min(total_lines);
             let slice = &lines[..end];
-            let mut out = slice.join("\n");
-            if !out.is_empty() {
-                out.push('\n');
+            let start_line = if slice.is_empty() { 0 } else { 1 };
+            let mut out = String::new();
+            if !slice.is_empty() {
+                out.push_str(&format!("@@ lines {}-{} / {} @@\n", start_line, end, total_lines));
+                for (offset, line) in slice.iter().enumerate() {
+                    if opts.line_numbers {
+                        out.push_str(&format!("{}|{}\n", offset + 1, line));
+                    } else {
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                }
             }
             Ok((
                 out,
@@ -101,7 +119,7 @@ pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), Api
                     "mode": "head",
                     "lines": slice.len(),
                     "total_lines": total_lines,
-                    "start_line": if slice.is_empty() { 0 } else { 1 },
+                    "start_line": start_line,
                     "end_line": end,
                 }),
             ))
@@ -187,6 +205,9 @@ fn apply_grep_view(lines: &[&str], opts: &ViewOptions) -> Result<(String, Value)
     }
 
     let mut out = String::new();
+    if !matched_indices.is_empty() {
+        out.push_str(&format!("@@ matched {} / {} lines @@\n", matched_indices.len(), lines.len()));
+    }
     let mut prev: Option<usize> = None;
     for (i, line) in lines.iter().enumerate() {
         if !include[i] {
@@ -290,6 +311,9 @@ fn apply_fuzzy_view(lines: &[&str], opts: &ViewOptions) -> (String, Value) {
     }
 
     let mut out = String::new();
+    if !scored.is_empty() {
+        out.push_str(&format!("@@ matched {} / {} lines @@\n", scored.len(), lines.len()));
+    }
     let mut prev: Option<usize> = None;
     for (i, line) in lines.iter().enumerate() {
         if !include[i] {
