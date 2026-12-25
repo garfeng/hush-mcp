@@ -719,7 +719,7 @@ pub const CMD_INIT: CommandSpec = CommandSpec {
     aliases: &[],
     category: "Meta",
     summary: "Install or print the evergreen lsh agent rule card",
-    usage: "lsh init [options] [antigravity|claude|cursor|codex|gemini|print]",
+    usage: "lsh init [options] [antigravity|claude|cursor|codex|dsh|gemini|opencode|print]",
     flags: &[
         FlagDef::val(&["-t", "--target"], "<AGENT>", Some("print"), "Target agent rule file"),
         FlagDef::switch(&["--dry-run"], "Preview destination path & content without writing"),
@@ -727,11 +727,11 @@ pub const CMD_INIT: CommandSpec = CommandSpec {
     unknown_flags: UnknownFlagMode::Ignore,
     examples: &[
         "lsh init --target codex",
-        "lsh init --target cursor --dry-run",
+        "lsh init --target opencode",
+        "lsh init --target dsh --dry-run",
         "lsh init claude",
-        "lsh init print",
     ],
-    notes: "Targets:\n  print        Print rule card to stdout (default)\n  codex        ./AGENTS.md\n  cursor       ./.cursor/rules/lsh.mdc\n  claude       ~/.claude/CLAUDE.md\n  gemini       ~/.gemini/GEMINI.md\n  antigravity  ~/.gemini/config/rules/lsh.md",
+    notes: "Targets:\n  print        Print rule card to stdout (default)\n  codex        ./AGENTS.md\n  cursor       ./.cursor/rules/lsh.mdc\n  claude       ~/.claude/CLAUDE.md\n  gemini       ~/.gemini/GEMINI.md\n  antigravity  ~/.gemini/config/rules/lsh.md\n  opencode     ~/.config/opencode/AGENTS.md\n  dsh          ~/.dsh/AGENTS.md (or $DSH_HOME/AGENTS.md)",
 };
 
 pub const CMD_FILTER: CommandSpec = CommandSpec {

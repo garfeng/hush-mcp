@@ -33,15 +33,39 @@ fn target_frontmatter(target: &str) -> &'static str {
 }
 
 fn resolve_init_dest(ctx: &ExecContext, target: &str) -> Result<PathBuf, ApiError> {
-    let home_rel = match target {
-        "claude" => Some(".claude/CLAUDE.md"),
-        "gemini" => Some(".gemini/GEMINI.md"),
-        "antigravity" => Some(".gemini/config/rules/lsh.md"),
+    let external_dest = match target {
+        "claude" => Some(
+            home_dir()
+                .ok_or_else(|| ApiError::internal("cannot determine home directory"))?
+                .join(".claude/CLAUDE.md"),
+        ),
+        "gemini" => Some(
+            home_dir()
+                .ok_or_else(|| ApiError::internal("cannot determine home directory"))?
+                .join(".gemini/GEMINI.md"),
+        ),
+        "antigravity" => Some(
+            home_dir()
+                .ok_or_else(|| ApiError::internal("cannot determine home directory"))?
+                .join(".gemini/config/rules/lsh.md"),
+        ),
+        "opencode" => Some(
+            home_dir()
+                .ok_or_else(|| ApiError::internal("cannot determine home directory"))?
+                .join(".config/opencode/AGENTS.md"),
+        ),
+        "dsh" => {
+            let base = std::env::var("DSH_HOME")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(PathBuf::from)
+                .or_else(|| home_dir().map(|h| h.join(".dsh")))
+                .ok_or_else(|| ApiError::internal("cannot determine home directory"))?;
+            Some(base.join("AGENTS.md"))
+        }
         _ => None,
     };
-    if let Some(rel) = home_rel {
-        let home = home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?;
-        let dest = home.join(rel);
+    if let Some(dest) = external_dest {
         if let Some(sb) = &ctx.sandbox_root {
             if !crate::sandbox::is_path_within_root(sb, &dest) {
                 return Err(ApiError::new(
@@ -62,7 +86,7 @@ fn resolve_init_dest(ctx: &ExecContext, target: &str) -> Result<PathBuf, ApiErro
         "codex" => "AGENTS.md",
         _ => {
             return Err(ApiError::usage(format!(
-                "unsupported --target '{}' (expected antigravity|claude|cursor|codex|gemini|print)",
+                "unsupported --target '{}' (expected antigravity|claude|cursor|codex|dsh|gemini|opencode|print)",
                 target
             )));
         }

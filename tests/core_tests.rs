@@ -805,11 +805,19 @@ fn test_audit_p2_batch_flags_and_init_update() {
     assert!(cursor_content.contains("alwaysApply: true"));
     assert!(cursor_content.contains("# lsh Agent Shell Rules"));
 
-    // 4. lsh init antigravity dry-run targets ~/.gemini/config/rules/lsh.md with trigger: always_on
+    // 4. lsh init antigravity / opencode / dsh dry-run resolve expected global paths
     let (ag_msg, ag_json) = run_init(&ctx, "antigravity", true).unwrap();
     assert!(ag_msg.contains("trigger: always_on"));
     let ag_path = ag_json["path"].as_str().unwrap().replace('\\', "/");
     assert!(ag_path.ends_with(".gemini/config/rules/lsh.md"));
+
+    let (_, oc_json) = run_init(&ctx, "opencode", true).unwrap();
+    let oc_path = oc_json["path"].as_str().unwrap().replace('\\', "/");
+    assert!(oc_path.ends_with(".config/opencode/AGENTS.md"));
+
+    let (_, dsh_json) = run_init(&ctx, "dsh", true).unwrap();
+    let dsh_path = dsh_json["path"].as_str().unwrap().replace('\\', "/");
+    assert!(dsh_path.ends_with("AGENTS.md"));
 
     // 5. Re-running lsh init updates stale `# lsh Agent Shell Rules` section in-place
     let agents_path = dir.join("AGENTS.md");
@@ -1195,7 +1203,7 @@ fn test_unified_args_schema_and_auto_help() {
     let init_help = format_command_help(&CMD_INIT);
     assert!(init_help.contains("--target"));
     assert!(init_help.contains("(default: print)"));
-    for t in ["antigravity", "claude", "cursor", "codex", "gemini", "print"] {
+    for t in ["antigravity", "claude", "cursor", "codex", "dsh", "gemini", "opencode", "print"] {
         assert!(init_help.contains(t), "init help missing target {}", t);
     }
 
