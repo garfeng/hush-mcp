@@ -633,24 +633,24 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
         }
         "full" | "f" => {
             let mut line_numbers = false;
-            let mut raw = opts.raw_output;
+            let mut verbatim = opts.full_output;
             let mut id = String::new();
             for a in rest {
                 match a.as_str() {
                     "-n" | "--line-number" | "--line-numbers" => line_numbers = true,
-                    "--raw" | "--plain" => raw = true,
+                    "--full" => verbatim = true,
                     s if id.is_empty() => id = s.to_string(),
                     _ => {}
                 }
             }
             if id.is_empty() {
-                return Err(ApiError::usage("usage: lsh history full [-n] [--raw] <history_id>"));
+                return Err(ApiError::usage("usage: lsh history full [-n] [--full] <history_id>"));
             }
             let content = load_history(&dir, &id)?;
             let norm = crate::chunks::normalize_lines(&content);
             let lines = crate::chunks::split_normalized_lines(&norm);
             let total_lines = lines.len();
-            let out = if raw {
+            let out = if verbatim {
                 content.clone()
             } else {
                 crate::chunks::format_line_slice(&lines, 1, total_lines, line_numbers)

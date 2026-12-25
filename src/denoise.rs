@@ -164,7 +164,7 @@ pub fn format_single_footer(
 
 /// Single unified output pipeline for ALL lsh commands (built-in, shell, batch steps, and MCP):
 ///
-/// 1. Bypass (`--full` / `--no-truncate` / `--raw` / `--filter raw` without explicit view):
+/// 1. Bypass (`--full` without explicit view):
 ///    skip JS filter chain and truncation, return raw output verbatim.
 /// 2. Explicit view (`--grep` / `--tail` / `--head` / `--fuzzy` / `--view`):
 ///    apply view, enforce max_chars cap unless `--full`, archive raw history, attach 1-line footer.
@@ -182,11 +182,8 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
         CLIENT_INLINE_CHARS
     };
 
-    // 1. Bypass path (--full / --raw / --filter raw without explicit view)
-    let bypass = !req.opts.view.active()
-        && (req.opts.full_output
-            || req.opts.raw_output
-            || req.opts.filter_mode.eq_ignore_ascii_case("raw"));
+    // 1. Bypass path (--full without explicit view)
+    let bypass = !req.opts.view.active() && req.opts.full_output;
     if bypass {
         let res = DenoiseResult {
             text: raw_combined,
@@ -478,7 +475,7 @@ pub fn detect_misplaced_view_flag_hint(command_text: &str, exit_code: i32) -> St
         let flag = w.split('=').next().unwrap_or(w);
         if matches!(
             flag,
-            "--tail" | "--head" | "--full" | "--no-truncate" | "--max-chars"
+            "--tail" | "--head" | "--full" | "--max-chars"
         ) {
             return "hint: lsh view flags must come before the wrapped command".to_string();
         }

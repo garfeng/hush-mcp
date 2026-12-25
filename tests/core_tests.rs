@@ -542,15 +542,15 @@ function filter(ctx) {
     assert!(!batch_out.contains("SECRET_NOISE_1"));
     assert!(!batch_out.contains("SECRET_NOISE_2"));
 
-    // Batch with --raw bypasses both per-step JS filters and outer 16K budget truncation
+    // Batch with --full bypasses both per-step JS filters and outer 16K budget truncation
     fs::write(dir.join("big_doc.txt"), &huge).unwrap();
-    let mut raw_batch_ctx = ctx_for(&dir);
-    raw_batch_ctx.opts.raw_output = true;
-    let (raw_batch_out, _, raw_batch_ok) =
-        execute_batch(&raw_batch_ctx, "@cat doc1.txt\n@cat big_doc.txt\n", None).unwrap();
-    assert!(raw_batch_ok);
-    assert!(raw_batch_out.contains("SECRET_NOISE_1"));
-    assert!(raw_batch_out.len() >= huge.len());
+    let mut full_batch_ctx = ctx_for(&dir);
+    full_batch_ctx.opts.full_output = true;
+    let (full_batch_out, _, full_batch_ok) =
+        execute_batch(&full_batch_ctx, "@cat doc1.txt\n@cat big_doc.txt\n", None).unwrap();
+    assert!(full_batch_ok);
+    assert!(full_batch_out.contains("SECRET_NOISE_1"));
+    assert!(full_batch_out.len() >= huge.len());
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -577,7 +577,15 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(stats_json["batch_runs"].as_u64().unwrap_or(0) >= 1);
     assert!(stats_json["batch_steps"].as_u64().unwrap_or(0) >= 4);
     assert!(stats_json["tool_calls_saved"].as_u64().unwrap_or(0) >= 3);
-    assert!(stats_txt.contains("tool_calls_saved"));
+    assert!(stats_json["tool_calls_saved_percent"].as_f64().unwrap_or(0.0) > 0.0);
+    assert!(stats_json["est_batch_ctx_tokens_saved_percent"].as_f64().unwrap_or(0.0) > 0.0);
+    assert!(stats_txt.contains("KB") || stats_txt.contains("MB") || stats_txt.contains("GB"));
+    assert!(stats_txt.contains("batch_steps: "));
+    assert!(stats_txt.contains("O(N^2) ctx tokens saved"));
+    assert_eq!(lsh::stats::format_bytes(512), "512 B");
+    assert_eq!(lsh::stats::format_bytes(2048), "2.0 KB");
+    assert_eq!(lsh::stats::format_bytes(3 * 1024 * 1024), "3.00 MB");
+    assert_eq!(lsh::stats::format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
 
     let cases = vec![
         CheckCase {
@@ -1006,7 +1014,7 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
     assert!(hgrep.contains("50:entry_050"));
     assert!(hgrep.contains("51-entry_051"));
 
-    let (hfull_raw, _) = run_history_command(&hopts, &["full".into(), "--raw".into(), hid.clone()]).unwrap();
+    let (hfull_raw, _) = run_history_command(&hopts, &["full".into(), "--full".into(), hid.clone()]).unwrap();
     assert!(!hfull_raw.contains("@@ lines"));
     assert!(hfull_raw.starts_with("entry_001\n"));
 

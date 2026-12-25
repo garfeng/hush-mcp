@@ -58,8 +58,6 @@ pub struct BatchStep {
     #[serde(default)]
     pub full: bool,
     #[serde(default)]
-    pub raw: bool,
-    #[serde(default)]
     pub max_chars: usize,
     #[serde(default)]
     pub view: String,
@@ -338,20 +336,13 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
                 op: "run".to_string(),
                 ..Default::default()
             };
-            // Support leading `--view <spec>`, `--full`, `--raw`, `--cwd <dir>` before command
+            // Support leading `--view <spec>`, `--full`, `--cwd <dir>` before command
             let mut rem = tail;
             loop {
                 let r = rem.trim_start();
                 if let Some(after) = r.strip_prefix("--full") {
                     if after.is_empty() || after.starts_with(char::is_whitespace) {
                         s.full = true;
-                        rem = after;
-                        continue;
-                    }
-                }
-                if let Some(after) = r.strip_prefix("--raw") {
-                    if after.is_empty() || after.starts_with(char::is_whitespace) {
-                        s.raw = true;
                         rem = after;
                         continue;
                     }

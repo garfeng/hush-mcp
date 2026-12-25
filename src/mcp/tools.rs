@@ -33,18 +33,12 @@ impl McpToolRuntime {
         cwd_opt: Option<&str>,
         max_chars: usize,
         full_output: bool,
-        filter_mode: Option<&str>,
     ) -> ExecContext {
         let mut opts = GlobalOptions::default();
         opts.readonly = self.readonly || readonly_override;
         opts.full_output = full_output;
         opts.max_chars = max_chars;
         opts.history_dir = self.history_dir.clone();
-        if let Some(fm) = filter_mode {
-            if !fm.trim().is_empty() {
-                opts.filter_mode = fm.trim().to_string();
-            }
-        }
         if let Some(c) = cwd_opt {
             if !c.trim().is_empty() {
                 opts.cwd = c.trim().to_string();
@@ -206,8 +200,7 @@ impl McpToolRuntime {
                         "cwd": { "type": "string", "description": "Working directory within workspace root" },
                         "shell": { "type": "string", "description": "Shell override (auto/pwsh/powershell/cmd/bash/sh)" },
                         "timeout_sec": { "type": "integer", "description": "Command timeout in seconds" },
-                        "filter": { "type": "string", "enum": ["auto", "raw", "strict"], "description": "Denoise filter mode" },
-                        "full": { "type": "boolean", "description": "Disable inline truncation" },
+                        "full": { "type": "boolean", "description": "Bypass JS filters and 16K truncation (raw output)" },
                         "max_chars": { "type": "integer", "description": "Override inline character budget" },
                         "tail": { "type": "integer", "description": "First-call tail N lines" },
                         "head": { "type": "integer", "description": "First-call head N lines" },
@@ -335,7 +328,7 @@ impl McpToolRuntime {
 
     fn exec_ctx(&self, args: &Value, readonly_override: bool) -> Result<(String, Option<i32>), (&'static str, String)> {
         let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
-        let ctx = self.build_exec_context(readonly_override, None, 0, full, None);
+        let ctx = self.build_exec_context(readonly_override, None, 0, full);
         let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
         let depth = args.get("depth").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
         let max_entries = args
@@ -370,7 +363,7 @@ impl McpToolRuntime {
         args: &Value,
         readonly_override: bool,
     ) -> Result<(String, Option<i32>), (&'static str, String)> {
-        let ctx = self.build_exec_context(readonly_override, None, 0, false, None);
+        let ctx = self.build_exec_context(readonly_override, None, 0, false);
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
@@ -430,7 +423,7 @@ impl McpToolRuntime {
         let cwd = args.get("cwd").and_then(|v| v.as_str());
         let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
         let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let ctx = self.build_exec_context(readonly_override, cwd, max_chars, full, None);
+        let ctx = self.build_exec_context(readonly_override, cwd, max_chars, full);
 
         let (formatted, _, all_ok) =
             execute_batch(&ctx, &script, cancel).map_err(|e| (leak_err_code(&e.code), e.message))?;
@@ -454,11 +447,10 @@ impl McpToolRuntime {
         let cwd = args.get("cwd").and_then(|v| v.as_str());
         let shell = args.get("shell").and_then(|v| v.as_str()).map(|s| s.to_string());
         let timeout_sec = args.get("timeout_sec").and_then(|v| v.as_i64());
-        let filter = args.get("filter").and_then(|v| v.as_str());
         let full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
         let max_chars = args.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
-        let mut ctx = self.build_exec_context(false, cwd, max_chars, full, filter);
+        let mut ctx = self.build_exec_context(false, cwd, max_chars, full);
         if let Some(t) = args.get("tail").and_then(|v| v.as_u64()) {
             ctx.opts.view = ViewOptions {
                 mode: "tail".to_string(),
@@ -549,7 +541,7 @@ impl McpToolRuntime {
         let three_way = args.get("three_way").and_then(|v| v.as_bool()).unwrap_or(false);
         let strip = args.get("strip").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
 
-        let ctx = self.build_exec_context(false, cwd.as_deref(), 0, false, None);
+        let ctx = self.build_exec_context(false, cwd.as_deref(), 0, false);
         let opts = PatchOptions {
             patch,
             dry_run,

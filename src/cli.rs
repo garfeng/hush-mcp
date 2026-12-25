@@ -168,7 +168,7 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
                     .map_err(|_| ApiError::usage(format!("invalid -C value: {}", v)))?;
                 explicit_view_ctx = true;
             }
-            "--full" | "--no-truncate" => opts.full_output = true,
+            "--full" => opts.full_output = true,
             "--readonly" => opts.readonly = true,
             "--max-chars" => {
                 let v = next_val("--max-chars")?;
@@ -176,10 +176,8 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
                     .parse()
                     .map_err(|_| ApiError::usage(format!("invalid --max-chars: {}", v)))?;
             }
-            "--text" | "--raw" => opts.raw_output = true,
             "--json" => opts.json_mode = true,
             "--shell" => opts.shell = next_val("--shell")?,
-            "--filter" => opts.filter_mode = next_val("--filter")?,
             "--env" => {
                 let kv = next_val("--env")?;
                 if let Some((k, v)) = kv.split_once('=') {
@@ -1062,12 +1060,8 @@ fn cmd_batch(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--full" | "--no-truncate" => {
+            "--full" => {
                 local_ctx.opts.full_output = true;
-                i += 1;
-            }
-            "--raw" => {
-                local_ctx.opts.raw_output = true;
                 i += 1;
             }
             "--json" => {
@@ -1397,7 +1391,7 @@ Usage:\n\
 \n\
 Global Options:\n\
   --cwd <dir>            Working directory\n\
-  --full, --raw, --text  Bypass JS filters and 16K cap (raw output)\n\
+  --full                 Bypass JS filters and 16K cap (raw output)\n\
   --max-chars <N>        Override inline output budget (default 16384)\n\
   --readonly             Disable mutating filesystem & shell commands\n\
   --json                 Structured JSON output\n\

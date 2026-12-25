@@ -283,9 +283,6 @@ fn run_single_step(
         if s.full {
             step_opts.full_output = true;
         }
-        if s.raw {
-            step_opts.raw_output = true;
-        }
         if s.max_chars > 0 {
             step_opts.max_chars = s.max_chars;
         }
@@ -414,9 +411,6 @@ fn run_batch_shell_step(
     let mut step_opts = ctx.opts.clone();
     if s.full {
         step_opts.full_output = true;
-    }
-    if s.raw {
-        step_opts.raw_output = true;
     }
     if s.max_chars > 0 {
         step_opts.max_chars = s.max_chars;

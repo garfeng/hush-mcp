@@ -47,7 +47,7 @@ lsh ctx
 
 ALL command outputs — built-ins (`ctx`, `map`, `tree`, `ls`, `find`, `grep`, `cat`, `head`, `tail`, `stat`, `which`, `sysinfo`), external shell commands, every individual step in `batch` (e.g. each `@cat`), and MCP `lsh_run` / `lsh_ctx` — flow through **one single priority-ordered QuickJS filter chain**. Meta-commands (`history`, `help`, `version`, `agent-guide`, `status`, `stats`, `init`, `filter`, `mcp`) and `--json` mode are exempt.
 
-1. **Bypass (`--full` / `--no-truncate` / `--raw` / `--filter raw`)**: Skips both the JS filter chain and the 16K cap, emitting raw output verbatim.
+1. **Bypass (`--full`)**: Skips both the JS filter chain and the 16K cap, emitting raw output verbatim.
 2. **Explicit Views (`--grep` / `--tail` / `--head` / `--fuzzy` / `--view`)**: Take precedence over automatic JS filtering, capped at 16K unless `--full`.
 3. **Priority-Ordered JS Chain** (no TOML filters; higher `priority` runs first, default `0`):
    - Declare `const priority = 100;` or `// @priority 100` (supports `-Infinity`).
