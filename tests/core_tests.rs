@@ -1307,5 +1307,14 @@ fn test_init_safe_merge_utf16_invalid_encoding_and_write_content_file() {
         .unwrap()
         .has("--allow-empty"));
 
+    // 6. History archive strips ANSI escape codes while keeping exact line count
+    let hist_dir = dir.join("hist_ansi");
+    let ansi_log = "\x1b[31;1mParserError:\x1b[0m\n\x1b[36;1mLine |\x1b[0m\n   4 | --bogus\n";
+    let (hid, log_path) = lsh::history::save_history_full(&hist_dir, ansi_log, "pwsh", "cli").unwrap();
+    assert_eq!(hid.len(), 22);
+    let saved = fs::read_to_string(&log_path).unwrap();
+    assert!(!saved.contains('\x1b'), "history log must not contain ANSI escape codes");
+    assert_eq!(saved, "ParserError:\nLine |\n   4 | --bogus\n");
+
     let _ = fs::remove_dir_all(&dir);
 }

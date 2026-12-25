@@ -85,15 +85,16 @@ pub fn save_history_full(
     fs::create_dir_all(dir)?;
     cleanup_old_history(dir);
 
+    let cleaned = crate::denoise::strip_ansi(content);
     let id = new_random_history_id();
     let log_path = dir.join(format!("{}.log", id));
-    fs::write(&log_path, content.as_bytes())?;
+    fs::write(&log_path, cleaned.as_bytes())?;
 
-    let lines = content.lines().count();
+    let lines = cleaned.lines().count();
     let meta = HistoryMeta {
         id: id.clone(),
         created_at: Utc::now().to_rfc3339(),
-        bytes: content.len(),
+        bytes: cleaned.len(),
         lines,
         command: command.to_string(),
         request_id: request_id.to_string(),
