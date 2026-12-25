@@ -432,6 +432,7 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
     gopts.ignore_case = p.has("-i");
     gopts.fixed = p.has("-F");
     gopts.files_only = p.has("-l");
+    gopts.count_only = p.has("-c");
     gopts.glob = p.str_or("-g", "").to_string();
     let explicit_c: Option<usize> = match p.num_opt("-C") {
         Ok(v) => v,
@@ -451,6 +452,9 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
     };
     gopts.context = GrepOptions::resolve_context(explicit_c, gopts.before_context, gopts.after_context);
     let pos = p.pos();
+    if let Some(hint) = misplaced_global_option_hint(pos, "grep") {
+        return ctx.fail_error(&ApiError::usage(hint));
+    }
     if pos.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh grep [flags] <pattern> [path]"));
     }
@@ -479,6 +483,9 @@ fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
     };
     let line_numbers = p.last_toggle("-n", "--plain", false);
     let raw_paths = p.pos();
+    if let Some(hint) = misplaced_global_option_hint(raw_paths, "cat") {
+        return ctx.fail_error(&ApiError::usage(hint));
+    }
     if raw_paths.is_empty() {
         return ctx.fail_error(&ApiError::usage("usage: lsh cat <file[:start-end]> ..."));
     }
@@ -510,9 +517,59 @@ fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
     0
 }
 
+fn misplaced_global_option_hint(pos: &[String], subcmd: &str) -> Option<String> {
+    const GLOBAL_FLAGS: &[&str] = &[
+        "--head",
+        "--tail",
+        "--full",
+        "--cwd",
+        "--json",
+        "--readonly",
+        "--read-only",
+        "--grep",
+        "--fuzzy",
+        "--view",
+        "--max-chars",
+        "--timeout",
+        "--job-timeout",
+        "--shell",
+        "--history-dir",
+    ];
+    for tok in pos {
+        let key = tok.split('=').next().unwrap_or(tok.as_str());
+        if GLOBAL_FLAGS.contains(&key) {
+            return Some(format!(
+                "global option '{}' must precede the subcommand (e.g. `lsh {} ... {} ...`)",
+                tok, key, subcmd
+            ));
+        }
+    }
+    None
+}
+
 fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
     let spec = if is_head { &CMD_HEAD } else { &CMD_TAIL };
-    let p = match spec.parse(args) {
+    // Support Unix `-40` shorthand by normalizing leading `-<digits>` to `-n <digits>` before parsing.
+    let mut norm_args: Vec<String> = Vec::with_capacity(args.len());
+    let mut after_sep = false;
+    for a in args {
+        if a == "--" {
+            after_sep = true;
+            norm_args.push(a.clone());
+            continue;
+        }
+        if !after_sep
+            && a.starts_with('-')
+            && a.len() >= 2
+            && a[1..].chars().all(|c| c.is_ascii_digit())
+        {
+            norm_args.push("-n".to_string());
+            norm_args.push(a[1..].to_string());
+            continue;
+        }
+        norm_args.push(a.clone());
+    }
+    let p = match spec.parse(&norm_args) {
         Ok(v) => v,
         Err(e) => return ctx.fail_error(&e),
     };
@@ -522,40 +579,67 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
     };
     let line_numbers = p.has("--line-numbers");
     let paths = p.pos();
+    if let Some(hint) = misplaced_global_option_hint(paths, spec.name) {
+        return ctx.fail_error(&ApiError::usage(hint));
+    }
     if paths.is_empty() {
         return ctx.fail_error(&ApiError::usage(format!(
-            "usage: lsh {} [-n N] [--line-numbers] <file>",
+            "usage: lsh {} [-n N | -N] [--line-numbers] <file> [...]",
             spec.name
         )));
     }
-    let path = match ctx.resolve_path(&paths[0]) {
-        Ok(p) => p,
-        Err(e) => return ctx.fail_error(&e),
-    };
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) => return ctx.fail_error(&ApiError::from(e)),
-    };
-    let content = String::from_utf8_lossy(&bytes);
-    let vopts = ViewOptions {
-        mode: spec.name.to_string(),
-        lines: n,
-        line_numbers,
-        ..Default::default()
-    };
-    let (out, meta) = match apply_view(&content, &vopts) {
-        Ok(v) => v,
-        Err(e) => return ctx.fail_error(&e),
-    };
-    let val = json!({
-        "path": paths[0],
-        "start_line": meta["start_line"],
-        "end_line": meta["end_line"],
-        "total_lines": meta["total_lines"],
-        "lines": meta["lines"],
-        "content": out
-    });
-    emit_builtin_output(ctx, &format_builtin_cmd(spec.name, args), &out, &val)
+    let mut all_json = Vec::new();
+    for raw_p in paths {
+        let path = match ctx.resolve_path(raw_p) {
+            Ok(p) => p,
+            Err(e) => return ctx.fail_error(&e),
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                return ctx.fail_error(&ApiError::not_found(format!(
+                    "{}: cannot read '{}': {}",
+                    spec.name, raw_p, e
+                )))
+            }
+        };
+        let content = String::from_utf8_lossy(&bytes);
+        let vopts = ViewOptions {
+            mode: spec.name.to_string(),
+            lines: n,
+            line_numbers,
+            ..Default::default()
+        };
+        let (out, meta) = match apply_view(&content, &vopts) {
+            Ok(v) => v,
+            Err(e) => return ctx.fail_error(&e),
+        };
+        let val = json!({
+            "path": raw_p,
+            "start_line": meta["start_line"],
+            "end_line": meta["end_line"],
+            "total_lines": meta["total_lines"],
+            "lines": meta["lines"],
+            "content": out
+        });
+        if ctx.opts.json_mode {
+            all_json.push(val);
+        } else {
+            if paths.len() > 1 {
+                println!("=== {} ===", raw_p);
+            }
+            let cmd_str = format!("{} {}", spec.name, raw_p);
+            emit_builtin_output(ctx, &cmd_str, &out, &val);
+        }
+    }
+    if ctx.opts.json_mode {
+        if all_json.len() == 1 {
+            ctx.emit_json(&all_json[0]);
+        } else {
+            ctx.emit_json(&json!(all_json));
+        }
+    }
+    0
 }
 
 fn cmd_stat(ctx: &ExecContext, args: &[String]) -> i32 {
@@ -582,12 +666,24 @@ fn cmd_write(ctx: &ExecContext, args: &[String]) -> i32 {
         Err(e) => return ctx.fail_error(&e),
     };
     let pos = p.pos();
-    if pos.len() != 1 {
-        return ctx.fail_error(&ApiError::usage(
-            "usage: lsh write [--content TEXT] [--sha256 HASH] [--allow-empty] [--backup] <path>",
-        ));
+    if let Some(hint) = misplaced_global_option_hint(pos, "write") {
+        return ctx.fail_error(&ApiError::usage(hint));
     }
-    let body = if let Some(c) = p.str_opt("--content") {
+    if pos.len() != 1 {
+        return ctx.fail_error(&ApiError::usage(format!(
+            "write: expected 1 target path, got {} ({:?}); usage: lsh write [--content TEXT] [--eol keep|crlf|lf] [--sha256 HASH] [--allow-empty] [--backup] <path>",
+            pos.len(),
+            pos
+        )));
+    }
+    let eol_mode = p.str_or("--eol", "keep").to_ascii_lowercase();
+    if !matches!(eol_mode.as_str(), "keep" | "crlf" | "lf") {
+        return ctx.fail_error(&ApiError::usage(format!(
+            "write: invalid --eol '{}' (expected keep|crlf|lf)",
+            eol_mode
+        )));
+    }
+    let mut body = if let Some(c) = p.str_opt("--content") {
         c.to_string()
     } else {
         let mut raw = Vec::new();
@@ -612,6 +708,35 @@ fn cmd_write(ctx: &ExecContext, args: &[String]) -> i32 {
             }
         }
     };
+    let effective_eol = match eol_mode.as_str() {
+        "crlf" => Some("\r\n"),
+        "lf" => Some("\n"),
+        _ => {
+            if let Ok(resolved) = ctx.resolve_path(&pos[0]) {
+                if let Ok(existing) = std::fs::read(&resolved) {
+                    if existing.windows(2).any(|w| w == b"\r\n") {
+                        Some("\r\n")
+                    } else if existing.contains(&b'\n') {
+                        Some("\n")
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(target_eol) = effective_eol {
+        let norm = body.replace("\r\n", "\n").replace('\r', "\n");
+        body = if target_eol == "\r\n" {
+            norm.replace('\n', "\r\n")
+        } else {
+            norm
+        };
+    }
     match write_file_atomic(ctx, &pos[0], &body, p.str_opt("--sha256"), p.has("--backup")) {
         Ok(val) => {
             if ctx.opts.json_mode {
@@ -639,14 +764,21 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> i32 {
         Err(e) => return ctx.fail_error(&e),
     };
     let pos = p.pos();
+    if let Some(hint) = misplaced_global_option_hint(pos, "edit") {
+        return ctx.fail_error(&ApiError::usage(hint));
+    }
     if pos.len() != 1 {
-        return ctx.fail_error(&ApiError::usage(
-            "usage: lsh edit [--mode replace|lines] [--old A --new B] <path>",
-        ));
+        return ctx.fail_error(&ApiError::usage(format!(
+            "edit: expected 1 target path, got {} ({:?}); check shell quoting for --old/--new/--content",
+            pos.len(),
+            pos
+        )));
     }
     let mode = p.str_or("--mode", "replace").to_ascii_lowercase();
     let sha = p.str_opt("--sha256");
     let dry_run = p.has("--dry-run");
+    let stat_only = p.has("--stat");
+    let quiet = p.has("--quiet");
     let backup = p.has("--backup");
     let res = match mode.as_str() {
         "replace" => edit_file_replace(
@@ -675,12 +807,28 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> i32 {
         Ok(val) => {
             if ctx.opts.json_mode {
                 ctx.emit_json(&val);
-            } else {
+            } else if !quiet {
                 if val["dry_run"].as_bool() == Some(true) {
                     println!("dry_run=true (no file written)");
                 }
                 let diff = val["diff"].as_str().unwrap_or("");
-                if !diff.is_empty() {
+                if stat_only {
+                    let added = diff
+                        .lines()
+                        .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+                        .count();
+                    let removed = diff
+                        .lines()
+                        .filter(|l| l.starts_with('-') && !l.starts_with("---"))
+                        .count();
+                    println!(
+                        "{}: +{} -{} lines (sha256={})",
+                        pos[0],
+                        added,
+                        removed,
+                        val["sha256"].as_str().unwrap_or("")
+                    );
+                } else if !diff.is_empty() {
                     print!("{}", diff);
                 } else {
                     println!("no changes");

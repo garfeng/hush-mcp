@@ -1323,3 +1323,112 @@ fn test_init_safe_merge_utf16_invalid_encoding_and_write_content_file() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_edit_git_diff_hunks_dotnet_zh_slnx_write_eol_and_cli_ergonomics() {
+    use lsh::denoise::{process_output, OutputRequest};
+    let dir = temp_dir("edit_hunks_dotnet_cli");
+    let ctx = ctx_for(&dir);
+
+    // 1. Deleting 1 line from a 200-line file produces a tiny git unified hunk (NOT 200 interleaved -/+ lines)
+    let mut big = String::new();
+    for i in 1..=200 {
+        big.push_str(&format!("line_{:03}\n", i));
+    }
+    let big_path = dir.join("big.txt");
+    fs::write(&big_path, &big).unwrap();
+    let res = edit_file_lines(&ctx, "big.txt", 10, 10, "", None, false, false).unwrap();
+    let diff = res["diff"].as_str().unwrap_or("");
+    assert!(diff.contains("@@ "), "expected unified hunk header, got:\n{}", diff);
+    assert!(diff.contains("-line_010"));
+    assert!(!diff.contains("line_150"), "unchanged distant lines must not appear in diff:\n{}", diff);
+    assert!(diff.lines().count() <= 15, "diff too noisy ({} lines):\n{}", diff.lines().count(), diff);
+
+    // 2. `.slnx` solution file is detected as dotnet
+    fs::write(dir.join("Demo.slnx"), "<Solution></Solution>\n").unwrap();
+    let proj = lsh::project::detect_project(&dir).expect("should detect .slnx");
+    assert_eq!(proj.kind, "dotnet");
+
+    // 3. dotnet.js preserves Chinese `已通过!` summary and folds repeated MSB3270 warnings
+    let dotnet_out = "\
+C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5): warning MSB3270: 架构不匹配\n\
+C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5): 警告 MSB3270: 架构不匹配\n\
+已通过! - 失败: 0, 通过: 102, 已跳过: 0, 总计: 102, 持续时间: 1 s\n";
+    let opts = GlobalOptions::default();
+    let dres = process_output(OutputRequest {
+        command: "dotnet test --nologo",
+        stdout: dotnet_out,
+        stderr: "",
+        cwd: &dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 900,
+        builtin: false,
+        opts: &opts,
+        source_tag: "cli",
+        record_stats: false,
+    });
+    assert_eq!(dres.filter_name, "dotnet.js");
+    assert!(dres.text.contains("已通过!"), "missing Chinese test summary: {}", dres.text);
+    assert!(dres.text.contains("warning MSB3270 x 2"), "MSB3270 not folded: {}", dres.text);
+
+    // 4. `lsh write --eol crlf` writes CRLF and `--eol keep` preserves existing CRLF
+    let crlf_code = lsh::run(&[
+        "--cwd".into(),
+        dir.display().to_string(),
+        "write".into(),
+        "--eol".into(),
+        "crlf".into(),
+        "--content".into(),
+        "a\nb\n".into(),
+        "eol.cs".into(),
+    ]);
+    assert_eq!(crlf_code, 0);
+    assert_eq!(fs::read(dir.join("eol.cs")).unwrap(), b"a\r\nb\r\n");
+
+    let keep_code = lsh::run(&[
+        "--cwd".into(),
+        dir.display().to_string(),
+        "write".into(),
+        "--content".into(),
+        "x\ny\n".into(),
+        "eol.cs".into(),
+    ]);
+    assert_eq!(keep_code, 0);
+    assert_eq!(fs::read(dir.join("eol.cs")).unwrap(), b"x\r\ny\r\n");
+
+    // 5. `lsh head -2` shorthand + multi-file, `lsh grep -c`, and misplaced global option `--head`
+    fs::write(dir.join("f1.txt"), "one\ntwo\nthree\n").unwrap();
+    fs::write(dir.join("f2.txt"), "alpha\nbeta\ngamma\n").unwrap();
+    assert_eq!(
+        lsh::run(&[
+            "--cwd".into(),
+            dir.display().to_string(),
+            "head".into(),
+            "-2".into(),
+            "f1.txt".into(),
+            "f2.txt".into(),
+        ]),
+        0
+    );
+    let mut gopts = GrepOptions::default();
+    gopts.pattern = "line_00".into();
+    gopts.path = "big.txt".into();
+    gopts.count_only = true;
+    let (cnt_out, _) = grep_search(&ctx, &gopts).unwrap();
+    assert!(cnt_out.contains("big.txt:9"), "expected count 9, got: {}", cnt_out);
+
+    // Misplaced global option `--head` after `cat` fails with usage error (exit 2)
+    assert_eq!(
+        lsh::run(&[
+            "--cwd".into(),
+            dir.display().to_string(),
+            "cat".into(),
+            "f1.txt".into(),
+            "--head".into(),
+            "2".into(),
+        ]),
+        2
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

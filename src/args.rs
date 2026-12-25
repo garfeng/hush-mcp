@@ -378,6 +378,7 @@ pub const CMD_GREP: CommandSpec = CommandSpec {
         FlagDef::switch(&["-i", "--ignore-case"], "Case-insensitive search"),
         FlagDef::switch(&["-F", "--fixed-strings"], "Literal substring search (disable regex)"),
         FlagDef::switch(&["-l", "--files-with-matches"], "Print matching file paths only"),
+        FlagDef::switch(&["-c", "--count"], "Print match count per matching file"),
         FlagDef::switch(&["-n", "--line-number"], "Include line numbers (always enabled)"),
         FlagDef::val(&["-g", "--glob"], "<PAT>", None, "Filter files by glob (e.g. \"*.rs\")"),
         FlagDef::val(&["-C", "--context"], "<N>", Some("1"), "Context lines before & after match"),
@@ -419,14 +420,14 @@ pub const CMD_HEAD: CommandSpec = CommandSpec {
     name: "head",
     aliases: &[],
     category: "Read",
-    summary: "Show the first N lines of a file",
-    usage: "lsh head [options] <file>",
+    summary: "Show the first N lines of file(s)",
+    usage: "lsh head [options] <file> [...]",
     flags: &[
-        FlagDef::val(&["-n", "--lines"], "<N>", Some("20"), "Number of lines to show (also accepts -nN)"),
+        FlagDef::val(&["-n", "--lines"], "<N>", Some("20"), "Number of lines to show (also accepts -nN or -N)"),
         FlagDef::switch_with_aliases(&["--line-numbers"], &["--line-number"], "Prefix each line with 1-based line numbers"),
     ],
     unknown_flags: UnknownFlagMode::Positional,
-    examples: &["lsh head -n 40 Cargo.toml", "lsh head --line-numbers src/lib.rs"],
+    examples: &["lsh head -n 40 Cargo.toml", "lsh head -40 a.rs b.rs"],
     notes: "",
 };
 
@@ -434,14 +435,14 @@ pub const CMD_TAIL: CommandSpec = CommandSpec {
     name: "tail",
     aliases: &[],
     category: "Read",
-    summary: "Show the last N lines of a file",
-    usage: "lsh tail [options] <file>",
+    summary: "Show the last N lines of file(s)",
+    usage: "lsh tail [options] <file> [...]",
     flags: &[
-        FlagDef::val(&["-n", "--lines"], "<N>", Some("20"), "Number of lines to show (also accepts -nN)"),
+        FlagDef::val(&["-n", "--lines"], "<N>", Some("20"), "Number of lines to show (also accepts -nN or -N)"),
         FlagDef::switch_with_aliases(&["--line-numbers"], &["--line-number"], "Prefix each line with 1-based line numbers"),
     ],
     unknown_flags: UnknownFlagMode::Positional,
-    examples: &["lsh tail -n 50 app.log", "lsh tail --line-numbers src/cli.rs"],
+    examples: &["lsh tail -n 50 app.log", "lsh tail -40 a.rs b.rs"],
     notes: "",
 };
 
@@ -489,6 +490,7 @@ pub const CMD_WRITE: CommandSpec = CommandSpec {
     usage: "lsh write [options] <path>",
     flags: &[
         FlagDef::val(&["--content"], "<TEXT>", None, "Inline file content (reads stdin if omitted)"),
+        FlagDef::val(&["--eol"], "<keep|crlf|lf>", Some("keep"), "Line ending mode (keep preserves existing file EOL)"),
         FlagDef::val(&["--sha256"], "<HASH>", None, "Optimistic lock: fail if existing sha256 differs"),
         FlagDef::switch(&["--allow-empty"], "Allow writing 0 bytes when reading from empty stdin"),
         FlagDef::switch(&["--backup"], "Save a `.bak` copy before overwriting"),
@@ -517,6 +519,8 @@ pub const CMD_EDIT: CommandSpec = CommandSpec {
         FlagDef::val(&["--content"], "<TEXT>", None, "Replacement lines (lines mode)"),
         FlagDef::val(&["--sha256"], "<HASH>", None, "Optimistic lock against current file sha256"),
         FlagDef::switch(&["--dry-run"], "Preview diff without modifying the file"),
+        FlagDef::switch(&["--stat"], "Print compact change summary instead of full hunks"),
+        FlagDef::switch(&["--quiet", "-q"], "Suppress diff output on success"),
         FlagDef::switch(&["--backup"], "Save a `.bak` copy before writing"),
     ],
     unknown_flags: UnknownFlagMode::Positional,

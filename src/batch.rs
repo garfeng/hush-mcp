@@ -163,6 +163,7 @@ fn run_single_step(
                 after_context: s.after_context,
                 limit: if s.limit == 0 { 200 } else { s.limit },
                 files_only: s.files_only,
+                count_only: s.count_only,
             };
             match grep_search(ctx, &gopts) {
                 Ok((text, _)) => {

@@ -29,7 +29,11 @@ pub fn detect_project(cwd: &Path) -> Option<DetectedProject> {
     if let Ok(entries) = fs::read_dir(cwd) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.ends_with(".sln") || name.ends_with(".csproj") || name.ends_with(".fsproj") {
+            if name.ends_with(".sln")
+                || name.ends_with(".slnx")
+                || name.ends_with(".csproj")
+                || name.ends_with(".fsproj")
+            {
                 return Some(DetectedProject {
                     kind: "dotnet".to_string(),
                     build_cmd: "dotnet build --nologo".to_string(),

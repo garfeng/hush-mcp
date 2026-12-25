@@ -8,20 +8,24 @@ function filter(ctx) {
   const rawEntries = ctx.lines
     .map((l, i) => [i + 1, lsh.relpath(l)])
     .filter(([, l]) =>
-      !/Determining projects to restore|All projects are up-to-date for restore|You are using a preview version of \.NET|^\s*Restore complete/i.test(l)
+      !/Determining projects to restore|All projects are up-to-date for restore|You are using a preview version of \.NET|^\s*Restore complete|正在确定要还原的项目|所有项目均是最新的，无法还原|还原完成/i.test(l)
     );
 
-  // Aggregate repeated MSBuild warnings by code
+  // Aggregate repeated MSBuild warnings by code (English `warning CODE:` & Chinese `警告 CODE:`)
   const warnCounts = new Map();
   const warnFirst = new Map();
   const out = [];
 
   for (const [n, line] of rawEntries) {
-    const wm = line.match(/^(.+?)\((\d+)(?:,\d+)?\):\s*warning\s+([A-Z]+\d+):/i);
+    const wm =
+      line.match(/^(.+?)\((\d+)(?:,\d+)?\):\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:/i) ||
+      line.match(/^(.+?)\s*:\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:/i);
     if (wm) {
-      const code = wm[3].toUpperCase();
+      const hasLine = wm.length === 4;
+      const code = (hasLine ? wm[3] : wm[2]).toUpperCase();
+      const loc = hasLine ? `${wm[1]}:${wm[2]}` : wm[1].trim();
       warnCounts.set(code, (warnCounts.get(code) || 0) + 1);
-      if (!warnFirst.has(code)) warnFirst.set(code, `${wm[1]}:${wm[2]}`);
+      if (!warnFirst.has(code)) warnFirst.set(code, loc);
       continue;
     }
     out.push([n, line]);
@@ -29,7 +33,7 @@ function filter(ctx) {
 
   if (ctx.exit_code === 0) {
     const summaryLines = out.filter(([, l]) =>
-      /^(Build succeeded|Passed!|Total tests:|Tests run:|Time Elapsed)/i.test(l.trim())
+      /^(Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|生成成功|已通过!|测试运行成功|已用时间|总计:|通过:|失败:)/i.test(l.trim())
     );
     const firstSummary = summaryLines.length > 0 ? summaryLines[0][1].trim() : `dotnet OK (${warnCounts.size} warn codes)`;
     for (const [code, cnt] of warnCounts.entries()) {
@@ -40,11 +44,11 @@ function filter(ctx) {
     return { text: r.text, summary: firstSummary, truncated: Boolean(r.truncated) };
   }
 
-  // Exit != 0: keep MSBuild errors, test failures, and exception context
+  // Exit != 0: keep MSBuild errors, test failures, summary, and exception context (English & Chinese)
   const kept = [];
   const include = new Array(out.length).fill(false);
   for (let i = 0; i < out.length; i++) {
-    if (/\berror\s+[A-Z]{2,}\d+\b|Unhandled exception|^\s*Failed\s+|Build FAILED|Failed!/i.test(out[i][1])) {
+    if (/(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|失败)\s+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:/i.test(out[i][1])) {
       for (let j = Math.max(0, i - 1); j <= Math.min(out.length - 1, i + 2); j++) {
         include[j] = true;
       }

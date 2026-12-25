@@ -528,6 +528,7 @@ pub struct GrepOptions {
     pub after_context: usize,
     pub limit: usize,
     pub files_only: bool,
+    pub count_only: bool,
 }
 
 impl Default for GrepOptions {
@@ -543,6 +544,7 @@ impl Default for GrepOptions {
             after_context: 0,
             limit: 200,
             files_only: false,
+            count_only: false,
         }
     }
 }
@@ -575,7 +577,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     let base_cwd = ctx.effective_cwd();
 
     // Try ripgrep acceleration when available and not in strict symlink sandbox edge cases
-    if ctx.sandbox_root.is_none() {
+    if ctx.sandbox_root.is_none() && !opts.count_only {
         if let Ok(res) = try_ripgrep(&base_cwd, &root, opts, before_ctx, after_ctx) {
             return Ok(res);
         }
@@ -680,7 +682,12 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 break;
             }
         }
-        if !opts.files_only && !file_hits.is_empty() {
+        if opts.count_only && !file_hits.is_empty() {
+            text.push_str(&format!("{}:{}\n", rel, file_hits.len()));
+            if results.len() >= lim {
+                break 'outer;
+            }
+        } else if !opts.files_only && !file_hits.is_empty() {
             text.push_str(&crate::chunks::format_grep_hunks(
                 Some(&rel),
                 &lines,
@@ -1136,23 +1143,100 @@ pub fn edit_file_lines(
     }))
 }
 
+/// Produce clean unified diff hunks via `git diff --no-index --no-color -U2` (stripping temp file headers).
+/// Falls back to a single trimmed common-prefix/suffix hunk if `git` is unavailable.
 fn simple_line_diff(old: &str, new: &str) -> String {
+    if old == new {
+        return String::new();
+    }
+    if let Some(git_hunks) = try_git_no_index_diff(old, new) {
+        return git_hunks;
+    }
     let old_l: Vec<&str> = old.lines().collect();
     let new_l: Vec<&str> = new.lines().collect();
-    let mut out = String::new();
-    let max_len = old_l.len().max(new_l.len());
-    for i in 0..max_len {
-        match (old_l.get(i), new_l.get(i)) {
-            (Some(a), Some(b)) if a == b => {}
-            (Some(a), Some(b)) => {
-                out.push_str(&format!("-{}\n+{}\n", a, b));
-            }
-            (Some(a), None) => out.push_str(&format!("-{}\n", a)),
-            (None, Some(b)) => out.push_str(&format!("+{}\n", b)),
-            (None, None) => {}
-        }
+    let mut prefix = 0usize;
+    while prefix < old_l.len() && prefix < new_l.len() && old_l[prefix] == new_l[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (old_l.len() - prefix)
+        && suffix < (new_l.len() - prefix)
+        && old_l[old_l.len() - 1 - suffix] == new_l[new_l.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let ctx_before = prefix.saturating_sub(2);
+    let old_end = old_l.len() - suffix;
+    let new_end = new_l.len() - suffix;
+    let ctx_after_old = (old_end + 2).min(old_l.len());
+    let ctx_after_new = (new_end + 2).min(new_l.len());
+    let mut out = format!(
+        "@@ -{},{} +{},{} @@\n",
+        ctx_before + 1,
+        ctx_after_old - ctx_before,
+        ctx_before + 1,
+        ctx_after_new - ctx_before
+    );
+    for l in &old_l[ctx_before..prefix] {
+        out.push_str(&format!(" {}\n", l));
+    }
+    for l in &old_l[prefix..old_end] {
+        out.push_str(&format!("-{}\n", l));
+    }
+    for l in &new_l[prefix..new_end] {
+        out.push_str(&format!("+{}\n", l));
+    }
+    for l in &old_l[old_end..ctx_after_old] {
+        out.push_str(&format!(" {}\n", l));
     }
     out
+}
+
+fn try_git_no_index_diff(old: &str, new: &str) -> Option<String> {
+    static DIFF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = DIFF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir();
+    let old_p = tmp.join(format!("lsh_diff_{}_{}_{}_a.tmp", std::process::id(), stamp, seq));
+    let new_p = tmp.join(format!("lsh_diff_{}_{}_{}_b.tmp", std::process::id(), stamp, seq));
+
+    fs::write(&old_p, old.as_bytes()).ok()?;
+    if fs::write(&new_p, new.as_bytes()).is_err() {
+        let _ = fs::remove_file(&old_p);
+        return None;
+    }
+
+    let output = Command::new("git")
+        .args(["diff", "--no-index", "--no-color", "-U2", "--"])
+        .arg(&old_p)
+        .arg(&new_p)
+        .output();
+
+    let _ = fs::remove_file(&old_p);
+    let _ = fs::remove_file(&new_p);
+
+    let out = output.ok()?;
+    // `git diff --no-index` returns exit 0 (same) or 1 (differences); other codes indicate git error.
+    let code = out.status.code().unwrap_or(2);
+    if code != 0 && code != 1 {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let mut hunks = String::new();
+    let mut in_hunk = false;
+    for line in raw.lines() {
+        if line.starts_with("@@ ") {
+            in_hunk = true;
+        }
+        if in_hunk {
+            hunks.push_str(line);
+            hunks.push('\n');
+        }
+    }
+    Some(hunks)
 }
 
 pub fn stat_path(ctx: &ExecContext, raw_path: &str) -> Result<(String, Value), ApiError> {

@@ -28,6 +28,8 @@ pub struct BatchStep {
     #[serde(default)]
     pub files_only: bool,
     #[serde(default)]
+    pub count_only: bool,
+    #[serde(default)]
     pub dirs_only: bool,
     #[serde(default)]
     pub context: Option<usize>,
@@ -249,6 +251,10 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
                     }
                     "-l" | "--files-with-matches" => {
                         s.files_only = true;
+                        i += 1;
+                    }
+                    "-c" | "--count" => {
+                        s.count_only = true;
                         i += 1;
                     }
                     "-n" | "--line-number" => {
