@@ -1162,3 +1162,45 @@ fn test_security_and_fragile_hardening() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_unified_help_registry_and_subcommand_help() {
+    use lsh::help::{find_command, format_command_help, format_global_help, is_help_flag, COMMANDS};
+
+    // Every registered command must produce non-empty help with Usage:
+    assert!(COMMANDS.len() >= 25);
+    for spec in COMMANDS {
+        let h = format_command_help(spec);
+        assert!(h.contains("Usage:"), "missing Usage in help for {}", spec.name);
+        assert!(find_command(spec.name).is_some());
+        for &alias in spec.aliases {
+            assert_eq!(find_command(alias).unwrap().name, spec.name);
+        }
+    }
+
+    // Global help dynamically lists commands and points to per-command --help
+    let global = format_global_help();
+    assert!(global.contains("lsh <command> --help"));
+    assert!(global.contains("[Read]"));
+    assert!(global.contains("[Edit]"));
+    assert!(global.contains("[Exec]"));
+    assert!(global.contains("[Meta]"));
+
+    // init help explicitly documents --target and all supported agent targets
+    let init_help = format_command_help(find_command("init").unwrap());
+    assert!(init_help.contains("--target"));
+    for t in ["antigravity", "claude", "cursor", "codex", "gemini", "print"] {
+        assert!(init_help.contains(t), "init help missing target {}", t);
+    }
+
+    // is_help_flag respects `--` sentinel
+    assert!(is_help_flag(&["--help".into()]));
+    assert!(is_help_flag(&["-t".into(), "codex".into(), "-h".into()]));
+    assert!(!is_help_flag(&["--".into(), "--help".into()]));
+
+    // End-to-end CLI invocation: `lsh init --help` and `lsh help grep` exit 0
+    assert_eq!(lsh::run(&["init".into(), "--help".into()]), 0);
+    assert_eq!(lsh::run(&["help".into(), "grep".into()]), 0);
+    assert_eq!(lsh::run(&["run".into(), "--help".into()]), 0);
+    assert_ne!(lsh::run(&["help".into(), "no_such_cmd_xyz".into()]), 0);
+}

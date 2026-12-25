@@ -44,10 +44,38 @@ pub fn run_cli(args: &[String]) -> i32 {
     let cmd = rest[0].as_str();
     let sub_args = &rest[1..];
 
+    // Unified subcommand `--help` / `-h` dispatch via the central registry.
+    // For `run`/`exec`, only intercept when `-h`/`--help` is the first argument so `lsh run git --help` passes through.
+    let wants_sub_help = if matches!(cmd, "run" | "exec") {
+        sub_args.first().is_some_and(|a| a == "-h" || a == "--help")
+    } else if !matches!(cmd, "help" | "-h" | "--help") {
+        crate::help::is_help_flag(sub_args)
+    } else {
+        false
+    };
+    if wants_sub_help {
+        if let Some(spec) = crate::help::find_command(cmd) {
+            print!("{}", crate::help::format_command_help(spec));
+            return 0;
+        }
+    }
+
     match cmd {
         "help" | "-h" | "--help" => {
-            print_help();
-            0
+            if let Some(target) = sub_args.first() {
+                if let Some(spec) = crate::help::find_command(target) {
+                    print!("{}", crate::help::format_command_help(spec));
+                    0
+                } else {
+                    ctx.fail_error(&ApiError::usage(format!(
+                        "unknown command '{}' (run `lsh --help` to list commands)",
+                        target
+                    )))
+                }
+            } else {
+                print_help();
+                0
+            }
         }
         "version" | "-v" | "--version" => {
             let mcp_tag = if cfg!(feature = "mcp") { "mcp" } else { "nomcp" };
@@ -1427,34 +1455,5 @@ More:  lsh --help (full options) | lsh agent-guide (AI rules) | lsh init --targe
 }
 
 fn print_help() {
-    println!(
-        "lsh {} — Cross-Language Agent-Native Local Shell\n\
-\n\
-Usage:\n\
-  lsh [global-options] <command> [args...]\n\
-  lsh [global-options] <any-shell-command...>\n\
-\n\
-Global Options:\n\
-  --cwd <dir>            Working directory\n\
-  --full                 Bypass JS filters and 16K cap (raw output)\n\
-  --max-chars <N>        Override inline output budget (default 16384)\n\
-  --readonly             Disable mutating filesystem & shell commands\n\
-  --json                 Structured JSON output\n\
-  --shell <name>         Shell (auto|pwsh|powershell|cmd|bash|sh)\n\
-  --env KEY=VAL          Extra environment variable\n\
-  --timeout <sec>        Command timeout in seconds\n\
-  --history-dir <dir>    Override offline history directory\n\
-  --tail N | --head N | --grep PAT | --fuzzy Q | --view SPEC\n\
-\n\
-Built-in Commands:\n\
-  Read:  ctx, map, tree [--dirs-only], ls, find, grep, cat, head, tail, stat, which, sysinfo\n\
-  Edit:  write, edit, rm, cp, mv, mkdir, patch [--dry-run|-R|--3way]\n\
-  Exec:  batch, check, build, test, run/exec\n\
-  Meta:  history, stats, feedback, init, filter <test|install>, mcp, agent-guide, status, version, help\n\
-\n\
-Filters (priority-ordered QuickJS chain, embedded defaults):\n\
-  .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded (fallbacks: builtin.js, default.js)\n\
-  Use `lsh filter test|install <script.js>` to customize.",
-        CLI_VERSION
-    );
+    print!("{}", crate::help::format_global_help());
 }
