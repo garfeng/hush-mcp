@@ -456,7 +456,13 @@ impl McpToolRuntime {
         };
         let cwd_str = ctx.effective_cwd().display().to_string();
         let res = process_output(OutputRequest { command: &format!("{} {}", action, path), stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
-        Ok((res.text, Some(0)))
+        let target_disp = format_mcp_target(a.cwd.as_deref(), path);
+        let header = if action == "grep" {
+            format!("@@ $ lsh grep {:?} {} @@\n", a.pattern.as_deref().unwrap_or(""), target_disp)
+        } else {
+            format!("@@ $ lsh {} {} @@\n", action, target_disp)
+        };
+        Ok((format!("{}{}", header, res.text), Some(0)))
     }
 
     fn exec_meta(&self, args: &Value, ro: bool) -> Result<(String, Option<i32>), ApiError> {
@@ -534,7 +540,8 @@ impl McpToolRuntime {
         let stderr = raw_map.remove("stderr").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
 
         let processed = process_output(OutputRequest { command, stdout: &stdout, stderr: &stderr, cwd: &eff_cwd.display().to_string(), exit_code, duration_ms, builtin: false, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
-        let mut out = processed.text;
+        let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
+        let mut out = format!("@@ $ ({}) {} @@\n{}", cwd_label, command, processed.text);
         if exit_code != 0 {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
             out.push_str(&format!("[exit_code={}]\n", exit_code));
@@ -583,9 +590,13 @@ impl McpToolRuntime {
             _ => return Err(ApiError::new("INVALID_ARGUMENT", "mode must be 'replace', 'lines', or 'write'")),
         };
         let mut out = String::new();
-        if val["dry_run"].as_bool() == Some(true) { out.push_str("dry_run=true (no file written)\n"); }
         let diff = val["diff"].as_str().unwrap_or("");
-        if !diff.is_empty() { out.push_str(diff); } else { out.push_str("no changes\n"); }
+        if !diff.is_empty() {
+            out.push_str(&format!("--- a/{}\n+++ b/{}\n{}", target_disp, target_disp, diff));
+        } else {
+            out.push_str(&format!("{}: no changes\n", target_disp));
+        }
+        if val["dry_run"].as_bool() == Some(true) { out.push_str("dry_run=true (no file written)\n"); }
         Ok((out, Some(0)))
     }
 
