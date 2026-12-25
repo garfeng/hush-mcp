@@ -669,38 +669,14 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
             }
         }
         if !opts.files_only && !file_hits.is_empty() {
-            if before_ctx > 0 || after_ctx > 0 {
-                let hit_set: HashSet<usize> = file_hits.iter().copied().collect();
-                let mut include = vec![false; lines.len()];
-                for &idx in &file_hits {
-                    let lo = idx.saturating_sub(before_ctx);
-                    let hi = (idx + after_ctx + 1).min(lines.len());
-                    for slot in &mut include[lo..hi] {
-                        *slot = true;
-                    }
-                }
-                let mut prev: Option<usize> = None;
-                for (idx, line) in lines.iter().enumerate() {
-                    if !include[idx] {
-                        continue;
-                    }
-                    if let Some(p) = prev {
-                        if idx > p + 1 {
-                            text.push_str("--\n");
-                        }
-                    }
-                    if hit_set.contains(&idx) {
-                        text.push_str(&format!("{}:{}:{}\n", rel, idx + 1, line));
-                    } else {
-                        text.push_str(&format!("{}-{}-{}\n", rel, idx + 1, line));
-                    }
-                    prev = Some(idx);
-                }
-            } else {
-                for idx in file_hits {
-                    text.push_str(&format!("{}:{}:{}\n", rel, idx + 1, lines[idx]));
-                }
-            }
+            text.push_str(&crate::chunks::format_grep_hunks(
+                Some(&rel),
+                &lines,
+                &file_hits,
+                before_ctx,
+                after_ctx,
+                false,
+            ));
             if results.len() >= lim {
                 break 'outer;
             }
@@ -847,8 +823,8 @@ pub fn read_file_lines(
     let bytes = fs::read(&path)?;
     let sha = sha256_hex(&bytes);
     let content = String::from_utf8_lossy(&bytes);
-    let norm = content.replace("\r\n", "\n");
-    let lines: Vec<&str> = norm.lines().collect();
+    let norm = crate::chunks::normalize_lines(&content);
+    let lines = crate::chunks::split_normalized_lines(&norm);
     let total_lines = lines.len();
 
     let start = start_override.or(slice_start).unwrap_or(1).max(1);
@@ -857,18 +833,11 @@ pub fn read_file_lines(
         .unwrap_or(total_lines)
         .min(total_lines);
 
-    let mut out = String::new();
-    if start <= total_lines && end >= start {
-        out.push_str(&format!("@@ lines {}-{} / {} @@\n", start, end, total_lines));
-        for idx in (start - 1)..end {
-            if line_numbers {
-                out.push_str(&format!("{}|{}\n", idx + 1, lines[idx]));
-            } else {
-                out.push_str(lines[idx]);
-                out.push('\n');
-            }
-        }
-    }
+    let out = if start <= total_lines && end >= start {
+        crate::chunks::format_line_slice(&lines[(start - 1)..end], start, total_lines, line_numbers)
+    } else {
+        String::new()
+    };
 
     Ok((
         out.clone(),

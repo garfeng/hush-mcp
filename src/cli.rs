@@ -659,8 +659,8 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
         Err(e) => return ctx.fail_error(&ApiError::from(e)),
     };
     let content = String::from_utf8_lossy(&bytes);
-    let norm = content.replace("\r\n", "\n");
-    let lines: Vec<&str> = norm.lines().collect();
+    let norm = crate::chunks::normalize_lines(&content);
+    let lines = crate::chunks::split_normalized_lines(&norm);
     let total_lines = lines.len();
     let (start_idx, end_idx) = if is_head {
         (0, n.min(total_lines))
@@ -668,23 +668,7 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
         (total_lines.saturating_sub(n), total_lines)
     };
     let slice = &lines[start_idx..end_idx];
-    let mut out = String::new();
-    if !slice.is_empty() {
-        out.push_str(&format!(
-            "@@ lines {}-{} / {} @@\n",
-            start_idx + 1,
-            end_idx,
-            total_lines
-        ));
-        for (offset, line) in slice.iter().enumerate() {
-            if line_numbers {
-                out.push_str(&format!("{}|{}\n", start_idx + offset + 1, line));
-            } else {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-    }
+    let out = crate::chunks::format_line_slice(slice, start_idx + 1, total_lines, line_numbers);
     let val = json!({
         "path": paths[0],
         "start_line": if slice.is_empty() { 0 } else { start_idx + 1 },

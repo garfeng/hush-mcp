@@ -11,3 +11,6 @@
 - Multi-platform release packaging (`dist/*.zip` + `SHA256SUMS.txt`):
   `pwsh -NoProfile -File scripts/release.ps1` (or `./scripts/release.sh` on Linux/macOS)
 - Both default (`mcp`) and lite (`--no-default-features`) builds/tests must pass with zero warnings.
+
+## 3. Evergreen Agent Guide Freeze
+- **`AGENT_USAGE.md` 已固化为常青场景版，除非用户明确要求，禁止修改。**（具体命令与参数说明只更新在 `lsh --help` 或命令输出本身。）

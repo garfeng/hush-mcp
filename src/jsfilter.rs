@@ -1,6 +1,7 @@
 use crate::denoise::{relativize_path_in_line, strip_ansi};
+use crate::chunks::format_hunks;
 use crate::error::ApiError;
-use crate::history::{format_indexed_chunks, truncate_head_tail};
+use crate::history::truncate_head_tail;
 use crate::types::{home_dir, CLIENT_INLINE_CHARS};
 use rquickjs::{Context, Function, Object, Runtime, Value as JsValue};
 use serde_json::{json, Value};
@@ -151,7 +152,7 @@ pub fn eval_single_js_filter(
             js.clone(),
             |entries_json: String, total_lines: usize, max_chars: usize| -> String {
                 let items = parse_chunk_entries_json(&entries_json);
-                let (text, truncated) = format_indexed_chunks(&items, total_lines, max_chars);
+                let (text, truncated) = format_hunks(&items, total_lines, max_chars);
                 json!({ "text": text, "truncated": truncated }).to_string()
             },
         )
@@ -404,7 +405,7 @@ fn eval_js_filter_batch(
             js.clone(),
             |entries_json: String, total_lines: usize, max_chars: usize| -> String {
                 let items = parse_chunk_entries_json(&entries_json);
-                let (text, truncated) = format_indexed_chunks(&items, total_lines, max_chars);
+                let (text, truncated) = format_hunks(&items, total_lines, max_chars);
                 json!({ "text": text, "truncated": truncated }).to_string()
             },
         )

@@ -60,11 +60,8 @@ pub fn parse_view_spec(spec: &str) -> Result<ViewOptions, ApiError> {
 }
 
 pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), ApiError> {
-    let norm = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines: Vec<&str> = norm.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
-    }
+    let norm = crate::chunks::normalize_lines(text);
+    let lines = crate::chunks::split_normalized_lines(&norm);
     let total_lines = lines.len();
 
     match opts.mode.as_str() {
@@ -73,18 +70,7 @@ pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), Api
             let start = total_lines.saturating_sub(n);
             let slice = &lines[start..];
             let start_line = if slice.is_empty() { 0 } else { start + 1 };
-            let mut out = String::new();
-            if !slice.is_empty() {
-                out.push_str(&format!("@@ lines {}-{} / {} @@\n", start_line, total_lines, total_lines));
-                for (offset, line) in slice.iter().enumerate() {
-                    if opts.line_numbers {
-                        out.push_str(&format!("{}|{}\n", start + offset + 1, line));
-                    } else {
-                        out.push_str(line);
-                        out.push('\n');
-                    }
-                }
-            }
+            let out = crate::chunks::format_line_slice(slice, start + 1, total_lines, opts.line_numbers);
             Ok((
                 out,
                 json!({
@@ -101,18 +87,7 @@ pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), Api
             let end = n.min(total_lines);
             let slice = &lines[..end];
             let start_line = if slice.is_empty() { 0 } else { 1 };
-            let mut out = String::new();
-            if !slice.is_empty() {
-                out.push_str(&format!("@@ lines {}-{} / {} @@\n", start_line, end, total_lines));
-                for (offset, line) in slice.iter().enumerate() {
-                    if opts.line_numbers {
-                        out.push_str(&format!("{}|{}\n", offset + 1, line));
-                    } else {
-                        out.push_str(line);
-                        out.push('\n');
-                    }
-                }
-            }
+            let out = crate::chunks::format_line_slice(slice, 1, total_lines, opts.line_numbers);
             Ok((
                 out,
                 json!({
@@ -194,34 +169,7 @@ fn apply_grep_view(lines: &[&str], opts: &ViewOptions) -> Result<(String, Value)
         }
     }
 
-    let mut include = vec![false; lines.len()];
-    let match_set: HashSet<usize> = matched_indices.iter().copied().collect();
-    for &idx in &matched_indices {
-        let lo = idx.saturating_sub(ctx);
-        let hi = (idx + ctx + 1).min(lines.len());
-        for slot in &mut include[lo..hi] {
-            *slot = true;
-        }
-    }
-
-    let mut out = String::new();
-    if !matched_indices.is_empty() {
-        out.push_str(&format!("@@ matched {} / {} lines @@\n", matched_indices.len(), lines.len()));
-    }
-    let mut prev: Option<usize> = None;
-    for (i, line) in lines.iter().enumerate() {
-        if !include[i] {
-            continue;
-        }
-        if let Some(p) = prev {
-            if i > p + 1 && ctx > 0 {
-                out.push_str("--\n");
-            }
-        }
-        let sep = if match_set.contains(&i) { ':' } else { '-' };
-        out.push_str(&format!("{}{}{}\n", i + 1, sep, line));
-        prev = Some(i);
-    }
+    let out = crate::chunks::format_grep_hunks(None, lines, &matched_indices, ctx, ctx, true);
 
     Ok((
         out,
@@ -300,34 +248,8 @@ fn apply_fuzzy_view(lines: &[&str], opts: &ViewOptions) -> (String, Value) {
     scored.truncate(limit);
     scored.sort_by_key(|(idx, _)| *idx);
 
-    let match_set: HashSet<usize> = scored.iter().map(|(i, _)| *i).collect();
-    let mut include = vec![false; lines.len()];
-    for &(idx, _) in &scored {
-        let lo = idx.saturating_sub(ctx);
-        let hi = (idx + ctx + 1).min(lines.len());
-        for slot in &mut include[lo..hi] {
-            *slot = true;
-        }
-    }
-
-    let mut out = String::new();
-    if !scored.is_empty() {
-        out.push_str(&format!("@@ matched {} / {} lines @@\n", scored.len(), lines.len()));
-    }
-    let mut prev: Option<usize> = None;
-    for (i, line) in lines.iter().enumerate() {
-        if !include[i] {
-            continue;
-        }
-        if let Some(p) = prev {
-            if i > p + 1 && ctx > 0 {
-                out.push_str("--\n");
-            }
-        }
-        let sep = if match_set.contains(&i) { ':' } else { '-' };
-        out.push_str(&format!("{}{}{}\n", i + 1, sep, line));
-        prev = Some(i);
-    }
+    let matched_indices: Vec<usize> = scored.iter().map(|(i, _)| *i).collect();
+    let out = crate::chunks::format_grep_hunks(None, lines, &matched_indices, ctx, ctx, true);
 
     (
         out,

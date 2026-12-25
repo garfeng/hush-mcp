@@ -236,11 +236,8 @@ pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value
         return (text.to_string(), None);
     }
 
-    let norm = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines: Vec<&str> = norm.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
-    }
+    let norm = crate::chunks::normalize_lines(text);
+    let lines = crate::chunks::split_normalized_lines(&norm);
     let total_lines = lines.len();
 
     const BANNER_RESERVE: usize = 160;
@@ -309,9 +306,12 @@ pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value
 
     let mut out = String::new();
     if head_end > 0 {
-        out.push_str(&format!("@@ lines 1-{} / {} @@\n", head_end, total_lines));
-        out.push_str(&lines[..head_end].join("\n"));
-        out.push('\n');
+        out.push_str(&crate::chunks::format_line_slice(
+            &lines[..head_end],
+            1,
+            total_lines,
+            false,
+        ));
     }
     out.push_str(&format!(
         "... [omitted lines {}-{} ({} lines) of {} total, {} chars] ...\n",
@@ -322,14 +322,12 @@ pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value
         total_chars
     ));
     if tail_count > 0 {
-        out.push_str(&format!(
-            "@@ lines {}-{} / {} @@\n",
+        out.push_str(&crate::chunks::format_line_slice(
+            &lines[tail_start..],
             tail_start + 1,
             total_lines,
-            total_lines
+            false,
         ));
-        out.push_str(&lines[tail_start..].join("\n"));
-        out.push('\n');
     }
     (
         out,
@@ -344,157 +342,6 @@ pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value
     )
 }
 
-/// Render `(line_no_1based, text)` entries (where `line_no == 0` denotes a synthetic annotation line)
-/// as git-chunk hunks (`@@ lines A-B / total @@`) aligned to the original raw history line numbers.
-///
-/// - If all raw lines `1..=total_raw_lines` are present without gaps or synthetic lines and fit within
-///   `max_chars`, returns plain text with no chunk headers (zero noise for unfiltered short outputs).
-/// - If `max_chars > 0` and the rendered chunks exceed `max_chars`, performs head (2/5) + tail (3/5)
-///   truncation while preserving the exact 1-based raw history line numbers.
-pub fn format_indexed_chunks(
-    items: &[(usize, String)],
-    total_raw_lines: usize,
-    max_chars: usize,
-) -> (String, bool) {
-    if items.is_empty() {
-        return (String::new(), false);
-    }
-    let total = total_raw_lines.max(
-        items.iter().map(|(n, _)| *n).max().unwrap_or(0),
-    );
-
-    let is_complete_unfiltered = total > 0
-        && items.len() == total
-        && items.iter().enumerate().all(|(i, (n, _))| *n == i + 1);
-
-    if is_complete_unfiltered {
-        let plain: String = items
-            .iter()
-            .map(|(_, t)| t.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        if max_chars == 0 || plain.chars().count() <= max_chars {
-            return (plain, false);
-        }
-        let (trunc, info) = truncate_head_tail(&plain, max_chars);
-        return (trunc, info.is_some());
-    }
-
-    let render = |slice: &[(usize, String)]| -> String {
-        let mut out = String::new();
-        let mut i = 0usize;
-        while i < slice.len() {
-            if slice[i].0 == 0 {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(&slice[i].1);
-                i += 1;
-                continue;
-            }
-            let run_start = i;
-            let first_line = slice[i].0;
-            let mut last_line = first_line;
-            i += 1;
-            while i < slice.len() && slice[i].0 == last_line + 1 {
-                last_line = slice[i].0;
-                i += 1;
-            }
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            if first_line == last_line {
-                out.push_str(&format!("@@ line {} / {} @@\n", first_line, total));
-            } else {
-                out.push_str(&format!("@@ lines {}-{} / {} @@\n", first_line, last_line, total));
-            }
-            for j in run_start..i {
-                if j > run_start {
-                    out.push('\n');
-                }
-                out.push_str(&slice[j].1);
-            }
-        }
-        out
-    };
-
-    let full_rendered = render(items);
-    if max_chars == 0 || full_rendered.chars().count() <= max_chars {
-        return (full_rendered, false);
-    }
-
-    const BANNER_RESERVE: usize = 180;
-    let budget = if max_chars > BANNER_RESERVE + 200 {
-        max_chars - BANNER_RESERVE
-    } else {
-        (max_chars / 2).max(60)
-    };
-    let head_budget = budget * 2 / 5;
-    let tail_budget = budget.saturating_sub(head_budget);
-
-    let mut head_end = 0usize;
-    let mut head_used = 0usize;
-    while head_end < items.len() && head_end < 40 {
-        let cost = items[head_end].1.chars().count() + 1;
-        if head_used + cost > head_budget {
-            break;
-        }
-        head_used += cost;
-        head_end += 1;
-    }
-
-    let mut tail_start = items.len();
-    let mut tail_used = 0usize;
-    let mut tail_count = 0usize;
-    while tail_start > head_end && tail_count < 60 {
-        let cost = items[tail_start - 1].1.chars().count() + 1;
-        if tail_used + cost > tail_budget {
-            break;
-        }
-        tail_used += cost;
-        tail_start -= 1;
-        tail_count += 1;
-    }
-
-    if head_end == 0 && tail_count == 0 {
-        let (trunc, _) = truncate_head_tail(&full_rendered, max_chars);
-        return (trunc, true);
-    }
-    let omitted_items = tail_start.saturating_sub(head_end);
-    if omitted_items == 0 {
-        return (full_rendered, false);
-    }
-
-    let mut out = String::new();
-    if head_end > 0 {
-        out.push_str(&render(&items[..head_end]));
-        out.push('\n');
-    }
-    let omit_first = items[head_end..tail_start]
-        .iter()
-        .find(|(n, _)| *n > 0)
-        .map(|(n, _)| *n);
-    let omit_last = items[head_end..tail_start]
-        .iter()
-        .rev()
-        .find(|(n, _)| *n > 0)
-        .map(|(n, _)| *n);
-    match (omit_first, omit_last) {
-        (Some(a), Some(b)) => out.push_str(&format!(
-            "... [omitted lines {}-{} ({} filtered lines) of {} total] ...",
-            a, b, omitted_items, total
-        )),
-        _ => out.push_str(&format!(
-            "... [omitted {} filtered lines of {} total] ...",
-            omitted_items, total
-        )),
-    }
-    if tail_count > 0 {
-        out.push('\n');
-        out.push_str(&render(&items[tail_start..]));
-    }
-    (out, true)
-}
 
 pub fn apply_client_output_policy(
     opts: &GlobalOptions,
@@ -765,11 +612,8 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             }
             let id = &pos[0];
             let content = load_history(&dir, id)?;
-            let norm = content.replace("\r\n", "\n").replace('\r', "\n");
-            let mut lines: Vec<&str> = norm.split('\n').collect();
-            if lines.last() == Some(&"") {
-                lines.pop();
-            }
+            let norm = crate::chunks::normalize_lines(&content);
+            let lines = crate::chunks::split_normalized_lines(&norm);
             let total_lines = lines.len();
             let s_idx = start.saturating_sub(1).min(total_lines);
             let e_idx = if end == 0 || end > total_lines {
@@ -777,18 +621,11 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             } else {
                 end.max(s_idx)
             };
-            let mut out = String::new();
-            if s_idx < e_idx {
-                out.push_str(&format!("@@ lines {}-{} / {} @@\n", s_idx + 1, e_idx, total_lines));
-                for (offset, line) in lines[s_idx..e_idx].iter().enumerate() {
-                    if line_numbers {
-                        out.push_str(&format!("{}|{}\n", s_idx + offset + 1, line));
-                    } else {
-                        out.push_str(line);
-                        out.push('\n');
-                    }
-                }
-            }
+            let out = if s_idx < e_idx {
+                crate::chunks::format_line_slice(&lines[s_idx..e_idx], s_idx + 1, total_lines, line_numbers)
+            } else {
+                String::new()
+            };
             Ok((
                 out,
                 json!({ "history_id": id, "start_line": if s_idx < e_idx { s_idx + 1 } else { 0 }, "end_line": e_idx, "total_lines": total_lines }),
@@ -810,27 +647,13 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                 return Err(ApiError::usage("usage: lsh history full [-n] [--raw] <history_id>"));
             }
             let content = load_history(&dir, &id)?;
-            let norm = content.replace("\r\n", "\n").replace('\r', "\n");
-            let mut lines: Vec<&str> = norm.split('\n').collect();
-            if lines.last() == Some(&"") {
-                lines.pop();
-            }
+            let norm = crate::chunks::normalize_lines(&content);
+            let lines = crate::chunks::split_normalized_lines(&norm);
             let total_lines = lines.len();
             let out = if raw {
                 content.clone()
-            } else if total_lines == 0 {
-                String::new()
             } else {
-                let mut buf = format!("@@ lines 1-{} / {} @@\n", total_lines, total_lines);
-                for (idx, line) in lines.iter().enumerate() {
-                    if line_numbers {
-                        buf.push_str(&format!("{}|{}\n", idx + 1, line));
-                    } else {
-                        buf.push_str(line);
-                        buf.push('\n');
-                    }
-                }
-                buf
+                crate::chunks::format_line_slice(&lines, 1, total_lines, line_numbers)
             };
             Ok((
                 out,

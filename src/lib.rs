@@ -1,6 +1,7 @@
 pub mod batch;
 pub mod batch_dsl;
 pub mod check;
+pub mod chunks;
 pub mod cli;
 pub mod ctx;
 pub mod denoise;
