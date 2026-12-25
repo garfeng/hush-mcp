@@ -88,6 +88,35 @@ pub fn format_tokens(tokens: usize) -> String {
     }
 }
 
+fn format_md_table(headers: &[&str], rows: &[Vec<String>]) -> String {
+    let ncols = headers.len();
+    let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+    for row in rows {
+        for (i, cell) in row.iter().enumerate().take(ncols) {
+            widths[i] = widths[i].max(cell.chars().count());
+        }
+    }
+    let mut out = String::new();
+    out.push('|');
+    for (i, h) in headers.iter().enumerate() {
+        out.push_str(&format!(" {:<width$} |", h, width = widths[i]));
+    }
+    out.push('\n');
+    out.push('|');
+    for w in &widths {
+        out.push_str(&format!(" {} |", "-".repeat((*w).max(3))));
+    }
+    out.push('\n');
+    for row in rows {
+        out.push('|');
+        for (i, cell) in row.iter().enumerate().take(ncols) {
+            out.push_str(&format!(" {:<width$} |", cell, width = widths[i]));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     let window_days = if days <= 0 { 7 } else { days };
     let cutoff = Utc::now() - Duration::days(window_days);
@@ -98,8 +127,6 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     let mut batch_runs = 0usize;
     let mut batch_steps = 0usize;
     let mut tool_calls_saved = 0usize;
-    let mut unbatched_turn_units: u128 = 0;
-    let mut batched_turn_units: u128 = 0;
     let mut cli_runs = 0usize;
     let mut mcp_runs = 0usize;
 
@@ -122,9 +149,6 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
                     batch_runs += 1;
                     batch_steps += steps;
                     tool_calls_saved += steps.saturating_sub(1);
-                    let k = steps as u128;
-                    unbatched_turn_units += k * (k + 1) / 2;
-                    batched_turn_units += k;
                 } else if rec.source == "mcp" {
                     mcp_runs += 1;
                 } else {
@@ -134,52 +158,77 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
         }
     }
 
-    let saved = total_raw.saturating_sub(total_out);
-    let pct = if total_raw > 0 {
-        (saved as f64 / total_raw as f64) * 100.0
+    let saved_bytes = total_raw.saturating_sub(total_out);
+    let bytes_saved_pct = if total_raw > 0 {
+        (saved_bytes as f64 / total_raw as f64) * 100.0
     } else {
         0.0
     };
-    let est_tokens_saved = saved / 4;
-    let tool_calls_saved_pct = if batch_steps > 0 {
-        (tool_calls_saved as f64 / batch_steps as f64) * 100.0
+
+    // Total logical commands vs actual tool calls
+    let total_calls = cli_runs + mcp_runs + batch_steps;
+    let actual_calls = total_runs;
+    let calls_saved_pct = if total_calls > 0 {
+        (tool_calls_saved as f64 / total_calls as f64) * 100.0
     } else {
         0.0
     };
-    let est_batch_ctx_tokens_saved_pct = if unbatched_turn_units > 0 {
-        (1.0 - (batched_turn_units as f64 / unbatched_turn_units as f64)) * 100.0
+
+    // Combined effective token cost: smaller payload per turn * fewer turns re-reading context
+    let bytes_ratio = if total_raw > 0 {
+        (total_out as f64 / total_raw as f64).min(1.0)
     } else {
-        0.0
+        1.0
     };
+    let calls_ratio = if total_calls > 0 {
+        (actual_calls as f64 / total_calls as f64).min(1.0)
+    } else {
+        1.0
+    };
+    let combined_ratio = bytes_ratio * calls_ratio;
+    let combined_saved_pct = (1.0 - combined_ratio) * 100.0;
+
+    let est_tokens_total = total_raw / 4;
+    let est_tokens_actual = (est_tokens_total as f64 * combined_ratio).round() as usize;
+    let est_tokens_saved = est_tokens_total.saturating_sub(est_tokens_actual);
 
     let raw_human = format_bytes(total_raw);
     let out_human = format_bytes(total_out);
-    let saved_human = format_bytes(saved);
-    let tokens_human = format_tokens(est_tokens_saved);
+    let saved_human = format_bytes(saved_bytes);
+
+    let rows = vec![
+        vec![
+            "Bytes".to_string(),
+            raw_human.clone(),
+            out_human.clone(),
+            saved_human.clone(),
+            format!("{:.1}%", bytes_saved_pct),
+        ],
+        vec![
+            "Tool Calls".to_string(),
+            total_calls.to_string(),
+            actual_calls.to_string(),
+            tool_calls_saved.to_string(),
+            format!("{:.1}%", calls_saved_pct),
+        ],
+        vec![
+            "Summary (est. tokens)".to_string(),
+            format!("~{}", format_tokens(est_tokens_total)),
+            format!("~{}", format_tokens(est_tokens_actual)),
+            format!("~{}", format_tokens(est_tokens_saved)),
+            format!("{:.1}%", combined_saved_pct),
+        ],
+    ];
 
     let mut text = format!(
-        "lsh stats (last {} days)\n  runs: {} (cli: {}, batch: {}, mcp: {})\n  raw_bytes: {}\n  out_bytes: {}\n  saved_bytes: {} ({:.1}%, ~{} tokens)\n",
-        window_days,
-        total_runs,
-        cli_runs,
-        batch_runs,
-        mcp_runs,
-        raw_human,
-        out_human,
-        saved_human,
-        pct,
-        tokens_human
+        "lsh stats (last {} days) — runs: {} (cli: {}, batch: {}/{}, mcp: {})\n\n",
+        window_days, total_runs, cli_runs, batch_runs, batch_steps, mcp_runs
     );
-    if batch_runs > 0 {
-        text.push_str(&format!(
-            "  batch_steps: {}/{} (saved: {} calls, {:.1}%, est. O(N^2) ctx tokens saved: ~{:.1}%)\n",
-            batch_runs,
-            batch_steps,
-            tool_calls_saved,
-            tool_calls_saved_pct,
-            est_batch_ctx_tokens_saved_pct
-        ));
-    }
+    text.push_str(&format_md_table(
+        &["Items", "Total", "Actual", "Saved", "Saved %"],
+        &rows,
+    ));
+
     Ok((
         text,
         json!({
@@ -189,16 +238,20 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
             "batch_runs": batch_runs,
             "mcp_runs": mcp_runs,
             "batch_steps": batch_steps,
+            "tool_calls_total": total_calls,
+            "tool_calls_actual": actual_calls,
             "tool_calls_saved": tool_calls_saved,
-            "tool_calls_saved_percent": tool_calls_saved_pct,
-            "est_batch_ctx_tokens_saved_percent": est_batch_ctx_tokens_saved_pct,
+            "tool_calls_saved_percent": calls_saved_pct,
             "raw_bytes": total_raw,
             "raw_bytes_human": raw_human,
             "out_bytes": total_out,
             "out_bytes_human": out_human,
-            "saved_bytes": saved,
+            "saved_bytes": saved_bytes,
             "saved_bytes_human": saved_human,
-            "saved_percent": pct,
+            "saved_percent": bytes_saved_pct,
+            "combined_saved_percent": combined_saved_pct,
+            "estimated_tokens_total": est_tokens_total,
+            "estimated_tokens_actual": est_tokens_actual,
             "estimated_tokens_saved": est_tokens_saved,
         }),
     ))

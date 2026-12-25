@@ -578,10 +578,14 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(stats_json["batch_steps"].as_u64().unwrap_or(0) >= 4);
     assert!(stats_json["tool_calls_saved"].as_u64().unwrap_or(0) >= 3);
     assert!(stats_json["tool_calls_saved_percent"].as_f64().unwrap_or(0.0) > 0.0);
-    assert!(stats_json["est_batch_ctx_tokens_saved_percent"].as_f64().unwrap_or(0.0) > 0.0);
-    assert!(stats_txt.contains("KB") || stats_txt.contains("MB") || stats_txt.contains("GB"));
-    assert!(stats_txt.contains("batch_steps: "));
-    assert!(stats_txt.contains("O(N^2) ctx tokens saved"));
+    let combined_pct = stats_json["combined_saved_percent"].as_f64().unwrap_or(0.0);
+    let bytes_pct = stats_json["saved_percent"].as_f64().unwrap_or(0.0);
+    let calls_pct = stats_json["tool_calls_saved_percent"].as_f64().unwrap_or(0.0);
+    assert!(combined_pct >= bytes_pct && combined_pct >= calls_pct);
+    assert!(stats_txt.contains("| Items"));
+    assert!(stats_txt.contains("| Bytes"));
+    assert!(stats_txt.contains("| Tool Calls"));
+    assert!(stats_txt.contains("| Summary (est. tokens)"));
     assert_eq!(lsh::stats::format_bytes(512), "512 B");
     assert_eq!(lsh::stats::format_bytes(2048), "2.0 KB");
     assert_eq!(lsh::stats::format_bytes(3 * 1024 * 1024), "3.00 MB");
