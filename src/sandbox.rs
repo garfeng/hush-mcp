@@ -438,10 +438,11 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
             i = if j < bytes.len() { j + 1 } else { j };
             continue;
         }
-        // Extract `...` backtick subshell expressions (evaluated both unquoted and inside double quotes).
+        // Extract paired `...` POSIX backtick subshells; treat unpaired backticks as PowerShell escape chars.
         if !in_single && b == b'`' {
             let inner_start = i + 1;
             let mut j = inner_start;
+            let mut found_close = false;
             while j < bytes.len() {
                 if bytes[j] == b'\\' && j + 1 < bytes.len() {
                     let next_ch = cmd[j + 1..].chars().next().unwrap();
@@ -449,15 +450,21 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
                     continue;
                 }
                 if bytes[j] == b'`' {
+                    found_close = true;
                     break;
                 }
                 j += 1;
             }
-            let inner = &cmd[inner_start..j];
-            for sub in split_shell_segments(inner) {
-                segs.push(sub);
+            if found_close {
+                let inner = &cmd[inner_start..j];
+                for sub in split_shell_segments(inner) {
+                    segs.push(sub);
+                }
+                i = j + 1;
+                continue;
             }
-            i = if j < bytes.len() { j + 1 } else { j };
+            // Unpaired backtick (PowerShell escape, e.g. `r`m`): drop the backtick so the token stays intact.
+            i += 1;
             continue;
         }
         if !in_single && !in_double {
@@ -497,8 +504,18 @@ fn split_shell_segments(cmd: &str) -> Vec<String> {
 }
 
 fn extract_first_command_token(cmd: &str) -> String {
-    let tok = cmd.split_whitespace().next().unwrap_or("");
-    let tok = tok.trim_matches(|c| c == '"' || c == '\'');
+    let mut iter = cmd.split_whitespace();
+    let mut tok = iter.next().unwrap_or("");
+    // Skip PowerShell call operator `&` (e.g. `& "rm" -rf /`) or dot-sourcing `.`
+    if tok == "&" || tok == "." {
+        tok = iter.next().unwrap_or(tok);
+    }
+    // Strip shell escape characters (`^` in cmd, `` ` `` in PowerShell) and surrounding quotes.
+    let cleaned: String = tok
+        .chars()
+        .filter(|&c| c != '^' && c != '`')
+        .collect();
+    let tok = cleaned.trim_matches(|c| c == '"' || c == '\'' || c == '(' || c == ')');
     let base = tok
         .rsplit(|c| c == '/' || c == '\\')
         .next()
@@ -506,6 +523,7 @@ fn extract_first_command_token(cmd: &str) -> String {
     base.strip_suffix(".exe")
         .or_else(|| base.strip_suffix(".cmd"))
         .or_else(|| base.strip_suffix(".bat"))
+        .or_else(|| base.strip_suffix(".ps1"))
         .unwrap_or(base)
         .to_string()
 }

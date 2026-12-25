@@ -1,7 +1,8 @@
 use crate::error::ApiError;
-use crate::sandbox::clean_path;
+use crate::sandbox::{clean_path, is_path_within_root, resolve_real_path};
 use crate::types::ExecContext;
 use chrono::{DateTime, Utc};
+use rand::RngCore;
 use regex_lite::RegexBuilder;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -880,11 +881,20 @@ pub fn write_file_atomic(
         let bak = PathBuf::from(format!("{}.bak", path.display()));
         let _ = fs::copy(&path, &bak);
     }
-    let tmp = PathBuf::from(format!("{}.lsh.tmp.{}", path.display(), std::process::id()));
+    let mut nonce_bytes = [0u8; 8];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let nonce = u64::from_le_bytes(nonce_bytes);
+    let tmp = PathBuf::from(format!(
+        "{}.lsh.tmp.{}.{:016x}",
+        path.display(),
+        std::process::id(),
+        nonce
+    ));
     fs::write(&tmp, content.as_bytes())?;
     if fs::rename(&tmp, &path).is_err() {
-        fs::write(&path, content.as_bytes())?;
+        let fallback = fs::write(&path, content.as_bytes());
         let _ = fs::remove_file(&tmp);
+        fallback?;
     }
     let sha = sha256_hex(content.as_bytes());
     Ok(json!({
@@ -922,7 +932,7 @@ pub fn edit_file_replace(
             ));
         }
     }
-    let orig = String::from_utf8_lossy(&bytes).to_string();
+    let orig = decode_utf8_for_edit(&bytes, &path)?;
     let count = orig.matches(old_str).count();
     let updated = if count > 0 {
         if count > 1 && !replace_all {
@@ -952,7 +962,7 @@ pub fn edit_file_replace(
 
     let changed = updated != orig;
     if !dry_run && changed {
-        write_file_atomic(ctx, raw_path, &updated, None, backup)?;
+        write_file_atomic(ctx, raw_path, &updated, Some(cur_sha.as_str()), backup)?;
     }
     let new_sha = sha256_hex(updated.as_bytes());
     Ok(json!({
@@ -983,17 +993,35 @@ fn try_trimmed_line_replace(orig: &str, old_str: &str, new_str: &str) -> Option<
         return None;
     }
     let idx = hits[0];
+    let eol = detect_line_ending(orig);
     let mut out: Vec<&str> = Vec::new();
     out.extend_from_slice(&orig_lines[..idx]);
     for nl in new_str.lines() {
         out.push(nl);
     }
     out.extend_from_slice(&orig_lines[idx + old_lines.len()..]);
-    let mut res = out.join("\n");
+    let mut res = out.join(eol);
     if orig.ends_with('\n') {
-        res.push('\n');
+        res.push_str(eol);
     }
     Some(res)
+}
+
+fn decode_utf8_for_edit(bytes: &[u8], path: &Path) -> Result<String, ApiError> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| {
+        ApiError::new(
+            "INVALID_ENCODING",
+            format!("refusing to edit non-UTF-8 or binary file: {}", path.display()),
+        )
+    })
+}
+
+fn detect_line_ending(s: &str) -> &'static str {
+    if s.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    }
 }
 
 fn find_nearby_context(orig: &str, needle: &str) -> Vec<Value> {
@@ -1044,7 +1072,8 @@ pub fn edit_file_lines(
             return Err(ApiError::new("HASH_MISMATCH", "sha256 mismatch"));
         }
     }
-    let orig = String::from_utf8_lossy(&bytes).to_string();
+    let orig = decode_utf8_for_edit(&bytes, &path)?;
+    let eol = detect_line_ending(&orig);
     let lines: Vec<&str> = orig.lines().collect();
     if start_line == 0 || end_line < start_line || start_line > lines.len() + 1 {
         return Err(ApiError::usage("invalid line range"));
@@ -1058,13 +1087,13 @@ pub fn edit_file_lines(
         }
     }
     out.extend(lines[e_idx..].iter().map(|s| s.to_string()));
-    let mut updated = out.join("\n");
+    let mut updated = out.join(eol);
     if orig.ends_with('\n') || !updated.is_empty() {
-        updated.push('\n');
+        updated.push_str(eol);
     }
     let changed = updated != orig;
     if !dry_run && changed {
-        write_file_atomic(ctx, raw_path, &updated, None, backup)?;
+        write_file_atomic(ctx, raw_path, &updated, Some(cur_sha.as_str()), backup)?;
     }
     Ok(json!({
         "path": path.display().to_string(),
@@ -1149,13 +1178,38 @@ pub fn mkdir_path(ctx: &ExecContext, raw_path: &str) -> Result<Value, ApiError> 
 pub fn delete_path(ctx: &ExecContext, raw_path: &str) -> Result<Value, ApiError> {
     ctx.check_readonly("rm")?;
     let path = ctx.resolve_path(raw_path)?;
-    if !path.exists() {
-        return Err(ApiError::not_found(format!(
-            "path not found: {}",
+    let meta = fs::symlink_metadata(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ApiError::not_found(format!("path not found: {}", path.display()))
+        } else {
+            ApiError::from(e)
+        }
+    })?;
+    // Refuse deleting filesystem root, sandbox root, or current working directory
+    let path_clean = clean_path(&path);
+    let path_real = resolve_real_path(&path);
+    let cwd = ctx.effective_cwd();
+    let is_protected_root = path.parent().is_none()
+        || path_clean == clean_path(&cwd)
+        || path_real == resolve_real_path(&cwd)
+        || ctx.sandbox_root.as_deref().is_some_and(|root| {
+            path_clean == clean_path(root) || path_real == resolve_real_path(root)
+        });
+    if is_protected_root {
+        return Err(ApiError::denied(format!(
+            "refusing to delete sandbox, working directory, or filesystem root: {}",
             path.display()
         )));
     }
-    if path.is_dir() {
+    // Never follow symlinks into remove_dir_all; unlink the symlink itself.
+    if meta.file_type().is_symlink() {
+        if let Err(e) = fs::remove_file(&path) {
+            // On Windows, directory symlinks/junctions require remove_dir (non-recursive).
+            if fs::remove_dir(&path).is_err() {
+                return Err(e.into());
+            }
+        }
+    } else if meta.is_dir() {
         fs::remove_dir_all(&path)?;
     } else {
         fs::remove_file(&path)?;
@@ -1167,14 +1221,35 @@ pub fn copy_path(ctx: &ExecContext, src_raw: &str, dst_raw: &str) -> Result<Valu
     ctx.check_readonly("cp")?;
     let src = ctx.resolve_path(src_raw)?;
     let dst = ctx.resolve_path(dst_raw)?;
-    if !src.exists() {
-        return Err(ApiError::not_found(format!(
-            "source not found: {}",
-            src.display()
-        )));
+    let src_meta = fs::symlink_metadata(&src).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ApiError::not_found(format!("source not found: {}", src.display()))
+        } else {
+            ApiError::from(e)
+        }
+    })?;
+    let sandbox_real = ctx.sandbox_root.as_deref().map(resolve_real_path);
+    let src_real = resolve_real_path(&src);
+    if let Some(sb) = sandbox_real.as_deref() {
+        if !is_path_within_root(sb, &src_real) {
+            return Err(ApiError::denied(format!(
+                "source escapes sandbox: {}",
+                src.display()
+            )));
+        }
     }
-    if src.is_dir() {
-        copy_dir_recursive(&src, &dst)?;
+    if src_meta.is_dir() || (src_meta.file_type().is_symlink() && src_real.is_dir()) {
+        let dst_real = resolve_real_path(&dst);
+        if is_path_within_root(&src_real, &dst_real) {
+            return Err(ApiError::usage(format!(
+                "cannot copy directory into itself: {} -> {}",
+                src.display(),
+                dst.display()
+            )));
+        }
+        let mut visited = HashSet::new();
+        visited.insert(src_real);
+        copy_dir_recursive(&src, &dst, sandbox_real.as_deref(), &mut visited)?;
     } else {
         let final_dst = if dst.is_dir() {
             dst.join(src.file_name().unwrap_or_default())
@@ -1193,13 +1268,43 @@ pub fn copy_path(ctx: &ExecContext, src_raw: &str, dst_raw: &str) -> Result<Valu
     }))
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), ApiError> {
+fn copy_dir_recursive(
+    src: &Path,
+    dst: &Path,
+    sandbox_real: Option<&Path>,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), ApiError> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)?.flatten() {
         let s = entry.path();
         let d = dst.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir_recursive(&s, &d)?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            let real = resolve_real_path(&s);
+            if let Some(sb) = sandbox_real {
+                if !is_path_within_root(sb, &real) {
+                    return Err(ApiError::denied(format!(
+                        "refusing to copy symlink escaping sandbox: {}",
+                        s.display()
+                    )));
+                }
+            }
+            if real.is_dir() {
+                // Skip directory symlinks to prevent symlink loops.
+                continue;
+            }
+            fs::copy(&real, &d)?;
+        } else if ft.is_dir() {
+            let real = resolve_real_path(&s);
+            if !visited.insert(real.clone()) {
+                return Err(ApiError::usage(format!(
+                    "detected directory cycle while copying: {}",
+                    s.display()
+                )));
+            }
+            let res = copy_dir_recursive(&s, &d, sandbox_real, visited);
+            visited.remove(&real);
+            res?;
         } else {
             fs::copy(&s, &d)?;
         }
@@ -1227,7 +1332,19 @@ pub fn move_path(ctx: &ExecContext, src_raw: &str, dst_raw: &str) -> Result<Valu
     }
     if fs::rename(&src, &final_dst).is_err() {
         if src.is_dir() {
-            copy_dir_recursive(&src, &final_dst)?;
+            let src_real = resolve_real_path(&src);
+            let dst_real = resolve_real_path(&final_dst);
+            if is_path_within_root(&src_real, &dst_real) {
+                return Err(ApiError::usage(format!(
+                    "cannot move directory into itself: {} -> {}",
+                    src.display(),
+                    final_dst.display()
+                )));
+            }
+            let sandbox_real = ctx.sandbox_root.as_deref().map(resolve_real_path);
+            let mut visited = HashSet::new();
+            visited.insert(src_real);
+            copy_dir_recursive(&src, &final_dst, sandbox_real.as_deref(), &mut visited)?;
             fs::remove_dir_all(&src)?;
         } else {
             fs::copy(&src, &final_dst)?;

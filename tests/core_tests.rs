@@ -4,9 +4,9 @@ use lsh::check::{run_check_cases, CheckCase};
 use lsh::ctx::build_workspace_ctx;
 use lsh::denoise::{denoise_command_output, normalize_cr_overwrites, strip_ansi};
 use lsh::fs_ops::{
-    copy_path, delete_path, edit_file_replace, find_files, grep_search, list_dir, mkdir_path,
-    move_path, read_file_lines, stat_path, sysinfo, tree_dir, which_cmds, write_file_atomic,
-    GrepOptions,
+    copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
+    mkdir_path, move_path, read_file_lines, stat_path, sysinfo, tree_dir, which_cmds,
+    write_file_atomic, GrepOptions,
 };
 use lsh::history::{
     apply_client_output_policy, is_valid_history_id, new_random_history_id, run_history_command,
@@ -1068,6 +1068,80 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
     assert!(trunc_res.text.contains("@@ lines 1-"), "got: {}", trunc_res.text);
     assert!(trunc_res.text.contains("/ 600 @@"), "got: {}", trunc_res.text);
     assert!(trunc_res.text.contains("... [omitted lines"), "got: {}", trunc_res.text);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_security_and_fragile_hardening() {
+    use lsh::sandbox::McpExecPolicy;
+
+    let dir = temp_dir("security_fragile_hardening");
+    let ctx = ctx_for(&dir);
+
+    // 1. delete_path must refuse deleting sandbox root
+    let root_del = delete_path(&ctx, ".");
+    assert!(root_del.is_err(), "deleting sandbox root must fail");
+    assert!(dir.exists(), "sandbox root must still exist");
+
+    // 2. copy_path must refuse copying a directory into itself
+    let src_dir = dir.join("self_copy_src");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(src_dir.join("a.txt"), "hello\n").unwrap();
+    assert!(
+        copy_path(&ctx, "self_copy_src", "self_copy_src/nested").is_err(),
+        "copying dir into itself must fail"
+    );
+    assert!(
+        copy_path(&ctx, "self_copy_src", "self_copy_src").is_err(),
+        "copying dir onto itself must fail"
+    );
+
+    // 3. edit_file_replace / edit_file_lines reject non-UTF-8 files and preserve CRLF
+    let bin_path = dir.join("binary.dat");
+    fs::write(&bin_path, &[0xff, 0xfe, 0x00, 0x80]).unwrap();
+    let bin_err = edit_file_replace(&ctx, "binary.dat", "a", "b", false, None, false, false)
+        .expect_err("non-UTF-8 file edit must fail");
+    assert_eq!(bin_err.code, "INVALID_ENCODING");
+    let bin_lines_err = edit_file_lines(&ctx, "binary.dat", 1, 1, "x", None, false, false)
+        .expect_err("non-UTF-8 line edit must fail");
+    assert_eq!(bin_lines_err.code, "INVALID_ENCODING");
+
+    let crlf_path = dir.join("win.txt");
+    fs::write(&crlf_path, "alpha\r\nbeta\r\ngamma\r\n").unwrap();
+    edit_file_lines(&ctx, "win.txt", 2, 2, "BETA", None, false, false).unwrap();
+    let after_lines = fs::read_to_string(&crlf_path).unwrap();
+    assert_eq!(after_lines, "alpha\r\nBETA\r\ngamma\r\n");
+
+    // 4. McpExecPolicy blocks PowerShell backtick, cmd caret, and call-operator (&) bypasses
+    let deny_pol = McpExecPolicy::new(vec![], vec!["rm".into()]);
+    assert!(deny_pol.check_command("r`m -rf /").is_err());
+    assert!(deny_pol.check_command("r^m -rf /").is_err());
+    assert!(deny_pol.check_command("& rm -rf /").is_err());
+    assert!(deny_pol.check_command("& 'rm' -rf /").is_err());
+    assert!(deny_pol.check_command("echo ok; r`m -rf /").is_err());
+    assert!(deny_pol.check_command("echo hello").is_ok());
+
+    // 5. PowerShell trailing '#' comment must not comment out $LASTEXITCODE check
+    #[cfg(windows)]
+    {
+        let req = ShellExecRequest {
+            command: "Write-Output ok # trailing comment".into(),
+            shell: Some("pwsh".into()),
+            cwd: None,
+            env: HashMap::new(),
+            timeout_sec: Some(15),
+        };
+        let res = exec_shell_raw(&ctx, &req, None).unwrap();
+        assert_eq!(res["exit_code"], json!(0));
+        assert!(res["stdout"].as_str().unwrap_or("").contains("ok"));
+    }
+
+    // 6. Strict numeric flag parsing in batch DSL rejects invalid numbers instead of silent fallback
+    let bad_grep = execute_batch(&ctx, "@grep -C abc hello .\n", None);
+    assert!(bad_grep.is_err(), "invalid -C value must fail");
+    let bad_tree = execute_batch(&ctx, "@tree -d notanumber .\n", None);
+    assert!(bad_tree.is_err(), "invalid -d value must fail");
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -27,7 +27,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
@@ -547,7 +547,7 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
                 .and_then(|p| p.get("requestId"))
                 .map(id_key)
             {
-                if let Some(flag) = inflight.lock().unwrap().get(&req_id) {
+                if let Some(flag) = inflight.lock().unwrap_or_else(|e| e.into_inner()).get(&req_id) {
                     flag.store(true, Ordering::SeqCst);
                 }
             }
@@ -641,7 +641,7 @@ pub fn handle_jsonrpc_request(
             let key = id_key(&req_id);
             let cancel = if let Some(map) = inflight {
                 map.lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .entry(key.clone())
                     .or_insert_with(|| Arc::new(AtomicBool::new(false)))
                     .clone()
@@ -653,15 +653,20 @@ pub fn handle_jsonrpc_request(
                 .get("_meta")
                 .and_then(|m| m.get("progressToken"))
                 .cloned();
-            let stop_hb = Arc::new(AtomicBool::new(false));
+            let stop_hb = Arc::new((Mutex::new(false), Condvar::new()));
             let hb_handle = if let (Some(tok), Some(out_arc)) = (progress_token, stdio_out) {
-                let stop_flag = stop_hb.clone();
+                let stop_pair = stop_hb.clone();
                 let out_clone = out_arc.clone();
                 Some(std::thread::spawn(move || {
+                    let (lock, cvar) = &*stop_pair;
                     let mut step = 1u64;
-                    while !stop_flag.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_secs(5));
-                        if stop_flag.load(Ordering::Relaxed) {
+                    let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*stopped {
+                        let (guard, _) = cvar
+                            .wait_timeout(stopped, Duration::from_secs(5))
+                            .unwrap_or_else(|e| e.into_inner());
+                        stopped = guard;
+                        if *stopped {
                             break;
                         }
                         let notif = json!({
@@ -684,12 +689,17 @@ pub fn handle_jsonrpc_request(
             let result =
                 runtime.call_tool(tool_name, &tool_args, principal, client_ip, Some(cancel));
 
-            stop_hb.store(true, Ordering::Relaxed);
+            {
+                let (lock, cvar) = &*stop_hb;
+                let mut stopped = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *stopped = true;
+                cvar.notify_all();
+            }
             if let Some(h) = hb_handle {
                 let _ = h.join();
             }
             if let Some(map) = inflight {
-                map.lock().unwrap().remove(&key);
+                map.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             }
 
             Some(json!({
@@ -732,8 +742,11 @@ impl RateLimiter {
         if self.rpm == 0 {
             return true;
         }
-        let mut map = self.buckets.lock().unwrap();
+        let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        if map.len() > 256 {
+            map.retain(|_, (ts, _)| now.duration_since(*ts) < Duration::from_secs(60));
+        }
         let entry = map.entry(ip.to_string()).or_insert((now, 0));
         if now.duration_since(entry.0) >= Duration::from_secs(60) {
             entry.0 = now;

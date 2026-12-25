@@ -118,6 +118,11 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
     let op = directive.to_ascii_lowercase();
     let tokens = split_dsl_words(tail);
 
+    fn parse_num_flag<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
+        val.parse::<T>()
+            .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
+    }
+
     match op.as_str() {
         "ctx" => {
             let mut s = BatchStep {
@@ -128,11 +133,11 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
             while i < tokens.len() {
                 match tokens[i].as_str() {
                     "-d" | "--depth" if i + 1 < tokens.len() => {
-                        s.depth = tokens[i + 1].parse().unwrap_or(2);
+                        s.depth = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     "-n" | "--max-entries" if i + 1 < tokens.len() => {
-                        s.limit = tokens[i + 1].parse().unwrap_or(120);
+                        s.limit = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     p => {
@@ -164,11 +169,11 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
             while i < tokens.len() {
                 match tokens[i].as_str() {
                     "-d" | "--depth" | "-L" if i + 1 < tokens.len() => {
-                        s.depth = tokens[i + 1].parse().unwrap_or(2);
+                        s.depth = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     "-n" | "--limit" if i + 1 < tokens.len() => {
-                        s.limit = tokens[i + 1].parse().unwrap_or(200);
+                        s.limit = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     "--dirs-only" | "-D" => {
@@ -203,11 +208,11 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
                         i += 2;
                     }
                     "-d" | "--depth" if i + 1 < tokens.len() => {
-                        s.depth = tokens[i + 1].parse().unwrap_or(0);
+                        s.depth = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     "-n" | "--limit" if i + 1 < tokens.len() => {
-                        s.limit = tokens[i + 1].parse().unwrap_or(200);
+                        s.limit = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     p => {
@@ -258,19 +263,19 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
                         i += 2;
                     }
                     "-C" | "--context" if i + 1 < tokens.len() => {
-                        s.context = Some(tokens[i + 1].parse().unwrap_or(1));
+                        s.context = Some(parse_num_flag(&tokens[i], &tokens[i + 1])?);
                         i += 2;
                     }
                     "-A" | "--after-context" if i + 1 < tokens.len() => {
-                        s.after_context = tokens[i + 1].parse().unwrap_or(0);
+                        s.after_context = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     "-B" | "--before-context" if i + 1 < tokens.len() => {
-                        s.before_context = tokens[i + 1].parse().unwrap_or(0);
+                        s.before_context = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     "-m" | "--limit" if i + 1 < tokens.len() => {
-                        s.limit = tokens[i + 1].parse().unwrap_or(200);
+                        s.limit = parse_num_flag(&tokens[i], &tokens[i + 1])?;
                         i += 2;
                     }
                     p => {

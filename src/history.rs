@@ -7,10 +7,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const HISTORY_ID_LENGTH: usize = 22;
 pub const HISTORY_KEEP_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+pub const HISTORY_MAX_FILES: usize = 500;
+pub const HISTORY_MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
+const CLEANUP_INTERVAL_SECS: u64 = 60;
+static LAST_CLEANUP_SECS: AtomicU64 = AtomicU64::new(0);
 const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,10 +105,24 @@ pub fn save_history_full(
 }
 
 pub fn cleanup_old_history(dir: &Path) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let prev = LAST_CLEANUP_SECS.load(Ordering::Relaxed);
+    if prev > 0 && now_secs.saturating_sub(prev) < CLEANUP_INTERVAL_SECS {
+        return;
+    }
+    LAST_CLEANUP_SECS.store(now_secs, Ordering::Relaxed);
+    cleanup_old_history_now(dir, HISTORY_MAX_FILES, HISTORY_MAX_TOTAL_BYTES);
+}
+
+pub fn cleanup_old_history_now(dir: &Path, max_files: usize, max_total_bytes: u64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let now = SystemTime::now();
+    let mut logs: Vec<(SystemTime, u64, PathBuf, String)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(meta) = entry.metadata() else {
@@ -115,8 +134,27 @@ pub fn cleanup_old_history(dir: &Path) {
         if let Ok(age) = now.duration_since(modified) {
             if age > HISTORY_KEEP_AGE {
                 let _ = fs::remove_file(&path);
+                continue;
             }
         }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some(stem) = name.strip_suffix(".log") {
+            logs.push((modified, meta.len(), path, stem.to_string()));
+        }
+    }
+
+    // Sort oldest first so we evict oldest entries when file count or total bytes exceed caps.
+    logs.sort_by_key(|(mtime, _, _, _)| *mtime);
+    let mut total_bytes: u64 = logs.iter().map(|(_, sz, _, _)| *sz).sum();
+    let mut remaining = logs.len();
+    for (_, sz, log_path, stem) in logs {
+        if remaining <= max_files && total_bytes <= max_total_bytes {
+            break;
+        }
+        let _ = fs::remove_file(&log_path);
+        let _ = fs::remove_file(dir.join(format!("{}.meta.json", stem)));
+        remaining = remaining.saturating_sub(1);
+        total_bytes = total_bytes.saturating_sub(sz);
     }
 }
 
@@ -495,7 +533,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             let mut i = 0;
             while i < rest.len() {
                 if (rest[i] == "-n" || rest[i] == "--limit") && i + 1 < rest.len() {
-                    limit = rest[i + 1].parse().unwrap_or(20);
+                    limit = parse_history_num(&rest[i], &rest[i + 1])?;
                     i += 2;
                 } else {
                     i += 1;
@@ -551,11 +589,11 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                         i += 1;
                     }
                     "-C" | "--context" if i + 1 < rest.len() => {
-                        v.context = rest[i + 1].parse().unwrap_or(1);
+                        v.context = parse_history_num(&rest[i], &rest[i + 1])?;
                         i += 2;
                     }
                     "-m" | "--limit" if i + 1 < rest.len() => {
-                        v.limit = rest[i + 1].parse().unwrap_or(100);
+                        v.limit = parse_history_num(&rest[i], &rest[i + 1])?;
                         i += 2;
                     }
                     s => {
@@ -584,11 +622,11 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--start" | "-s" if i + 1 < rest.len() => {
-                        start = rest[i + 1].parse().unwrap_or(1).max(1);
+                        start = parse_history_num::<usize>(&rest[i], &rest[i + 1])?.max(1);
                         i += 2;
                     }
                     "--end" | "-e" if i + 1 < rest.len() => {
-                        end = rest[i + 1].parse().unwrap_or(0);
+                        end = parse_history_num(&rest[i], &rest[i + 1])?;
                         i += 2;
                     }
                     "-n" | "--line-number" | "--line-numbers" => {
@@ -675,6 +713,11 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
     }
 }
 
+fn parse_history_num<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
+    val.parse::<T>()
+        .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
+}
+
 fn parse_lines_and_id(args: &[String], default_lines: usize) -> Result<(usize, String, bool), ApiError> {
     let mut n = default_lines;
     let mut id = String::new();
@@ -685,11 +728,11 @@ fn parse_lines_and_id(args: &[String], default_lines: usize) -> Result<(usize, S
             line_numbers = true;
             i += 1;
         } else if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
-            n = args[i + 1].parse().unwrap_or(default_lines);
+            n = parse_history_num(&args[i], &args[i + 1])?;
             i += 2;
         } else if let Some(rest) = args[i].strip_prefix("-n") {
-            if let Ok(v) = rest.parse::<usize>() {
-                n = v;
+            if !rest.is_empty() {
+                n = parse_history_num("-n", rest)?;
             }
             i += 1;
         } else {

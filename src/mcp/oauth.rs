@@ -371,7 +371,7 @@ impl McpOAuthServer {
         let csrf = random_token_hex(24);
         self.audit.register_secret(&csrf);
         {
-            let mut map = self.csrf_tokens.lock().unwrap();
+            let mut map = self.csrf_tokens.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             map.retain(|_, v| v.expires_at > now);
             map.insert(
@@ -485,19 +485,25 @@ impl McpOAuthServer {
 
         // Peek first so wrong key attempts while window remains open can retry with the same CSRF token.
         let entry = {
-            let map = self.csrf_tokens.lock().unwrap();
+            let map = self.csrf_tokens.lock().unwrap_or_else(|e| e.into_inner());
             map.get(csrf).cloned()
         };
         let Some(entry) = entry else {
             return Err((400, "invalid or expired csrf_token".to_string(), false));
         };
         if Instant::now() >= entry.expires_at {
-            self.csrf_tokens.lock().unwrap().remove(csrf);
+            self.csrf_tokens
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(csrf);
             return Err((400, "csrf_token expired".to_string(), false));
         }
 
         if decision == "deny" {
-            self.csrf_tokens.lock().unwrap().remove(csrf);
+            self.csrf_tokens
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(csrf);
             self.audit.log(McpAuditEvent {
                 event: "oauth_authorize_denied".to_string(),
                 client_id: entry.client_id,
@@ -534,12 +540,18 @@ impl McpOAuthServer {
                 );
                 return Err((403, retry_html, true));
             }
-            self.csrf_tokens.lock().unwrap().remove(csrf);
+            self.csrf_tokens
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(csrf);
             return Err((403, reason, false));
         }
 
         // Handshake succeeded: consume CSRF token now.
-        self.csrf_tokens.lock().unwrap().remove(csrf);
+        self.csrf_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(csrf);
 
         let allowed_requested = self.filter_requested_scopes(&entry.scope);
         let scopes = self.resolve_granted_scopes(form, &allowed_requested);
@@ -550,7 +562,7 @@ impl McpOAuthServer {
         let code = random_token_hex(24);
         self.audit.register_secret(&code);
         {
-            let mut map = self.codes.lock().unwrap();
+            let mut map = self.codes.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
             map.retain(|_, v| v.expires_at > now);
             map.insert(
@@ -642,7 +654,9 @@ impl McpOAuthServer {
         let code_verifier = form.get("code_verifier").map(|s| s.trim()).unwrap_or("");
 
         let pending = {
-            let mut map = self.codes.lock().unwrap();
+            let mut map = self.codes.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            map.retain(|_, v| v.expires_at > now);
             map.remove(code)
         };
         let Some(pending) = pending else {

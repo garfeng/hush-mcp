@@ -288,6 +288,11 @@ fn emit_builtin_output(ctx: &ExecContext, command: &str, text: &str, val: &Value
     0
 }
 
+fn parse_num_flag<T: std::str::FromStr>(flag: &str, val: &str) -> Result<T, ApiError> {
+    val.parse::<T>()
+        .map_err(|_| ApiError::usage(format!("invalid numeric value for {}: '{}'", flag, val)))
+}
+
 fn cmd_ctx(ctx: &ExecContext, args: &[String]) -> i32 {
     let mut path = String::new();
     let mut depth = 2usize;
@@ -297,11 +302,17 @@ fn cmd_ctx(ctx: &ExecContext, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-d" | "--depth" if i + 1 < args.len() => {
-                depth = args[i + 1].parse().unwrap_or(2);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => depth = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "-n" | "--max-entries" if i + 1 < args.len() => {
-                max_entries = args[i + 1].parse().unwrap_or(120);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => max_entries = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--no-map" => {
@@ -328,11 +339,17 @@ fn cmd_map(ctx: &ExecContext, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--max-files" if i + 1 < args.len() => {
-                max_files = args[i + 1].parse().unwrap_or(80);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => max_files = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--max-symbols" if i + 1 < args.len() => {
-                max_syms = args[i + 1].parse().unwrap_or(40);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => max_syms = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             p => {
@@ -357,11 +374,17 @@ fn cmd_tree(ctx: &ExecContext, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-d" | "--depth" | "-L" if i + 1 < args.len() => {
-                depth = args[i + 1].parse().unwrap_or(3);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => depth = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "-n" | "--limit" if i + 1 < args.len() => {
-                max_entries = args[i + 1].parse().unwrap_or(200);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => max_entries = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "-a" | "--all" => {
@@ -393,7 +416,10 @@ fn cmd_ls(ctx: &ExecContext, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "-d" | "--depth" if i + 1 < args.len() => {
-                depth = args[i + 1].parse().unwrap_or(1);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => depth = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "-a" | "--all" => {
@@ -401,7 +427,10 @@ fn cmd_ls(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 1;
             }
             "-n" | "--limit" if i + 1 < args.len() => {
-                limit = args[i + 1].parse().unwrap_or(500);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => limit = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "-l" | "-la" | "-al" => {
@@ -450,11 +479,17 @@ fn cmd_find(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 2;
             }
             "-d" | "--depth" | "-maxdepth" if i + 1 < args.len() => {
-                depth = args[i + 1].parse().unwrap_or(0);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => depth = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "-n" | "--limit" if i + 1 < args.len() => {
-                limit = args[i + 1].parse().unwrap_or(200);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => limit = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             s => {
@@ -515,22 +550,34 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 2;
             }
             "-C" | "--context" if i + 1 < args.len() => {
-                gopts.context = args[i + 1].parse().unwrap_or(1);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => gopts.context = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 explicit_c = true;
                 i += 2;
             }
             "-A" | "--after-context" if i + 1 < args.len() => {
-                gopts.after_context = args[i + 1].parse().unwrap_or(0);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => gopts.after_context = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 explicit_ab = true;
                 i += 2;
             }
             "-B" | "--before-context" if i + 1 < args.len() => {
-                gopts.before_context = args[i + 1].parse().unwrap_or(0);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => gopts.before_context = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 explicit_ab = true;
                 i += 2;
             }
             "-m" | "--limit" if i + 1 < args.len() => {
-                gopts.limit = args[i + 1].parse().unwrap_or(200);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => gopts.limit = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--" => {
@@ -568,11 +615,17 @@ fn cmd_cat(ctx: &ExecContext, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--start" | "-s" if i + 1 < args.len() => {
-                start = args[i + 1].parse().ok();
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => start = Some(v),
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--end" | "-e" if i + 1 < args.len() => {
-                end = args[i + 1].parse().ok();
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => end = Some(v),
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--no-line-numbers" | "--plain" => {
@@ -630,11 +683,17 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> i32 {
             line_numbers = true;
             i += 1;
         } else if (args[i] == "-n" || args[i] == "--lines") && i + 1 < args.len() {
-            n = args[i + 1].parse().unwrap_or(20);
+            match parse_num_flag(&args[i], &args[i + 1]) {
+                Ok(v) => n = v,
+                Err(e) => return ctx.fail_error(&e),
+            }
             i += 2;
         } else if let Some(rest) = args[i].strip_prefix("-n") {
-            if let Ok(v) = rest.parse::<usize>() {
-                n = v;
+            if !rest.is_empty() {
+                match parse_num_flag("-n", rest) {
+                    Ok(v) => n = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
             }
             i += 1;
         } else {
@@ -793,11 +852,17 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 1;
             }
             "--start" if i + 1 < args.len() => {
-                start = args[i + 1].parse().unwrap_or(0);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => start = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--end" if i + 1 < args.len() => {
-                end = args[i + 1].parse().unwrap_or(0);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => end = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--content" if i + 1 < args.len() => {
@@ -969,11 +1034,17 @@ fn cmd_patch(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 1;
             }
             "-p" if i + 1 < args.len() => {
-                popts.strip = args[i + 1].parse().unwrap_or(1);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => popts.strip = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             s if s.starts_with("-p") && s.len() > 2 => {
-                popts.strip = s[2..].parse().unwrap_or(1);
+                match parse_num_flag("-p", &s[2..]) {
+                    Ok(v) => popts.strip = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 1;
             }
             "-f" | "--file" if i + 1 < args.len() => {
@@ -1069,7 +1140,10 @@ fn cmd_batch(ctx: &ExecContext, args: &[String]) -> i32 {
                 i += 1;
             }
             "--max-chars" if i + 1 < args.len() => {
-                local_ctx.opts.max_chars = args[i + 1].parse().unwrap_or(0);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => local_ctx.opts.max_chars = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             s => {
@@ -1119,7 +1193,10 @@ fn cmd_stats(ctx: &ExecContext, args: &[String]) -> i32 {
     while i < args.len() {
         match args[i].as_str() {
             "--days" | "-d" if i + 1 < args.len() => {
-                days = args[i + 1].parse().unwrap_or(7);
+                match parse_num_flag(&args[i], &args[i + 1]) {
+                    Ok(v) => days = v,
+                    Err(e) => return ctx.fail_error(&e),
+                }
                 i += 2;
             }
             "--json" => {
@@ -1220,7 +1297,10 @@ fn cmd_filter(ctx: &ExecContext, args: &[String]) -> i32 {
                         i += 2;
                     }
                     "--exit" if i + 1 < args.len() => {
-                        exit_code = args[i + 1].parse().unwrap_or(0);
+                        match parse_num_flag(&args[i], &args[i + 1]) {
+                            Ok(v) => exit_code = v,
+                            Err(e) => return ctx.fail_error(&e),
+                        }
                         i += 2;
                     }
                     "--input" | "-i" if i + 1 < args.len() => {

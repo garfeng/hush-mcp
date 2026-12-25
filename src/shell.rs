@@ -6,11 +6,65 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Hard per-stream memory cap (32 MB) to prevent runaway commands from OOM-killing lsh.
+const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
+
+fn read_capped<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 16384];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = n.min(cap - buf.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                    if take < n {
+                        truncated = true;
+                    }
+                } else {
+                    truncated = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if truncated {
+        buf.extend_from_slice(b"\n... [output exceeded 32 MB capture limit; remaining bytes discarded]\n");
+    }
+    buf
+}
+
+fn kill_process_tree(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("pkill")
+            .args(["-KILL", "-P", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
 
 pub fn resolve_shell(requested: &str) -> String {
     let req = requested.trim().to_ascii_lowercase();
@@ -97,21 +151,13 @@ pub fn exec_shell_raw(
     }
 
     let mut cmd = match shell.as_str() {
-        "pwsh" => {
+        "pwsh" | "powershell" => {
+            // Place newlines around req.command so trailing `#` comments cannot swallow the exit-code check.
             let wrapped = format!(
-                "$utf8NoBom = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $utf8NoBom; $OutputEncoding = $utf8NoBom; {}; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} elseif (-not $?) {{ exit 1 }}",
+                "$utf8NoBom = [System.Text.UTF8Encoding]::new($false)\n[Console]::OutputEncoding = $utf8NoBom\n$OutputEncoding = $utf8NoBom\n{}\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} elseif (-not $?) {{ exit 1 }}",
                 req.command
             );
-            let mut c = Command::new("pwsh");
-            c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &wrapped]);
-            c
-        }
-        "powershell" => {
-            let wrapped = format!(
-                "$utf8NoBom = [System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding = $utf8NoBom; $OutputEncoding = $utf8NoBom; {}; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }} elseif (-not $?) {{ exit 1 }}",
-                req.command
-            );
-            let mut c = Command::new("powershell");
+            let mut c = Command::new(shell.as_str());
             c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &wrapped]);
             c
         }
@@ -178,19 +224,21 @@ pub fn exec_shell_raw(
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
 
-    let out_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stdout_pipe.take() {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
+    let (out_tx, out_rx) = mpsc::channel();
+    let (err_tx, err_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let buf = match stdout_pipe.take() {
+            Some(r) => read_capped(r, MAX_CAPTURE_BYTES),
+            None => Vec::new(),
+        };
+        let _ = out_tx.send(buf);
     });
-    let err_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut r) = stderr_pipe.take() {
-            let _ = r.read_to_end(&mut buf);
-        }
-        buf
+    thread::spawn(move || {
+        let buf = match stderr_pipe.take() {
+            Some(r) => read_capped(r, MAX_CAPTURE_BYTES),
+            None => Vec::new(),
+        };
+        let _ = err_tx.send(buf);
     });
 
     let deadline = if timeout_sec > 0 {
@@ -207,8 +255,7 @@ pub fn exec_shell_raw(
         if let Some(flag) = &cancel {
             if flag.load(Ordering::Relaxed) {
                 canceled = true;
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_tree(&mut child);
                 exit_code = 130;
                 break;
             }
@@ -222,8 +269,7 @@ pub fn exec_shell_raw(
                 if let Some(dl) = deadline {
                     if Instant::now() >= dl {
                         timed_out = true;
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        kill_process_tree(&mut child);
                         exit_code = 124;
                         break;
                     }
@@ -237,8 +283,19 @@ pub fn exec_shell_raw(
         }
     }
 
-    let stdout_bytes = out_handle.join().unwrap_or_default();
-    let stderr_bytes = err_handle.join().unwrap_or_default();
+    let (stdout_bytes, stderr_bytes) = if timed_out || canceled {
+        // Bounded wait so an unkillable grandchild holding an inherited pipe can never hang lsh.
+        let wait = Duration::from_secs(2);
+        (
+            out_rx.recv_timeout(wait).unwrap_or_default(),
+            err_rx.recv_timeout(wait).unwrap_or_default(),
+        )
+    } else {
+        (
+            out_rx.recv().unwrap_or_default(),
+            err_rx.recv().unwrap_or_default(),
+        )
+    };
     let duration_ms = start.elapsed().as_millis() as i64;
 
     let mut map = Map::new();
