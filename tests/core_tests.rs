@@ -1316,5 +1316,10 @@ fn test_init_safe_merge_utf16_invalid_encoding_and_write_content_file() {
     assert!(!saved.contains('\x1b'), "history log must not contain ANSI escape codes");
     assert_eq!(saved, "ParserError:\nLine |\n   4 | --bogus\n");
 
+    // 7. Signed byte/token formatting helper
+    assert_eq!(lsh::stats::format_bytes_signed(-600), "-600 B");
+    assert_eq!(lsh::stats::format_bytes_signed(-2048), "-2.0 KB");
+    assert_eq!(lsh::stats::format_tokens_signed(-500), "-~500");
+
     let _ = fs::remove_dir_all(&dir);
 }

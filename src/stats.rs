@@ -77,6 +77,14 @@ pub fn format_bytes(bytes: usize) -> String {
     }
 }
 
+pub fn format_bytes_signed(bytes: i64) -> String {
+    if bytes < 0 {
+        format!("-{}", format_bytes(bytes.unsigned_abs() as usize))
+    } else {
+        format_bytes(bytes as usize)
+    }
+}
+
 pub fn format_tokens(tokens: usize) -> String {
     let t = tokens as f64;
     if t < 1_000.0 {
@@ -85,6 +93,14 @@ pub fn format_tokens(tokens: usize) -> String {
         format!("{:.1}K", t / 1_000.0)
     } else {
         format!("{:.2}M", t / 1_000_000.0)
+    }
+}
+
+pub fn format_tokens_signed(tokens: i64) -> String {
+    if tokens < 0 {
+        format!("-~{}", format_tokens(tokens.unsigned_abs() as usize))
+    } else {
+        format!("~{}", format_tokens(tokens as usize))
     }
 }
 
@@ -158,7 +174,7 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
         }
     }
 
-    let saved_bytes = total_raw.saturating_sub(total_out);
+    let saved_bytes: i64 = total_raw as i64 - total_out as i64;
     let bytes_saved_pct = if total_raw > 0 {
         (saved_bytes as f64 / total_raw as f64) * 100.0
     } else {
@@ -174,14 +190,14 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
         0.0
     };
 
-    // Combined effective token cost: smaller payload per turn * fewer turns re-reading context
+    // Combined effective token cost: honest un-clamped (out/raw) * (actual_calls/total_calls)
     let bytes_ratio = if total_raw > 0 {
-        (total_out as f64 / total_raw as f64).min(1.0)
+        total_out as f64 / total_raw as f64
     } else {
         1.0
     };
     let calls_ratio = if total_calls > 0 {
-        (actual_calls as f64 / total_calls as f64).min(1.0)
+        actual_calls as f64 / total_calls as f64
     } else {
         1.0
     };
@@ -190,11 +206,11 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
 
     let est_tokens_total = total_raw / 4;
     let est_tokens_actual = (est_tokens_total as f64 * combined_ratio).round() as usize;
-    let est_tokens_saved = est_tokens_total.saturating_sub(est_tokens_actual);
+    let est_tokens_saved: i64 = est_tokens_total as i64 - est_tokens_actual as i64;
 
     let raw_human = format_bytes(total_raw);
     let out_human = format_bytes(total_out);
-    let saved_human = format_bytes(saved_bytes);
+    let saved_human = format_bytes_signed(saved_bytes);
 
     let rows = vec![
         vec![
@@ -215,7 +231,7 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
             "Summary (est. tokens)".to_string(),
             format!("~{}", format_tokens(est_tokens_total)),
             format!("~{}", format_tokens(est_tokens_actual)),
-            format!("~{}", format_tokens(est_tokens_saved)),
+            format_tokens_signed(est_tokens_saved),
             format!("{:.1}%", combined_saved_pct),
         ],
     ];
