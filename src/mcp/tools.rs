@@ -494,7 +494,7 @@ impl McpToolRuntime {
             }
             "stats" => {
                 let d = a.days.unwrap_or(7);
-                Ok((format!("@@ $ lsh stats -d {} @@\n{}", d, run_stats(d)?.0), Some(0)))
+                Ok((run_stats(d)?.0, Some(0)))
             }
             "history" => {
                 let mut cli = vec![a.history_action.unwrap_or_else(|| "list".into())];
