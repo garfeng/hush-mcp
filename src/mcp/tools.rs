@@ -248,7 +248,7 @@ impl McpToolRuntime {
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": CLI_NAME, "version": CLI_VERSION },
             "instructions": format!(
-                "MCP root: {}. If your active project differs from MCP root, pass `cwd` (absolute path or path relative to MCP root). Start with lsh_explore (defaults to ctx snapshot; also supports grep/find/cat/head/tail/ls/tree/map/stat) or lsh_batch for multi-step reads. Edit single files via lsh_edit (replace/lines/write), multi-file diffs via lsh_patch, and query archived history_id via lsh_meta.",
+                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject. Use lsh_explore (default: ctx) or lsh_batch for reads, lsh_edit / lsh_patch for edits, lsh_run for shell commands, and lsh_meta for status/stats/history.",
                 root_str
             )
         })
@@ -257,22 +257,19 @@ impl McpToolRuntime {
     pub fn list_tools(&self, principal: Option<&AuthPrincipal>) -> Value {
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
         let root_str = self.workspace_root.display().to_string();
-        let cwd_desc = format!(
-            "Working directory within MCP root ({}); pass absolute path or path relative to MCP root if your active project differs",
-            root_str
-        );
+        let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Read-only workspace explorer [MCP root: {}; if your active project differs, pass 'cwd' (absolute or relative to MCP root)]. Defaults to action='ctx' (tree + symbol map) when action is omitted; also supports grep, find, cat, head, tail, ls, tree, map, stat.",
+            "Read-only workspace explorer (MCP root: {}; pass 'cwd' for subprojects). Default action: 'ctx' (tree + symbol map); also supports grep, find, cat, head, tail, ls, tree, map, stat.",
             root_str
         );
         let batch_desc = if executable {
             format!(
-                "Execute multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run) with 16K per-step budget [MCP root: {}; pass 'cwd' if active project differs].",
+                "Run multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
                 root_str
             )
         } else {
             format!(
-                "Execute read-only multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history) with 16K per-step budget [MCP root: {}; pass 'cwd' if active project differs].",
+                "Run read-only multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
                 root_str
             )
         };
@@ -310,7 +307,7 @@ impl McpToolRuntime {
                 "script": { "type": "string", "description": "Multi-line @directive batch DSL or JSON step array" },
                 "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "async": { "type": "boolean", "description": "Run all steps concurrently instead of serially (every step still goes through the same denoising/filter pipeline)" },
+                "async": { "type": "boolean", "description": "Run steps concurrently (filtered per step)" },
                 "full": { "type": "boolean", "description": "Disable inline truncation" },
                 "max_chars": { "type": "integer", "description": "Override inline character budget" }
             }), &[], "Run Batch DSL", !executable, executable, false, executable),
@@ -342,13 +339,13 @@ impl McpToolRuntime {
                 "eol": { "type": "string", "enum": ["keep", "crlf", "lf"], "description": "Line ending mode for write (default keep)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "sha256": { "type": "string", "description": "Optimistic lock against current file sha256" },
-                "dry_run": { "type": "boolean", "description": "Preview diff without modifying the file (replace/lines)" },
+                "dry_run": { "type": "boolean", "description": "Preview diff only (replace/lines)" },
                 "backup": { "type": "boolean", "description": "Save a `.bak` copy before writing" }
             }), &["path"], "Edit or Write Single File", false, true, false, false));
             tools.push(tool_def("lsh_patch", "Atomically verify (`git apply --check`) and apply a multi-file unified diff inside the workspace sandbox.", json!({
                 "patch": { "type": "string", "description": "Unified diff content" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "dry_run": { "type": "boolean", "description": "Validate only without modifying files" },
+                "dry_run": { "type": "boolean", "description": "Validate patch only" },
                 "reverse": { "type": "boolean", "description": "Apply patch in reverse (-R)" },
                 "three_way": { "type": "boolean", "description": "Enable 3-way merge (--3way)" },
                 "strip": { "type": "integer", "description": "Strip leading path components (-pN, default 1)" }

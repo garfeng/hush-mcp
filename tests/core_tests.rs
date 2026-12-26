@@ -1173,7 +1173,7 @@ fn test_unified_args_schema_and_auto_help() {
     let init_help = format_command_help(&CMD_INIT);
     assert!(init_help.contains("--dry-run"));
     assert!(!init_help.contains("--target"));
-    assert!(init_help.contains("Never modifies host Agent config"));
+    assert!(init_help.contains("Print-only setup guide"));
 
     // Unified parser: --flag=val, short/long aliases, attached numeric short flags, `--`, last_toggle
     let p_init = CMD_INIT.parse(&["--dry-run".into()]).unwrap();

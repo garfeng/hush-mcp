@@ -38,8 +38,7 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
 
     let mut out = String::new();
     out.push_str("=== lsh Agent Setup (copy & paste to your AI Agent) ===\n");
-    out.push_str("Note: `lsh init` never modifies your Agent's config or prompt files.\n");
-    out.push_str("Paste the sections below to your Agent and ask it to add them.\n\n");
+    out.push_str("Print-only guide: paste the sections below to your Agent to add rules & MCP config.\n\n");
 
     out.push_str("## 1. System Prompt / Agent Rules\n");
     out.push_str(AGENT_RULE_CARD.trim_end());

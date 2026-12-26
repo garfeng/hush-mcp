@@ -293,7 +293,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with default 1-line context
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern"),
     ],
     examples: &["lsh grep \"fn main\" src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
-    notes: "Specifying -A or -B without -C sets symmetric context to 0. Use `--` before patterns starting with `-`. Use `--unescape` with \\u201c/\\u201d to avoid host shell smart-quote blocks.");
+    notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
 
 cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "lsh cat [options] <file[:start-end]> [...]",
     flags: &[
@@ -320,7 +320,7 @@ cmd!(CMD_WRITE, "write", "Edit", "Atomically create or overwrite a file (from --
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in content/stdin"),
     ],
     examples: &["lsh write --content \"hello\\n\" notes.txt", "echo \"hi\" | lsh write notes.txt", "lsh --unescape write --content '\\u201chi\\u201d' notes.txt"],
-    notes: "When reading from stdin without --allow-empty, empty or non-UTF-8 stdin fails cleanly. Use --unescape with \\u201c/\\u201d (or `lsh --from-json`) to bypass host shell smart-quote scanners.");
+    notes: "Reads UTF-8 from --content or stdin (pass --allow-empty for 0-byte stdin); use --unescape or `lsh --from-json` for ASCII-safe Unicode transport.");
 
 cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line range (preserves CRLF/LF)", "lsh edit [options] <path>",
     flags: &[
@@ -332,14 +332,14 @@ cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line rang
         vl!(&["--end"], "<N>", None, "1-based inclusive end line (lines mode)", &["--end-line"]),
         vl!(&["--content"], "<TEXT>", None, "Replacement lines (lines mode)", &["--text"]),
         vl!(&["--sha256"], "<HASH>", None, "Optimistic lock against current file sha256"),
-        sw!(&["--dry-run"], "Preview diff without modifying the file"), sw!(&["--stat"], "Print compact change summary instead of full hunks"),
+        sw!(&["--dry-run"], "Preview diff only"), sw!(&["--stat"], "Print compact change summary instead of full hunks"),
         sw!(&["--quiet", "-q"], "Suppress diff output on success"), sw!(&["--backup"], "Save a `.bak` copy before writing"),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in --old-text/--new-text/--content"),
     ],
     examples: &["lsh edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "lsh edit --mode lines --start 10 --end 12 --content \"let x = 1;\" src/main.rs", "lsh --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
-    notes: "Refuses to edit non-UTF-8 / binary files to avoid data corruption. Use --unescape with \\u201c/\\u201d or `lsh --from-json` for smart quotes & multi-line edits.");
+    notes: "Supports UTF-8 text files; use --unescape or `lsh --from-json` for Unicode escapes & multi-line edits.");
 
-cmd!(CMD_RM, "rm", "Edit", "Delete file(s) or directories (unlinks symlinks safely; blocks roots)", "lsh rm <path> [path...]", flags: &[], examples: &["lsh rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore, notes: "Refuses to delete filesystem root, sandbox root, or current working directory.");
+cmd!(CMD_RM, "rm", "Edit", "Delete files, directories, or symlinks safely", "lsh rm <path> [path...]", flags: &[], examples: &["lsh rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "lsh cp <src> <dst>", flags: &[], examples: &["lsh cp config.example.toml config.toml"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "lsh mv <src> <dst>", flags: &[], examples: &["lsh mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "lsh mkdir <path> [path...]", flags: &[], examples: &["lsh mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore);
@@ -352,10 +352,10 @@ cmd!(CMD_PATCH, "patch", "Edit", "Atomically validate (`git apply --check`) and 
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in patch input"),
     ],
     examples: &["lsh patch --dry-run fix.diff", "git diff | lsh patch -R"], unknown: UnknownFlagMode::Ignore,
-    notes: "Use --unescape (only decodes \\uXXXX / \\u{X..X}, leaving \\n, \\\\, and Windows paths intact) to pass diffs with smart quotes safely.");
+    notes: "Use --unescape to decode \\uXXXX / \\u{X..X} escapes in diff input.");
 
-cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps (or JSON array) in one call (serial or --async parallel)", "lsh batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
-    flags: &[sw!(&["--full"], "Bypass per-step JS filters and 16K cap"), vl!(&["--max-chars"], "<N>", None, "Override per-step inline character budget"), sw!(&["--json"], "Emit structured JSON step results"), sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in batch steps"), sw!(&["--async"], "Run all steps concurrently instead of serially", &["--parallel"])],
+cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --async)", "lsh batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
+    flags: &[sw!(&["--full"], "Bypass per-step JS filters and 16K cap"), vl!(&["--max-chars"], "<N>", None, "Override per-step inline character budget"), sw!(&["--json"], "Emit structured JSON step results"), sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in batch steps"), sw!(&["--async"], "Run steps concurrently", &["--parallel"])],
     examples: &["lsh batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "lsh batch --async \"@run cargo fmt --check\" \"@run cargo test\""],
     notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run.");
 
@@ -380,10 +380,10 @@ cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over rece
 cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.lsh/feedback.jsonl", "lsh feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["lsh feedback \"cargo.js hid panic backtrace\""]);
 
 cmd!(CMD_INIT, "init", "Meta", "Print agent rules & MCP setup commands (and install example.js filter)", "lsh init [--dry-run]",
-    flags: &[sw!(&["--dry-run"], "Print setup guide without creating ~/.lsh/filters/example.js")],
+    flags: &[sw!(&["--dry-run"], "Print setup guide only")],
     examples: &["lsh init", "lsh init --dry-run", "lsh --json init"],
     unknown: UnknownFlagMode::Ignore,
-    notes: "Never modifies host Agent config or prompt files; copy & paste the printed rules and MCP snippet to your Agent.");
+    notes: "Print-only setup guide: copy & paste the rules and MCP snippet to your Agent.");
 
 cmd!(CMD_FILTER, "filter", "Meta", "Test or install custom QuickJS output filter scripts", "lsh filter test <script.js> [options]\n  lsh filter install <script.js> [--local]",
     flags: &[
@@ -410,7 +410,7 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
         sw!(&["--no-repl"], "Disable interactive stdin REPL in HTTP mode"),
     ],
     examples: &["lsh mcp --root C:\\work\\repo", "lsh mcp --http 127.0.0.1:8787 --oauth", "lsh mcp clients list"], unknown: UnknownFlagMode::Ignore,
-    notes: "When --root points to a parent workspace folder (e.g. C:\\work), pass `cwd` (absolute path or relative to MCP root) on tool calls whenever your active project differs.");
+    notes: "Pass `cwd` (absolute or relative to --root) on tool calls when working in a subdirectory of --root.");
 
 cmd!(CMD_AGENT_GUIDE, "agent-guide", "Meta", "Print the embedded evergreen AGENT_USAGE.md guide", "lsh agent-guide", flags: &[], examples: &["lsh agent-guide"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_STATUS, "status", "Meta", "Show lsh health status and host environment info", "lsh status", flags: &[], examples: &["lsh status", "lsh --json health"], aliases: &["health"], unknown: UnknownFlagMode::Ignore);
