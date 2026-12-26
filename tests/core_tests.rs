@@ -2466,5 +2466,28 @@ fn test_grep_invalid_regex_note_ref_extension_and_stats_grep_edit_saved() {
     assert_eq!(st_val["tool_calls_actual"], 4);
     assert_eq!(st_val["tool_calls_total"], 5);
 
+    // 4. Long symbol (> maxLines=80): map shows true L1-L95, grep truncates at L80 with explicit continuation hint
+    let mut long_fn = String::from("pub fn mega_handler() -> usize {\n");
+    for i in 1..=93 {
+        long_fn.push_str(&format!("    let v{} = {};\n", i, i));
+    }
+    long_fn.push_str("}\n");
+    fs::write(dir.join("long.rs"), &long_fn).unwrap();
+
+    let (map_out, _) = build_repo_map(&ctx, "long.rs", 10, 10).unwrap();
+    assert!(map_out.contains("L1-L95 [fn]: pub fn mega_handler() -> usize"), "map should show true end L95, got:\n{}", map_out);
+
+    let mut glong = GrepOptions::default();
+    glong.pattern = "mega_handler".into();
+    glong.path = "long.rs".into();
+    glong.kind = "fn".into();
+    let (gl_out, _) = grep_search(&ctx, &glong).unwrap();
+    assert!(gl_out.contains("@@ long.rs:1-80 / 95 [fn] (match: L1) @@"), "got:\n{}", gl_out);
+    assert!(
+        gl_out.contains("... [truncated: symbol continues to L95 (15 more lines)]"),
+        "expected maxLines continuation hint, got:\n{}",
+        gl_out
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }

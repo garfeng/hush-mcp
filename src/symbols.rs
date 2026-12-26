@@ -410,11 +410,10 @@ fn finalize_symbol_ranges(raw: Vec<RawSymbol>, lines: &[&str], defaults: &Plugin
             continue;
         }
         let cfg = defaults.def_for_kind(&s.kind);
-        let max_end = s.line.saturating_add(cfg.max_lines.saturating_sub(1)).min(total);
         let end_line = if let Some(el) = s.end_line.filter(|&e| e >= s.line) {
-            el.min(max_end).min(total)
+            el.min(total)
         } else {
-            let mut cand = if let Some(next) = raw[i + 1..].iter().find(|n| n.level <= s.level && n.line > s.line) {
+            let cand = if let Some(next) = raw[i + 1..].iter().find(|n| n.level <= s.level && n.line > s.line) {
                 let mut c = next.line.saturating_sub(1).min(total);
                 while c > s.line && lines[c - 1].trim().is_empty() {
                     c -= 1;
@@ -423,9 +422,6 @@ fn finalize_symbol_ranges(raw: Vec<RawSymbol>, lines: &[&str], defaults: &Plugin
             } else {
                 s.line.saturating_add(cfg.fallback_after).min(total)
             };
-            if cand > max_end {
-                cand = max_end;
-            }
             cand.max(s.line)
         };
         out.push(SymbolInfo {

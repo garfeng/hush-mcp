@@ -280,6 +280,7 @@ struct GrepChunk {
     file_idx: usize,
     start: usize, // 1-based inclusive
     end: usize,   // 1-based inclusive
+    full_end_line: Option<usize>, // true symbol end when capped by maxLines
     kind: Option<String>,
     match_lines: Vec<usize>, // 1-based sorted unique
 }
@@ -302,6 +303,13 @@ fn format_grep_chunk(file: &MatchedGrepFile, chunk: &GrepChunk) -> String {
         out.push_str(line);
         out.push('\n');
     }
+    if let Some(full_end) = chunk.full_end_line.filter(|&fe| fe > end) {
+        out.push_str(&format!(
+            "... [truncated: symbol continues to L{} ({} more lines)]\n",
+            full_end,
+            full_end - end
+        ));
+    }
     out
 }
 
@@ -323,7 +331,7 @@ fn build_explicit_chunks(file_idx: usize, file: &MatchedGrepFile, before_ctx: us
                 continue;
             }
         }
-        out.push(GrepChunk { file_idx, start: lo, end: hi, kind: None, match_lines: vec![hit] });
+        out.push(GrepChunk { file_idx, start: lo, end: hi, full_end_line: None, kind: None, match_lines: vec![hit] });
     }
     out
 }
@@ -442,11 +450,14 @@ fn classify_file_chunks(
             if include_def {
                 let dcfg = ext_res.defaults.def_for_kind(&sym.kind);
                 let lo = sym.line.saturating_sub(dcfg.before).max(1);
-                let hi = sym.end_line.max(sym.line).min(total);
+                let true_end = sym.end_line.max(sym.line).min(total);
+                let max_end = sym.line.saturating_add(dcfg.max_lines.saturating_sub(1)).min(total);
+                let hi = true_end.min(max_end);
                 def_chunks.push(GrepChunk {
                     file_idx,
                     start: lo,
                     end: hi,
+                    full_end_line: (true_end > hi).then_some(true_end),
                     kind: Some(sym.kind.clone()),
                     match_lines: vec![hit],
                 });
@@ -486,7 +497,7 @@ fn classify_file_chunks(
                 continue;
             }
         }
-        ref_chunks.push(GrepChunk { file_idx, start: lo, end: hi, kind: None, match_lines: vec![hit] });
+        ref_chunks.push(GrepChunk { file_idx, start: lo, end: hi, full_end_line: None, kind: None, match_lines: vec![hit] });
     }
 
     (def_chunks, ref_chunks)
