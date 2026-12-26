@@ -794,15 +794,31 @@ pub fn format_write_summary(display_path: &str, val: &Value) -> String {
 
 fn detect_line_ending(s: &str) -> &'static str { if s.contains("\r\n") { "\r\n" } else { "\n" } }
 
+#[derive(Debug, Clone)]
+pub struct ReplaceEdit<'a> {
+    pub old_text: &'a str,
+    pub new_text: &'a str,
+    pub replace_all: bool,
+}
+
 fn edit_file_with<F>(ctx: &ExecContext, raw_path: &str, expected_sha256: Option<&str>, dry_run: bool, backup: bool, transform: F) -> Result<Value, ApiError>
 where F: FnOnce(&str) -> Result<String, ApiError> {
     ctx.check_readonly("edit")?;
     let path = ctx.resolve_existing(raw_path)?;
     let bytes = fs::read(&path)?;
-    verify_expected_sha(&bytes, expected_sha256)?;
+    let cur_sha = verify_expected_sha(&bytes, expected_sha256)?;
     if bytes.contains(&0) { return Err(ApiError::new("INVALID_ENCODING", format!("refusing to edit binary file (contains NUL): {}", path.display()))); }
     let orig = String::from_utf8(bytes).map_err(|_| ApiError::new("INVALID_ENCODING", format!("refusing to edit non-UTF-8 or binary file: {}", path.display())))?;
-    let updated = transform(&orig)?;
+    let updated = match transform(&orig) {
+        Ok(u) => u,
+        Err(mut err) => {
+            match err.details.as_mut().and_then(|v| v.as_object_mut()) {
+                Some(map) => { map.entry("sha256".to_string()).or_insert_with(|| json!(cur_sha)); }
+                None => { err.details = Some(json!({ "sha256": cur_sha })); }
+            }
+            return Err(err);
+        }
+    };
     let changed = updated != orig;
     if !dry_run && changed { create_backup_if_requested(ctx, &path, backup)?; write_bytes_atomic(&path, updated.as_bytes(), false)?; }
     Ok(json!({
@@ -811,34 +827,135 @@ where F: FnOnce(&str) -> Result<String, ApiError> {
     }))
 }
 
+pub fn edit_file_batch_replace(
+    ctx: &ExecContext, raw_path: &str, edits: &[ReplaceEdit<'_>],
+    expected_sha256: Option<&str>, dry_run: bool, backup: bool,
+) -> Result<Value, ApiError> {
+    if edits.is_empty() { return Err(ApiError::usage("edits array cannot be empty")); }
+    for (idx, edit) in edits.iter().enumerate() {
+        if edit.old_text.is_empty() {
+            return Err(ApiError::usage(if edits.len() == 1 {
+                "edit --old-text cannot be empty".to_string()
+            } else {
+                format!("edits[{}].old_text cannot be empty", idx)
+            }));
+        }
+    }
+    let is_batch = edits.len() > 1;
+    edit_file_with(ctx, raw_path, expected_sha256, dry_run, backup, |orig| {
+        let eol = detect_line_ending(orig);
+        let mut cur = orig.to_string();
+        for (idx, edit) in edits.iter().enumerate() {
+            let norm_new = if eol == "\r\n" { edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n") } else { edit.new_text.to_string() };
+            let count = cur.matches(edit.old_text).count();
+            if count > 0 {
+                if count > 1 && !edit.replace_all {
+                    let hit_lines: Vec<String> = cur.match_indices(edit.old_text).take(10)
+                        .map(|(off, _)| (cur[..off].bytes().filter(|&b| b == b'\n').count() + 1).to_string()).collect();
+                    if is_batch {
+                        return Err(ApiError::with_details(
+                            "CONFLICT",
+                            format!("edits[{}]: old_string matched {} times (lines: {}); pass replace_all or provide more context (no changes written)", idx, count, hit_lines.join(", ")),
+                            json!({ "edit_index": idx }),
+                        ));
+                    }
+                    return Err(ApiError::conflict(format!("old_string matched {} times (lines: {}); pass --replace-all or provide more context", count, hit_lines.join(", "))));
+                }
+                cur = if edit.replace_all { cur.replace(edit.old_text, &norm_new) } else { cur.replacen(edit.old_text, &norm_new, 1) };
+                continue;
+            }
+            if let Some(next) = try_trimmed_line_replace(&cur, edit.old_text, edit.new_text, edit.replace_all) {
+                cur = next;
+                continue;
+            }
+            let nearby = find_nearby_context(&cur, edit.old_text);
+            let smart = nearby.iter().any(|item| item.get("text").and_then(|v| v.as_str()).is_some_and(contains_smart_quotes))
+                || (nearby.is_empty() && contains_smart_quotes(&cur));
+            let mut details = json!({ "nearby_context": nearby });
+            if is_batch {
+                details["edit_index"] = json!(idx);
+            }
+            if smart {
+                details["hint"] = json!("target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `lsh --unescape edit ...` with \\u201c / \\u201d or `lsh --from-json` to avoid host shell scanner blocks");
+            }
+            let msg = if is_batch {
+                format!("edits[{}]: old_string not found in file (no changes written)", idx)
+            } else {
+                "old_string not found in file".to_string()
+            };
+            return Err(ApiError::with_details("NOT_FOUND", msg, details));
+        }
+        Ok(cur)
+    })
+}
+
 pub fn edit_file_replace(
     ctx: &ExecContext, raw_path: &str, old_str: &str, new_str: &str,
     replace_all: bool, expected_sha256: Option<&str>, dry_run: bool, backup: bool,
 ) -> Result<Value, ApiError> {
-    if old_str.is_empty() { return Err(ApiError::usage("edit --old-text cannot be empty")); }
-    edit_file_with(ctx, raw_path, expected_sha256, dry_run, backup, |orig| {
-        let eol = detect_line_ending(orig);
-        let norm_new = if eol == "\r\n" { new_str.replace("\r\n", "\n").replace('\n', "\r\n") } else { new_str.to_string() };
-        let count = orig.matches(old_str).count();
-        if count > 0 {
-            if count > 1 && !replace_all {
-                let hit_lines: Vec<String> = orig.match_indices(old_str).take(10)
-                    .map(|(off, _)| (orig[..off].bytes().filter(|&b| b == b'\n').count() + 1).to_string()).collect();
-                return Err(ApiError::conflict(format!("old_string matched {} times (lines: {}); pass --replace-all or provide more context", count, hit_lines.join(", "))));
-            }
-            return Ok(if replace_all { orig.replace(old_str, &norm_new) } else { orig.replacen(old_str, &norm_new, 1) });
+    let single = [ReplaceEdit { old_text: old_str, new_text: new_str, replace_all }];
+    edit_file_batch_replace(ctx, raw_path, &single, expected_sha256, dry_run, backup)
+}
+
+/// Format a compact MCP status line for a successful edit (omitting full diff and hash).
+pub fn format_edit_compact_summary(target_disp: &str, val: &Value) -> String {
+    let diff = val["diff"].as_str().unwrap_or("");
+    if val["changed"].as_bool() != Some(true) || diff.is_empty() {
+        return format!("OK {} (no changes)\n", target_disp);
+    }
+    let (mut added, mut deleted) = (0usize, 0usize);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut cur_new: usize = 1;
+    let mut hunk_span: Option<(usize, usize)> = None;
+    let push_span = |spans: &mut Vec<(usize, usize)>, span: &mut Option<(usize, usize)>| {
+        if let Some(s) = span.take() {
+            spans.push(s);
         }
-        try_trimmed_line_replace(orig, old_str, new_str, replace_all).ok_or_else(|| {
-            let nearby = find_nearby_context(orig, old_str);
-            let smart = nearby.iter().any(|item| item.get("text").and_then(|v| v.as_str()).is_some_and(contains_smart_quotes))
-                || (nearby.is_empty() && contains_smart_quotes(orig));
-            let mut details = json!({ "nearby_context": nearby });
-            if smart {
-                details["hint"] = json!("target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `lsh --unescape edit ...` with \\u201c / \\u201d or `lsh --from-json` to avoid host shell scanner blocks");
+    };
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("@@ ") {
+            push_span(&mut spans, &mut hunk_span);
+            if let Some(plus_part) = rest.split_whitespace().find(|t| t.starts_with('+')) {
+                let start_s = plus_part[1..].split(',').next().unwrap_or("1");
+                cur_new = start_s.parse::<usize>().unwrap_or(1).max(1);
             }
-            ApiError::with_details("NOT_FOUND", "old_string not found in file", details)
-        })
-    })
+            continue;
+        }
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+            let ln = cur_new.max(1);
+            hunk_span = Some(match hunk_span {
+                Some((lo, hi)) => (lo.min(ln), hi.max(ln)),
+                None => (ln, ln),
+            });
+            cur_new += 1;
+        } else if line.starts_with('-') {
+            deleted += 1;
+            let ln = cur_new.max(1);
+            hunk_span = Some(match hunk_span {
+                Some((lo, hi)) => (lo.min(ln), hi.max(ln)),
+                None => (ln, ln),
+            });
+        } else if line.starts_with(' ') {
+            cur_new += 1;
+        }
+    }
+    push_span(&mut spans, &mut hunk_span);
+    let range_str = if spans.is_empty() {
+        String::new()
+    } else if spans.len() <= 3 {
+        spans.iter().map(|&(lo, hi)| if lo == hi { format!("L{}", lo) } else { format!("L{}-L{}", lo, hi) }).collect::<Vec<_>>().join(",")
+    } else {
+        format!("L{}-L{}", spans.first().unwrap().0, spans.last().unwrap().1)
+    };
+    if range_str.is_empty() {
+        format!("OK {} (+{} -{})\n", target_disp, added, deleted)
+    } else {
+        format!("OK {} (+{} -{} @ {})\n", target_disp, added, deleted, range_str)
+    }
 }
 
 fn try_trimmed_line_replace(orig: &str, old_str: &str, new_str: &str, replace_all: bool) -> Option<String> {

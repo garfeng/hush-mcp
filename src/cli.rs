@@ -316,7 +316,7 @@ fn read_stdin_utf8(ctx: &ExecContext, local_unescape: bool) -> Result<String, Ap
 fn check_misplaced_global(pre_sep_pos: &[String], subcmd: &str) -> Result<(), ApiError> {
     for tok in pre_sep_pos {
         let key = tok.split('=').next().unwrap_or(tok.as_str());
-        if (GLOBAL_FLAGS.iter().any(|f| f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
+        if (GLOBAL_FLAGS.iter().any(|f| f.surface.supports_shell() && f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
             return Err(ApiError::usage(format!("global option '{}' must precede the subcommand (e.g. `lsh {} ... {} ...`)", tok, key, subcmd)));
         }
     }

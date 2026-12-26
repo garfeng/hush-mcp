@@ -1109,7 +1109,10 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(e["result"]["isError"], json!(false));
-    assert!(e["result"]["content"][0]["text"].as_str().unwrap().contains("+\u{6807}"));
+    let e_txt = e["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(e_txt.starts_with("OK docs/note.md (+1 -1 @ L1)"), "expected compact status line, got: {}", e_txt);
+    assert!(!e_txt.contains("sha256="), "successful edit must not include sha256, got: {}", e_txt);
+    assert!(!e_txt.contains("--- a/"), "default edit should not echo full diff, got: {}", e_txt);
     assert_eq!(
         fs::read_to_string(dir.join("docs/note.md")).unwrap(),
         "标题：\u{201C}通过\u{201D}\n第二行\n"
@@ -1312,6 +1315,145 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
             assert!(!v["description"].as_str().unwrap_or("").is_empty(), "empty desc for {}.{}", t["name"], k);
         }
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
+    let dir = temp_dir("mcp_batch_edit");
+    fs::write(
+        dir.join("code.rs"),
+        "fn alpha() -> i32 { 1 }\nfn keep1() {}\nfn keep2() {}\nfn keep3() {}\nfn keep4() {}\nfn keep5() {}\nfn beta() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    let audit = Arc::new(McpAuditLogger::stderr());
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        audit,
+    );
+
+    // 1. tools/list schema verification: lsh_edit exposes edits[] & diff, hides Shell-only stat/quiet/unescape
+    let tools_list = runtime.list_tools(None);
+    let tools_arr = tools_list["tools"].as_array().unwrap();
+    let edit_tool = tools_arr.iter().find(|t| t["name"] == "lsh_edit").unwrap();
+    let edit_props = edit_tool["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(edit_props["edits"]["type"], "array");
+    assert_eq!(edit_props["edits"]["items"]["type"], "object");
+    assert!(edit_props["edits"]["items"]["properties"].get("old_text").is_some());
+    assert!(edit_props["edits"]["items"]["properties"].get("new_text").is_some());
+    assert_eq!(edit_props["diff"]["type"], "boolean");
+    assert!(!edit_props.contains_key("stat"), "Shell-only stat must not be in MCP schema");
+    assert!(!edit_props.contains_key("quiet"), "Shell-only quiet must not be in MCP schema");
+    assert!(!edit_props.contains_key("unescape"), "Shell-only unescape must not be in MCP schema");
+
+    let run_tool = tools_arr.iter().find(|t| t["name"] == "lsh_run").unwrap();
+    let run_props = run_tool["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(run_props["background"]["type"], "boolean");
+    assert_eq!(run_props["wait_sec"]["type"], "integer");
+
+    let meta_tool = tools_arr.iter().find(|t| t["name"] == "lsh_meta").unwrap();
+    let meta_props = meta_tool["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(meta_props["job_id"]["type"], "string");
+    assert_eq!(meta_props["job_action"]["enum"], json!(["list", "status", "kill"]));
+    assert_eq!(meta_props["wait_sec"]["type"], "integer");
+
+    // 2. lsh_edit batch edits[] atomic failure: 2nd edit fails -> error with edits[1], sha256, nearby lines; file unchanged
+    let orig = fs::read_to_string(dir.join("code.rs")).unwrap();
+    let bad_batch = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 100, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "code.rs",
+                    "edits": [
+                        { "old_text": "fn alpha() -> i32 { 1 }", "new_text": "fn alpha() -> i32 { 10 }" },
+                        { "old_text": "fn beta() -> i32 { 999 }", "new_text": "fn beta() -> i32 { 20 }" }
+                    ]
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(bad_batch["result"]["isError"], json!(true));
+    let bad_txt = bad_batch["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(bad_txt.contains("edits[1]"), "expected edits[1] in error: {}", bad_txt);
+    assert!(bad_txt.contains("sha256:"), "expected current file sha256 on failure: {}", bad_txt);
+    assert_eq!(fs::read_to_string(dir.join("code.rs")).unwrap(), orig, "atomic rollback failed");
+
+    // 3. lsh_edit batch edits[] atomic success -> compact summary (no diff, no sha256)
+    let ok_batch = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 101, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "code.rs",
+                    "edits": [
+                        { "old_text": "fn alpha() -> i32 { 1 }", "new_text": "fn alpha() -> i32 { 10 }" },
+                        { "old_text": "fn beta() -> i32 { 2 }", "new_text": "fn beta() -> i32 { 20 }" }
+                    ]
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(ok_batch["result"]["isError"], json!(false));
+    let ok_txt = ok_batch["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(ok_txt.starts_with("OK code.rs (+2 -2 @ L1,L7)"), "got: {}", ok_txt);
+    assert!(!ok_txt.contains("sha256"), "success must not return hash: {}", ok_txt);
+    assert!(!ok_txt.contains("--- a/"), "default must not return unified diff: {}", ok_txt);
+
+    // 4. lsh_edit with diff: true -> returns full unified diff
+    let with_diff = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 102, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "code.rs",
+                    "old_text": "fn keep1() {}",
+                    "new_text": "fn keep1() { /* edited */ }",
+                    "diff": true
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(with_diff["result"]["isError"], json!(false));
+    let diff_txt = with_diff["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(diff_txt.contains("--- a/code.rs") && diff_txt.contains("+fn keep1() { /* edited */ }"), "got: {}", diff_txt);
+
+    // 5. Boundary contract: specifying both edits and old_text fails with INVALID_ARGUMENT
+    let both_err = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 103, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "code.rs",
+                    "old_text": "a",
+                    "edits": [{ "old_text": "a", "new_text": "b" }]
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(both_err["result"]["isError"], json!(true));
+    assert!(both_err["result"]["content"][0]["text"].as_str().unwrap().contains("cannot specify both"));
 
     let _ = fs::remove_dir_all(&dir);
 }

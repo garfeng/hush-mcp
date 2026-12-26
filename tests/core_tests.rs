@@ -1173,9 +1173,13 @@ fn test_unified_args_schema_and_auto_help() {
     for spec in COMMANDS {
         let h = format_command_help(spec);
         assert!(h.contains("Usage:"), "missing Usage in help for {}", spec.name);
-        assert!(find_command(spec.name).is_some());
-        for &alias in spec.aliases {
-            assert_eq!(find_command(alias).unwrap().name, spec.name);
+        if spec.surface.supports_shell() {
+            assert!(find_command(spec.name).is_some(), "shell command {} should be discoverable", spec.name);
+            for &alias in spec.aliases {
+                assert_eq!(find_command(alias).unwrap().name, spec.name);
+            }
+        } else {
+            assert!(find_command(spec.name).is_none(), "MCP-only command {} must not be discoverable in CLI", spec.name);
         }
     }
 
@@ -2488,6 +2492,88 @@ fn test_grep_invalid_regex_note_ref_extension_and_stats_grep_edit_saved() {
         "expected maxLines continuation hint, got:\n{}",
         gl_out
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_surface_mode_and_batch_edit_replace() {
+    use lsh::args::{
+        find_command, format_command_help, format_global_help, mcp_prop_from_flag, SurfaceMode,
+        CMD_CD, CMD_EDIT, CMD_JOBS, CMD_RUN, GLOBAL_FLAGS,
+    };
+    use lsh::fs_ops::{edit_file_batch_replace, format_edit_compact_summary, ReplaceEdit};
+
+    // 1. SurfaceMode helpers and CLI help/parse filtering
+    assert!(SurfaceMode::Both.supports_shell() && SurfaceMode::Both.supports_mcp());
+    assert!(SurfaceMode::Shell.supports_shell() && !SurfaceMode::Shell.supports_mcp());
+    assert!(!SurfaceMode::Mcp.supports_shell() && SurfaceMode::Mcp.supports_mcp());
+
+    // MCP-only commands are invisible to CLI discovery & global help
+    assert!(find_command("cd").is_none());
+    assert!(find_command("jobs").is_none());
+    assert!(CMD_CD.parse(&[]).is_err());
+    assert!(CMD_JOBS.parse(&[]).is_err());
+    let ghelp = format_global_help();
+    assert!(!ghelp.contains("\n    cd "));
+    assert!(!ghelp.contains("\n    jobs "));
+
+    // MCP-only flags do not leak into CLI help and are rejected by CLI parser
+    let edit_help = format_command_help(&CMD_EDIT);
+    assert!(!edit_help.contains("--edits"), "CLI edit help must not leak --edits:\n{}", edit_help);
+    assert!(!edit_help.contains("--diff"), "CLI edit help must not leak --diff:\n{}", edit_help);
+    assert!(edit_help.contains("--stat") && edit_help.contains("--unescape"));
+    let err_edits = CMD_EDIT.parse(&["--edits".into(), "[]".into(), "a.rs".into()]).unwrap_err();
+    assert!(err_edits.message.contains("unknown flag '--edits'"), "got: {}", err_edits.message);
+    let err_diff = CMD_EDIT.parse(&["--diff".into(), "a.rs".into()]).unwrap_err();
+    assert!(err_diff.message.contains("unknown flag '--diff'"), "got: {}", err_diff.message);
+
+    let run_help = format_command_help(&CMD_RUN);
+    assert!(!run_help.contains("--background") && !run_help.contains("--wait-sec"));
+
+    // Shell-only flags cannot be exposed via mcp_prop_from_flag
+    assert!(std::panic::catch_unwind(|| mcp_prop_from_flag(GLOBAL_FLAGS, "--from-json", None)).is_err());
+    assert!(std::panic::catch_unwind(|| mcp_prop_from_flag(CMD_EDIT.flags, "--unescape", None)).is_err());
+    assert!(std::panic::catch_unwind(|| mcp_prop_from_flag(CMD_EDIT.flags, "--stat", None)).is_err());
+
+    // MCP-only flags derive cleanly in mcp_prop_from_flag
+    let edits_prop = mcp_prop_from_flag(CMD_EDIT.flags, "--edits", None);
+    assert_eq!(edits_prop["type"], "array");
+    let diff_prop = mcp_prop_from_flag(CMD_EDIT.flags, "--diff", None);
+    assert_eq!(diff_prop["type"], "boolean");
+
+    // 2. edit_file_batch_replace: atomic multi-edit with CRLF preservation + atomic rollback on failure
+    let dir = temp_dir("batch_edit");
+    let file_path = dir.join("sample.rs");
+    let orig_content = "const A: i32 = 1;\r\nconst B: i32 = 2;\r\nconst C: i32 = 3;\r\nconst D: i32 = 4;\r\n";
+    fs::write(&file_path, orig_content).unwrap();
+    let ctx = ctx_for(&dir);
+
+    // Atomic failure: 1st edit matches, 2nd fails -> file untouched on disk, details include edit_index + sha256 + nearby
+    let fail_edits = [
+        ReplaceEdit { old_text: "const A: i32 = 1;", new_text: "const A: i32 = 10;", replace_all: false },
+        ReplaceEdit { old_text: "const C: i32 = 999;", new_text: "const C: i32 = 30;", replace_all: false },
+    ];
+    let err = edit_file_batch_replace(&ctx, "sample.rs", &fail_edits, None, false, false).unwrap_err();
+    assert_eq!(err.code, "NOT_FOUND");
+    assert!(err.message.contains("edits[1]"), "expected edits[1] in error: {}", err.message);
+    let details = err.details.as_ref().expect("expected error details");
+    assert_eq!(details["edit_index"], 1);
+    assert!(details["sha256"].as_str().is_some_and(|s| s.len() == 64), "expected current file sha256 on failure: {}", details);
+    assert_eq!(fs::read_to_string(&file_path).unwrap(), orig_content, "file must remain untouched on atomic failure");
+
+    // Atomic success: 2 edits succeed, CRLF preserved, compact summary omits sha256
+    let ok_edits = [
+        ReplaceEdit { old_text: "const A: i32 = 1;", new_text: "const A: i32 = 10;", replace_all: false },
+        ReplaceEdit { old_text: "const D: i32 = 4;", new_text: "const D: i32 = 40;", replace_all: false },
+    ];
+    let val = edit_file_batch_replace(&ctx, "sample.rs", &ok_edits, None, false, false).unwrap();
+    assert_eq!(val["changed"], true);
+    let after = fs::read_to_string(&file_path).unwrap();
+    assert_eq!(after, "const A: i32 = 10;\r\nconst B: i32 = 2;\r\nconst C: i32 = 3;\r\nconst D: i32 = 40;\r\n");
+    let summary = format_edit_compact_summary("sample.rs", &val);
+    assert!(summary.starts_with("OK sample.rs (+2 -2 @ L1"), "got summary: {}", summary);
+    assert!(!summary.contains("sha256"), "compact summary must not contain sha256: {}", summary);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -6,6 +6,18 @@ use std::str::FromStr;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnknownFlagMode { Reject, Positional, Ignore }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceMode {
+    Both,
+    Shell,
+    Mcp,
+}
+
+impl SurfaceMode {
+    pub const fn supports_shell(self) -> bool { matches!(self, Self::Both | Self::Shell) }
+    pub const fn supports_mcp(self) -> bool { matches!(self, Self::Both | Self::Mcp) }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct FlagDef {
     pub names: &'static [&'static str],
@@ -13,16 +25,18 @@ pub struct FlagDef {
     pub value: Option<&'static str>,
     pub default: Option<&'static str>,
     pub help: &'static str,
+    pub surface: SurfaceMode,
 }
 
 impl FlagDef {
     pub const fn switch(names: &'static [&'static str], help: &'static str) -> Self {
-        Self { names, hidden_aliases: &[], value: None, default: None, help }
+        Self { names, hidden_aliases: &[], value: None, default: None, help, surface: SurfaceMode::Both }
     }
     pub const fn val(names: &'static [&'static str], value: &'static str, default: Option<&'static str>, help: &'static str) -> Self {
-        Self { names, hidden_aliases: &[], value: Some(value), default, help }
+        Self { names, hidden_aliases: &[], value: Some(value), default, help, surface: SurfaceMode::Both }
     }
     pub const fn aliases(mut self, hidden: &'static [&'static str]) -> Self { self.hidden_aliases = hidden; self }
+    pub const fn surface(mut self, surface: SurfaceMode) -> Self { self.surface = surface; self }
     pub fn canonical(&self) -> &'static str { self.names[0] }
     pub fn matches(&self, token: &str) -> bool { self.names.contains(&token) || self.hidden_aliases.contains(&token) }
     pub fn match_attached_short<'a>(&self, token: &'a str) -> Option<&'a str> {
@@ -147,6 +161,7 @@ pub struct CommandSpec {
     pub name: &'static str, pub aliases: &'static [&'static str], pub category: &'static str,
     pub summary: &'static str, pub usage: &'static str, pub flags: &'static [FlagDef],
     pub unknown_flags: UnknownFlagMode, pub examples: &'static [&'static str], pub notes: &'static str,
+    pub surface: SurfaceMode,
 }
 
 impl CommandSpec {
@@ -157,13 +172,16 @@ impl CommandSpec {
             if tok == "--" { return false; }
             if tok == "-h" || tok == "--help" { return true; }
             let flag_part = if tok.starts_with("--") { tok.split_once('=').map(|(k, _)| k).unwrap_or(tok) } else { tok };
-            if self.flags.iter().any(|f| f.matches(flag_part) && f.value.is_some() && !tok.contains('=')) { i += 2; continue; }
+            if self.flags.iter().any(|f| f.surface.supports_shell() && f.matches(flag_part) && f.value.is_some() && !tok.contains('=')) { i += 2; continue; }
             i += 1;
         }
         false
     }
 
     pub fn parse(&self, args: &[String]) -> Result<ParsedArgs, ApiError> {
+        if !self.surface.supports_shell() {
+            return Err(ApiError::usage(format!("command '{}' is only available in MCP mode", self.name)));
+        }
         let (mut parsed, mut i) = (ParsedArgs::default(), 0);
         while i < args.len() {
             let tok = args[i].as_str();
@@ -173,7 +191,7 @@ impl CommandSpec {
                 return Ok(parsed);
             }
             let (flag_part, inline_val) = if tok.starts_with("--") { tok.split_once('=').map(|(k, v)| (k, Some(v))).unwrap_or((tok, None)) } else { (tok, None) };
-            if let Some(def) = self.flags.iter().find(|f| f.matches(flag_part)) {
+            if let Some(def) = self.flags.iter().find(|f| f.surface.supports_shell() && f.matches(flag_part)) {
                 let key = def.canonical();
                 if def.value.is_some() {
                     let val = if let Some(v) = inline_val { i += 1; v.to_string() }
@@ -188,7 +206,7 @@ impl CommandSpec {
                 }
                 continue;
             }
-            if let Some((def, val)) = self.flags.iter().find_map(|f| f.match_attached_short(tok).map(|v| (f, v))) {
+            if let Some((def, val)) = self.flags.iter().filter(|f| f.surface.supports_shell()).find_map(|f| f.match_attached_short(tok).map(|v| (f, v))) {
                 parsed.values.insert(def.canonical(), val.to_string());
                 parsed.order.push(def.canonical());
                 i += 1;
@@ -199,7 +217,7 @@ impl CommandSpec {
                     UnknownFlagMode::Ignore => { i += 1; continue; }
                     UnknownFlagMode::Reject => {
                         let key = tok.split('=').next().unwrap_or(tok);
-                        if (GLOBAL_FLAGS.iter().any(|f| f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
+                        if (GLOBAL_FLAGS.iter().any(|f| f.surface.supports_shell() && f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
                             return Err(ApiError::usage(format!(
                                 "global option '{}' must precede the subcommand (e.g. `lsh {} ... {} ...`)",
                                 tok, key, self.name
@@ -226,7 +244,7 @@ impl CommandSpec {
 
 fn suggest_flag(input: &str, flags: &[FlagDef]) -> Option<&'static str> {
     let mut best: Option<(&'static str, usize)> = None;
-    for f in flags {
+    for f in flags.iter().filter(|f| f.surface.supports_shell()) {
         for &cand in f.names.iter().chain(f.hidden_aliases.iter()) {
             let d = levenshtein(input, cand);
             if d <= 2 && best.is_none_or(|(_, bd)| d < bd) {
@@ -262,10 +280,11 @@ macro_rules! vl {
 }
 macro_rules! cmd {
     ($id:ident, $name:literal, $cat:literal, $sum:literal, $usage:literal, flags: $flags:expr, examples: $ex:expr
-     $(, aliases: $al:expr)? $(, unknown: $unk:expr)? $(, notes: $notes:literal)? $(,)?) => {
+     $(, aliases: $al:expr)? $(, unknown: $unk:expr)? $(, notes: $notes:literal)? $(, surface: $surf:expr)? $(,)?) => {
         pub const $id: CommandSpec = CommandSpec {
             name: $name, aliases: cmd!(@or $($al)? ; &[]), category: $cat, summary: $sum, usage: $usage,
             flags: $flags, unknown_flags: cmd!(@or $($unk)? ; UnknownFlagMode::Reject), examples: $ex, notes: cmd!(@or $($notes)? ; ""),
+            surface: cmd!(@or $($surf)? ; SurfaceMode::Both),
         };
     };
     (@or $v:expr ; $_def:expr) => { $v };
@@ -276,24 +295,24 @@ pub const GLOBAL_FLAGS: &[FlagDef] = &[
     vl!(&["--cwd"], "<dir>", None, "Working directory"),
     sw!(&["--full"], "Bypass JS filters and 16K cap (raw output)"),
     vl!(&["--max-chars"], "<N>", Some("16384"), "Override inline output budget"),
-    sw!(&["--readonly"], "Disable mutating filesystem & shell commands"),
-    sw!(&["--json"], "Structured JSON output"),
-    sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} Unicode escapes in args & stdin (ASCII-safe transport)"),
-    sw!(&["--from-json"], "Read structured JSON invocation {\"argv\":[...],\"stdin\"?:...} from stdin"),
+    sw!(&["--readonly"], "Disable mutating filesystem & shell commands").surface(SurfaceMode::Shell),
+    sw!(&["--json"], "Structured JSON output").surface(SurfaceMode::Shell),
+    sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} Unicode escapes in args & stdin (ASCII-safe transport)").surface(SurfaceMode::Shell),
+    sw!(&["--from-json"], "Read structured JSON invocation {\"argv\":[...],\"stdin\"?:...} from stdin").surface(SurfaceMode::Shell),
     vl!(&["--shell"], "<name>", Some("auto"), "Shell (auto|pwsh|powershell|cmd|bash|sh)"),
-    vl!(&["--env"], "<KEY=VAL>", None, "Extra environment variable"),
+    vl!(&["--env"], "<KEY=VAL>", None, "Extra environment variable").surface(SurfaceMode::Shell),
     vl!(&["--timeout"], "<sec>", None, "Command timeout in seconds", &["--job-timeout", "--timeout-sec"]),
-    vl!(&["--history-dir"], "<dir>", None, "Override offline history directory"),
+    vl!(&["--history-dir"], "<dir>", None, "Override offline history directory").surface(SurfaceMode::Shell),
     vl!(&["--tail"], "<N>", None, "First-call tail N lines view"),
     vl!(&["--head"], "<N>", None, "First-call head N lines view"),
     vl!(&["--grep"], "<PAT>", None, "First-call grep view"),
-    vl!(&["--fuzzy"], "<Q>", None, "First-call fuzzy view"),
-    vl!(&["--view"], "<SPEC>", None, "View spec (tail:N|head:N|grep:PAT|fuzzy:Q)"),
-    vl!(&["-C"], "<N>", Some("1"), "Context lines for --grep / --fuzzy view"),
-    sw!(&["-i"], "Case-insensitive --grep view"),
-    sw!(&["-F"], "Fixed-string --grep view"),
-    sw!(&["-E"], "Regex --grep view"),
-    vl!(&["--view-limit"], "<N>", None, "Max matches for --grep / --fuzzy view"),
+    vl!(&["--fuzzy"], "<Q>", None, "First-call fuzzy view").surface(SurfaceMode::Shell),
+    vl!(&["--view"], "<SPEC>", None, "View spec (tail:N|head:N|grep:PAT|fuzzy:Q)").surface(SurfaceMode::Shell),
+    vl!(&["-C"], "<N>", Some("1"), "Context lines for --grep / --fuzzy view").surface(SurfaceMode::Shell),
+    sw!(&["-i"], "Case-insensitive --grep view").surface(SurfaceMode::Shell),
+    sw!(&["-F"], "Fixed-string --grep view").surface(SurfaceMode::Shell),
+    sw!(&["-E"], "Regex --grep view").surface(SurfaceMode::Shell),
+    vl!(&["--view-limit"], "<N>", None, "Max matches for --grep / --fuzzy view").surface(SurfaceMode::Shell),
 ];
 
 const HEAD_TAIL_FLAGS: &[FlagDef] = &[
@@ -314,7 +333,7 @@ cmd!(CMD_TREE, "tree", "Read", "Compact indented directory tree with file sizes"
     examples: &["lsh tree -d 2", "lsh tree --dirs-only src"]);
 
 cmd!(CMD_LS, "ls", "Read", "List directory entries with type, size, and mtime", "lsh ls [options] [path]",
-    flags: &[vl!(&["-d", "--depth"], "<N>", Some("1"), "Listing depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("500"), "Max entries"), sw!(&["-a", "--all"], "Include hidden entries", &["-la", "-al"]), sw!(&["-l"], "Long listing compatibility switch")],
+    flags: &[vl!(&["-d", "--depth"], "<N>", Some("1"), "Listing depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("500"), "Max entries"), sw!(&["-a", "--all"], "Include hidden entries", &["-la", "-al"]), sw!(&["-l"], "Long listing compatibility switch").surface(SurfaceMode::Shell)],
     examples: &["lsh ls", "lsh ls -d 2 src"]);
 
 cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "lsh find [options] [pattern] [path]",
@@ -331,7 +350,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
     flags: &[
         sw!(&["-i", "--ignore-case"], "Case-insensitive search"), sw!(&["-F", "--fixed-strings"], "Literal substring search (disable regex)"),
         sw!(&["-l", "--files-with-matches"], "Print matching file paths only"), sw!(&["-c", "--count"], "Print match count per matching file"),
-        sw!(&["-n", "--line-number"], "Include line numbers (always enabled)"),
+        sw!(&["-n", "--line-number"], "Include line numbers (always enabled)").surface(SurfaceMode::Shell),
         vl!(&["-g", "--glob"], "<PAT>", None, "Filter files by glob (e.g. \"*.rs\")"),
         vl!(&["--kind"], "<KIND>", Some("all"), "Symbol kind filter: all|def|ref or language kind/alias"),
         vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines before & after match"),
@@ -339,7 +358,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
         vl!(&["-B", "--before-context"], "<N>", Some("0"), "Context lines before match"),
         vl!(&["-m", "--limit"], "<N>", Some("200"), "Max matching lines"),
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)", &["--max-depth"]),
-        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern"),
+        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern").surface(SurfaceMode::Shell),
     ],
     examples: &["lsh grep \"fn main\" src", "lsh grep --kind fn compute src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
     notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
@@ -348,7 +367,7 @@ cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers
     flags: &[
         vl!(&["-s", "--start"], "<N>", None, "1-based start line", &["--start-line"]), vl!(&["-e", "--end"], "<N>", None, "1-based inclusive end line", &["--end-line"]),
         sw!(&["-n", "--line-numbers"], "Prefix each line with line numbers", &["--line-number"]),
-        sw!(&["--plain"], "Omit per-line numbers (default)", &["--no-line-numbers"]),
+        sw!(&["--plain"], "Omit per-line numbers (default)", &["--no-line-numbers"]).surface(SurfaceMode::Shell),
     ],
     examples: &["lsh cat src/main.rs:1-80", "lsh cat -n src/cli.rs:100-140", "lsh cat Cargo.toml src/lib.rs"],
     notes: "Supports multiple files and inline `:start-end` slices in a single call.");
@@ -364,9 +383,9 @@ cmd!(CMD_WRITE, "write", "Edit", "Atomically create or overwrite a file (from --
         vl!(&["--content"], "<TEXT>", None, "Inline file content (reads stdin if omitted)"),
         vl!(&["--eol"], "<keep|crlf|lf>", Some("keep"), "Line ending mode (keep preserves existing file EOL)"),
         vl!(&["--sha256"], "<HASH>", None, "Optimistic lock: fail if existing sha256 differs"),
-        sw!(&["--allow-empty"], "Allow writing 0 bytes when reading from empty stdin"),
+        sw!(&["--allow-empty"], "Allow writing 0 bytes when reading from empty stdin").surface(SurfaceMode::Shell),
         sw!(&["--backup"], "Save a `.bak` copy before overwriting"),
-        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in content/stdin"),
+        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in content/stdin").surface(SurfaceMode::Shell),
     ],
     examples: &["lsh write --content \"hello\\n\" notes.txt", "echo \"hi\" | lsh write notes.txt", "lsh --unescape write --content '\\u201chi\\u201d' notes.txt"],
     notes: "Reads UTF-8 from --content or stdin (pass --allow-empty for 0-byte stdin); use --unescape or `lsh --from-json` for ASCII-safe Unicode transport.");
@@ -377,13 +396,17 @@ cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line rang
         vl!(&["--old-text"], "<TEXT>", None, "Text to find (replace mode)", &["--old", "--old-str", "--old-string"]),
         vl!(&["--new-text"], "<TEXT>", None, "Replacement text (replace mode)", &["--new", "--new-str", "--new-string"]),
         sw!(&["--all", "--replace-all"], "Replace all occurrences (replace mode)"),
+        vl!(&["--edits"], "<ARRAY>", None, "Atomic batch of string replacements [{old_text, new_text, replace_all?}] (applied sequentially in memory; all must match before writing)").surface(SurfaceMode::Mcp),
         vl!(&["--start"], "<N>", None, "1-based start line (lines mode)", &["--start-line"]),
         vl!(&["--end"], "<N>", None, "1-based inclusive end line (lines mode)", &["--end-line"]),
         vl!(&["--content"], "<TEXT>", None, "Replacement lines (lines mode)", &["--text"]),
         vl!(&["--sha256"], "<HASH>", None, "Optimistic lock against current file sha256"),
-        sw!(&["--dry-run"], "Preview diff only"), sw!(&["--stat"], "Print compact change summary instead of full hunks"),
-        sw!(&["--quiet", "-q"], "Suppress diff output on success"), sw!(&["--backup"], "Save a `.bak` copy before writing"),
-        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in --old-text/--new-text/--content"),
+        sw!(&["--dry-run"], "Preview diff only"),
+        sw!(&["--diff"], "Return full unified diff on success (default false: returns compact status line; always shown when dry_run=true)").surface(SurfaceMode::Mcp),
+        sw!(&["--stat"], "Print compact change summary instead of full hunks").surface(SurfaceMode::Shell),
+        sw!(&["--quiet", "-q"], "Suppress diff output on success").surface(SurfaceMode::Shell),
+        sw!(&["--backup"], "Save a `.bak` copy before writing"),
+        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in --old-text/--new-text/--content").surface(SurfaceMode::Shell),
     ],
     examples: &["lsh edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "lsh edit --mode lines --start 10 --end 12 --content \"let x = 1;\" src/main.rs", "lsh --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
     notes: "Supports UTF-8 text files; use --unescape or `lsh --from-json` for Unicode escapes & multi-line edits.");
@@ -395,20 +418,32 @@ cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including pare
 
 cmd!(CMD_PATCH, "patch", "Edit", "Atomically validate (`git apply --check`) and apply a unified diff", "lsh patch [options] [patch-file]",
     flags: &[
-        vl!(&["-f", "--file"], "<PATH>", None, "Read unified diff from file (else stdin)"), sw!(&["--dry-run", "--check"], "Validate patch without modifying files"),
+        vl!(&["-f", "--file"], "<PATH>", None, "Read unified diff from file (else stdin)").surface(SurfaceMode::Shell),
+        sw!(&["--dry-run", "--check"], "Validate patch without modifying files"),
         sw!(&["-R", "--reverse"], "Apply patch in reverse"), sw!(&["-3", "--3way"], "Fall back to 3-way merge"),
         vl!(&["-p"], "<N>", Some("1"), "Strip N leading path components (also accepts -pN)"),
-        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in patch input"),
+        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in patch input").surface(SurfaceMode::Shell),
     ],
     examples: &["lsh patch --dry-run fix.diff", "git diff | lsh patch -R"], unknown: UnknownFlagMode::Ignore,
     notes: "Use --unescape to decode \\uXXXX / \\u{X..X} escapes in diff input.");
 
 cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --async)", "lsh batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
-    flags: &[sw!(&["--full"], "Bypass per-step JS filters and 16K cap"), vl!(&["--max-chars"], "<N>", None, "Override per-step inline character budget"), sw!(&["--json"], "Emit structured JSON step results"), sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in batch steps"), sw!(&["--async"], "Run steps concurrently", &["--parallel"])],
+    flags: &[
+        sw!(&["--full"], "Bypass per-step JS filters and 16K cap"),
+        vl!(&["--max-chars"], "<N>", None, "Override per-step inline character budget"),
+        sw!(&["--json"], "Emit structured JSON step results").surface(SurfaceMode::Shell),
+        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in batch steps").surface(SurfaceMode::Shell),
+        sw!(&["--async"], "Run steps concurrently", &["--parallel"]),
+    ],
     examples: &["lsh batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "lsh batch --async \"@run cargo fmt --check\" \"@run cargo test\""],
     notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run.");
 
-cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "lsh [global-options] run <command...>\n  lsh [global-options] <any-shell-command...>", flags: &[], examples: &["lsh cargo test", "lsh --grep error cargo build", "lsh --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");
+cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "lsh [global-options] run <command...>\n  lsh [global-options] <any-shell-command...>",
+    flags: &[
+        sw!(&["--background"], "Run asynchronously in background and return a job_id immediately (poll via lsh_meta action='jobs')").surface(SurfaceMode::Mcp),
+        vl!(&["--wait-sec"], "<sec>", None, "Wait up to N seconds (0-30); if still running, detach to background and return job_id").surface(SurfaceMode::Mcp),
+    ],
+    examples: &["lsh cargo test", "lsh --grep error cargo build", "lsh --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");
 
 cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by history_id", "lsh history <list|tail|head|grep|cat|full> [options] [history_id]",
     flags: &[
@@ -416,23 +451,36 @@ cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by his
         vl!(&["-s", "--start"], "<N>", Some("1"), "1-based start line (cat)"), vl!(&["-e", "--end"], "<N>", None, "1-based inclusive end line (cat)"),
         vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines (grep)"), vl!(&["-m"], "<N>", Some("100"), "Max matches (grep)"),
         sw!(&["-i", "--ignore-case"], "Case-insensitive search (grep)"), sw!(&["-F", "--fixed-strings"], "Literal search (grep)"),
-        sw!(&["-E", "--regex"], "Regex search (grep)"), sw!(&["--line-numbers"], "Prefix each line with line numbers (tail/head/cat/full)"),
-        sw!(&["--full"], "Verbatim output without chunk headers (full)"),
+        sw!(&["-E", "--regex"], "Regex search (grep)"),
+        sw!(&["--line-numbers"], "Prefix each line with line numbers (tail/head/cat/full)").surface(SurfaceMode::Shell),
+        sw!(&["--full"], "Verbatim output without chunk headers (full)").surface(SurfaceMode::Shell),
     ],
     examples: &["lsh history list -n 10", "lsh history grep -i error <history_id>", "lsh history cat -s 100 -e 160 <history_id>"],
     notes: "Passing a bare `<history_id>` defaults to `tail 80`.");
 
 cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over recent days", "lsh stats [options]",
-    flags: &[vl!(&["-d", "--days"], "<N>", Some("7"), "Lookback window in days"), sw!(&["--json"], "Emit JSON statistics")],
+    flags: &[vl!(&["-d", "--days"], "<N>", Some("7"), "Lookback window in days"), sw!(&["--json"], "Emit JSON statistics").surface(SurfaceMode::Shell)],
     examples: &["lsh stats", "lsh stats -d 30", "lsh stats --json"], unknown: UnknownFlagMode::Ignore);
 
 cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.lsh/feedback.jsonl", "lsh feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["lsh feedback \"cargo.js hid panic backtrace\""], unknown: UnknownFlagMode::Positional);
+
+cmd!(CMD_CD, "cd", "Meta", "Set session working directory (MCP lsh_meta action='cd')", "lsh_meta(action=\"cd\", cwd=\"...\")",
+    flags: &[], examples: &[], surface: SurfaceMode::Mcp);
+
+cmd!(CMD_JOBS, "jobs", "Meta", "Manage background jobs (MCP lsh_meta action='jobs')", "lsh_meta(action=\"jobs\", job_action=\"list|status|kill\", job_id=\"...\", wait_sec=N)",
+    flags: &[
+        vl!(&["--job-id"], "<ID>", None, "Background job ID (when action='jobs')").surface(SurfaceMode::Mcp),
+        vl!(&["--job-action"], "<list|status|kill>", None, "Job operation (default 'status' when job_id is given, else 'list')").surface(SurfaceMode::Mcp),
+        vl!(&["--wait-sec"], "<sec>", None, "Long-poll wait seconds for job completion (0-30)").surface(SurfaceMode::Mcp),
+    ],
+    examples: &[], surface: SurfaceMode::Mcp);
 
 cmd!(CMD_INIT, "init", "Meta", "Print agent rules & MCP setup commands (and install example.js filter)", "lsh init [--dry-run]",
     flags: &[sw!(&["--dry-run"], "Print setup guide only")],
     examples: &["lsh init", "lsh init --dry-run", "lsh --json init"],
     unknown: UnknownFlagMode::Ignore,
-    notes: "Print-only setup guide: copy & paste the rules and MCP snippet to your Agent.");
+    notes: "Print-only setup guide: copy & paste the rules and MCP snippet to your Agent.",
+    surface: SurfaceMode::Shell);
 
 cmd!(CMD_FILTER, "filter", "Meta", "Test or install custom QuickJS output filter scripts", "lsh filter test <script.js> [options]\n  lsh filter install <script.js> [--local]",
     flags: &[
@@ -441,7 +489,8 @@ cmd!(CMD_FILTER, "filter", "Meta", "Test or install custom QuickJS output filter
         sw!(&["--local"], "Install into ./.lsh/filters/ instead of ~/.lsh/filters/ (filter install)"),
     ],
     examples: &["lsh filter test mytool.js --cmd \"mytool build\" -i sample.log", "lsh filter install mytool.js --local"],
-    unknown: UnknownFlagMode::Ignore, notes: "Filter priority: .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded.");
+    unknown: UnknownFlagMode::Ignore, notes: "Filter priority: .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded.",
+    surface: SurfaceMode::Shell);
 
 cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage OAuth clients",
     "lsh mcp [options]\n  lsh mcp --http <addr> [options]\n  lsh mcp clients <list|revoke <id|all>> [--store <path>]",
@@ -461,22 +510,26 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
         sw!(&["--no-repl"], "Disable interactive stdin REPL in HTTP mode"),
     ],
     examples: &["lsh mcp --root C:\\work\\repo", "lsh mcp --http 127.0.0.1:8787 --oauth", "lsh mcp clients list"], unknown: UnknownFlagMode::Ignore,
-    notes: "Pass `cwd` (absolute or relative to --root) on tool calls when working in a subdirectory of --root.");
+    notes: "Pass `cwd` (absolute or relative to --root) on tool calls when working in a subdirectory of --root.",
+    surface: SurfaceMode::Shell);
 
-cmd!(CMD_AGENT_GUIDE, "agent-guide", "Meta", "Print the embedded evergreen AGENT_USAGE.md guide", "lsh agent-guide", flags: &[], examples: &["lsh agent-guide"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_AGENT_GUIDE, "agent-guide", "Meta", "Print the embedded evergreen AGENT_USAGE.md guide", "lsh agent-guide", flags: &[], examples: &["lsh agent-guide"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
 cmd!(CMD_STATUS, "status", "Meta", "Show lsh health status and host environment info", "lsh status", flags: &[], examples: &["lsh status", "lsh --json health"], aliases: &["health"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_VERSION, "version", "Meta", "Print lsh version and edition (http / stdio)", "lsh version | lsh --version", flags: &[], examples: &["lsh --version", "lsh --json version"], aliases: &["-v", "--version"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "lsh help [command]\n  lsh <command> --help", flags: &[], examples: &["lsh --help", "lsh help init", "lsh grep --help"], aliases: &["-h", "--help"], unknown: UnknownFlagMode::Positional);
+cmd!(CMD_VERSION, "version", "Meta", "Print lsh version and edition (http / stdio)", "lsh version | lsh --version", flags: &[], examples: &["lsh --version", "lsh --json version"], aliases: &["-v", "--version"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
+cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "lsh help [command]\n  lsh <command> --help", flags: &[], examples: &["lsh --help", "lsh help init", "lsh grep --help"], aliases: &["-h", "--help"], unknown: UnknownFlagMode::Positional, surface: SurfaceMode::Shell);
 
 pub const COMMANDS: &[&CommandSpec] = &[
     &CMD_CTX, &CMD_MAP, &CMD_TREE, &CMD_LS, &CMD_FIND, &CMD_GREP, &CMD_CAT, &CMD_HEAD, &CMD_TAIL,
     &CMD_STAT, &CMD_WHICH, &CMD_SYSINFO, &CMD_WRITE, &CMD_EDIT, &CMD_RM, &CMD_CP, &CMD_MV, &CMD_MKDIR,
-    &CMD_PATCH, &CMD_BATCH, &CMD_RUN, &CMD_HISTORY, &CMD_STATS, &CMD_FEEDBACK, &CMD_INIT,
-    &CMD_FILTER, &CMD_MCP, &CMD_AGENT_GUIDE, &CMD_STATUS, &CMD_VERSION, &CMD_HELP,
+    &CMD_PATCH, &CMD_BATCH, &CMD_RUN, &CMD_HISTORY, &CMD_STATS, &CMD_FEEDBACK, &CMD_CD, &CMD_JOBS,
+    &CMD_INIT, &CMD_FILTER, &CMD_MCP, &CMD_AGENT_GUIDE, &CMD_STATUS, &CMD_VERSION, &CMD_HELP,
 ];
 
 pub fn find_command(name: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().copied().find(|s| s.name.eq_ignore_ascii_case(name) || s.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+    COMMANDS.iter().copied().find(|s| {
+        s.surface.supports_shell()
+            && (s.name.eq_ignore_ascii_case(name) || s.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+    })
 }
 
 pub fn is_help_flag(args: &[String]) -> bool {
@@ -485,10 +538,11 @@ pub fn is_help_flag(args: &[String]) -> bool {
 }
 
 fn format_flag_table(flags: &[FlagDef]) -> String {
-    let labels: Vec<String> = flags.iter().map(|f| f.format_label()).collect();
+    let shell_flags: Vec<&FlagDef> = flags.iter().filter(|f| f.surface.supports_shell()).collect();
+    let labels: Vec<String> = shell_flags.iter().map(|f| f.format_label()).collect();
     let w = labels.iter().map(|l| l.len()).max().unwrap_or(0).clamp(12, 34);
     let mut out = String::new();
-    for (flag, label) in flags.iter().zip(&labels) {
+    for (flag, label) in shell_flags.iter().zip(&labels) {
         match flag.default {
             Some(def) => out.push_str(&format!("  {:<w$}  {} (default: {})\n", label, flag.help, def, w = w)),
             None => out.push_str(&format!("  {:<w$}  {}\n", label, flag.help, w = w)),
@@ -505,7 +559,7 @@ pub fn format_global_help() -> String {
     out.push_str("\nBuilt-in Commands (run `lsh <command> --help` for options & examples):\n");
     for cat in ["Read", "Edit", "Exec", "Meta"] {
         out.push_str(&format!("\n  [{}]\n", cat));
-        for s in COMMANDS.iter().copied().filter(|s| s.category == cat) {
+        for s in COMMANDS.iter().copied().filter(|s| s.surface.supports_shell() && s.category == cat) {
             let lbl = if s.aliases.is_empty() { s.name.to_string() } else { format!("{} ({})", s.name, s.aliases.join(", ")) };
             out.push_str(&format!("    {:<20} {}\n", lbl, s.summary));
         }
@@ -518,7 +572,9 @@ pub fn format_command_help(spec: &CommandSpec) -> String {
     let mut out = format!("lsh {} — {}\n", spec.name, spec.summary);
     if !spec.aliases.is_empty() { out.push_str(&format!("Aliases: {}\n", spec.aliases.join(", "))); }
     out.push_str(&format!("\nUsage:\n  {}\n", spec.usage));
-    if !spec.flags.is_empty() { out.push_str(&format!("\nOptions:\n{}", format_flag_table(spec.flags))); }
+    if spec.flags.iter().any(|f| f.surface.supports_shell()) {
+        out.push_str(&format!("\nOptions:\n{}", format_flag_table(spec.flags)));
+    }
     if !spec.notes.is_empty() { out.push_str(&format!("\nNotes:\n{}\n", spec.notes)); }
     if !spec.examples.is_empty() {
         out.push_str("\nExamples:\n");
@@ -527,16 +583,22 @@ pub fn format_command_help(spec: &CommandSpec) -> String {
     out
 }
 
-/// Derive a single MCP JSON Schema property directly from a CLI `FlagDef` in `args.rs`
+/// Derive a single MCP JSON Schema property directly from a `FlagDef` in `args.rs`
 /// so CLI help and MCP `tools/list` share one single source of truth.
 pub fn mcp_prop_from_flag(flags: &[FlagDef], flag_name: &str, scope: Option<&str>) -> serde_json::Value {
     let flag = flags
         .iter()
         .find(|f| f.matches(flag_name))
         .unwrap_or_else(|| panic!("unknown CLI flag '{}' referenced by MCP schema", flag_name));
+    assert!(
+        flag.surface.supports_mcp(),
+        "Shell-only flag '{}' cannot be exposed in MCP schema",
+        flag_name
+    );
     let mut obj = serde_json::Map::new();
     let ty = match flag.value {
         None => "boolean",
+        Some("<ARRAY>") => "array",
         Some(v) if matches!(v, "<N>" | "<sec>" | "<secs>" | "<rpm>") => "integer",
         Some(_) => "string",
     };
@@ -565,4 +627,13 @@ pub fn mcp_prop_from_flag(flags: &[FlagDef], flag_name: &str, scope: Option<&str
     }
     obj.insert("description".into(), serde_json::Value::String(desc));
     serde_json::Value::Object(obj)
+}
+
+/// Derive an array MCP JSON Schema property from a `FlagDef` and attach its `items` schema.
+pub fn mcp_array_prop_from_flag(flags: &[FlagDef], flag_name: &str, scope: Option<&str>, items: serde_json::Value) -> serde_json::Value {
+    let mut prop = mcp_prop_from_flag(flags, flag_name, scope);
+    if let Some(obj) = prop.as_object_mut() {
+        obj.insert("items".into(), items);
+    }
+    prop
 }

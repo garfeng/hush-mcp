@@ -84,6 +84,9 @@ pub fn format_edit_nearby_context(err: &ApiError) -> String {
             }
         }
     }
+    if let Some(sha) = details.get("sha256").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("sha256: {}\n", sha));
+    }
     if let Some(hint) = details.get("hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         out.push_str(&format!("hint: {}\n", hint));
     }

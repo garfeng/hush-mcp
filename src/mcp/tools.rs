@@ -3,9 +3,11 @@ use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::{format_edit_nearby_context, ApiError};
 use crate::fs_ops::{
-    copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, format_write_summary, grep_search, list_dir,
-    mkdir_path, move_path, normalize_write_eol, read_file_lines, read_text_file_bounded, stat_path,
-    sysinfo, tree_dir_opts, write_file_atomic, GrepOptions, DEFAULT_WALK_DEPTH,
+    copy_path, delete_path, edit_file_batch_replace, edit_file_lines, edit_file_replace,
+    find_files, format_edit_compact_summary, format_write_summary, grep_search, list_dir,
+    mkdir_path, move_path, normalize_write_eol, read_file_lines, read_text_file_bounded,
+    stat_path, sysinfo, tree_dir_opts, write_file_atomic, GrepOptions, ReplaceEdit,
+    DEFAULT_WALK_DEPTH,
 };
 use crate::history::run_history_command;
 use crate::jobs::{JobManager, JobSnapshot};
@@ -176,6 +178,17 @@ struct FsArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
+struct EditItem {
+    #[serde(alias = "old", alias = "old_str", alias = "old_string")]
+    old_text: String,
+    #[serde(alias = "new", alias = "new_str", alias = "new_string")]
+    new_text: String,
+    #[serde(alias = "all")]
+    replace_all: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
 struct EditArgs {
     #[serde(alias = "file_path", alias = "file")]
     path: String,
@@ -186,6 +199,7 @@ struct EditArgs {
     new_text: Option<String>,
     #[serde(alias = "all")]
     replace_all: bool,
+    edits: Option<Vec<EditItem>>,
     #[serde(alias = "start_line")]
     start: Option<usize>,
     #[serde(alias = "end_line")]
@@ -196,6 +210,7 @@ struct EditArgs {
     cwd: Option<String>,
     sha256: Option<String>,
     dry_run: bool,
+    diff: bool,
     backup: bool,
 }
 
@@ -357,9 +372,9 @@ impl McpToolRuntime {
 
     pub fn list_tools(&self, principal: Option<&AuthPrincipal>) -> Value {
         use crate::args::{
-            mcp_prop_from_flag as pf, CMD_BATCH, CMD_CAT, CMD_CTX, CMD_EDIT, CMD_FEEDBACK,
-            CMD_FIND, CMD_GREP, CMD_HEAD, CMD_HISTORY, CMD_MAP, CMD_PATCH, CMD_RUN, CMD_STATS,
-            CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
+            mcp_array_prop_from_flag as pfa, mcp_prop_from_flag as pf, CMD_BATCH, CMD_CAT,
+            CMD_CTX, CMD_EDIT, CMD_FEEDBACK, CMD_FIND, CMD_GREP, CMD_HEAD, CMD_HISTORY, CMD_JOBS,
+            CMD_MAP, CMD_PATCH, CMD_RUN, CMD_STATS, CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
         };
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
         let root_str = self.workspace_root.display().to_string();
@@ -418,9 +433,9 @@ impl McpToolRuntime {
             tool_def("lsh_meta", "Inspect lsh status, set session cwd ('cd'), manage background jobs ('jobs'), view stats/archived history, or record feedback.", json!({
                 "action": { "type": "string", "enum": ["status", "cd", "jobs", "stats", "history", "feedback"], "description": "Meta action (default 'status'; use 'cd' for session cwd, 'jobs' for background jobs)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "job_id": { "type": "string", "description": "Background job ID (when action='jobs')" },
-                "job_action": { "type": "string", "enum": ["list", "status", "kill"], "description": "Job operation (default 'status' when job_id is given, else 'list')" },
-                "wait_sec": { "type": "integer", "description": "Long-poll wait seconds for job completion (0-30)" },
+                "job_id": pf(CMD_JOBS.flags, "--job-id", None),
+                "job_action": pf(CMD_JOBS.flags, "--job-action", None),
+                "wait_sec": pf(CMD_JOBS.flags, "--wait-sec", None),
                 "days": pf(CMD_STATS.flags, "--days", Some("stats")),
                 "message": { "type": "string", "description": CMD_FEEDBACK.summary },
                 "history_action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action (when action='history', default 'list')" },
@@ -439,10 +454,19 @@ impl McpToolRuntime {
             let edit_desc = format!("{} Or create/overwrite via mode='write' (mode auto-inferred from args).", CMD_EDIT.summary);
             tools.push(tool_def("lsh_edit", &edit_desc, json!({
                 "path": { "type": "string", "description": "Target file path within workspace root" },
-                "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old_text->replace, start->lines, content->write)" },
+                "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old_text/edits->replace, start->lines, content->write)" },
                 "old_text": pf(CMD_EDIT.flags, "--old-text", None),
                 "new_text": pf(CMD_EDIT.flags, "--new-text", None),
                 "replace_all": pf(CMD_EDIT.flags, "--replace-all", None),
+                "edits": pfa(CMD_EDIT.flags, "--edits", None, json!({
+                    "type": "object",
+                    "properties": {
+                        "old_text": pf(CMD_EDIT.flags, "--old-text", None),
+                        "new_text": pf(CMD_EDIT.flags, "--new-text", None),
+                        "replace_all": pf(CMD_EDIT.flags, "--replace-all", None)
+                    },
+                    "required": ["old_text", "new_text"]
+                })),
                 "start": pf(CMD_EDIT.flags, "--start", None),
                 "end": pf(CMD_EDIT.flags, "--end", None),
                 "content": pf(CMD_EDIT.flags, "--content", Some("write/lines")),
@@ -450,6 +474,7 @@ impl McpToolRuntime {
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "sha256": pf(CMD_EDIT.flags, "--sha256", None),
                 "dry_run": pf(CMD_EDIT.flags, "--dry-run", None),
+                "diff": pf(CMD_EDIT.flags, "--diff", None),
                 "backup": pf(CMD_EDIT.flags, "--backup", None)
             }), &["path"], "Edit or Write Single File", false, true, false, false));
             tools.push(tool_def("lsh_patch", CMD_PATCH.summary, json!({
@@ -479,8 +504,8 @@ impl McpToolRuntime {
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "shell": pf(GLOBAL_FLAGS, "--shell", None),
                 "timeout": pf(GLOBAL_FLAGS, "--timeout", None),
-                "background": { "type": "boolean", "description": "Run asynchronously in background and return a job_id immediately (poll via lsh_meta action='jobs')" },
-                "wait_sec": { "type": "integer", "description": "Wait up to N seconds (0-30); if still running, detach to background and return job_id" },
+                "background": pf(CMD_RUN.flags, "--background", None),
+                "wait_sec": pf(CMD_RUN.flags, "--wait-sec", None),
                 "full": pf(GLOBAL_FLAGS, "--full", None),
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None),
                 "tail": pf(GLOBAL_FLAGS, "--tail", None),
@@ -773,7 +798,7 @@ impl McpToolRuntime {
         ctx.resolve_cwd()?;
         let inferred = if let Some(m) = a.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             m.to_ascii_lowercase()
-        } else if a.old_text.is_some() {
+        } else if a.edits.is_some() || a.old_text.is_some() {
             "replace".into()
         } else if a.start.is_some() || a.end.is_some() {
             "lines".into()
@@ -791,11 +816,28 @@ impl McpToolRuntime {
             record_stat_ext("lsh_edit", out.len(), out.len(), "lsh_edit", 0, "mcp", 0);
             return Ok((out, Some(0)));
         }
+        if a.edits.is_some() && (a.old_text.is_some() || a.new_text.is_some()) {
+            return Err(ApiError::new("INVALID_ARGUMENT", "cannot specify both 'edits' and 'old_text'/'new_text'"));
+        }
         let val = match inferred.as_str() {
-            "replace" => edit_file_replace(
-                &ctx, &a.path, a.old_text.as_deref().unwrap_or(""), a.new_text.as_deref().unwrap_or(""),
-                a.replace_all, a.sha256.as_deref(), a.dry_run, a.backup,
-            )?,
+            "replace" => {
+                if let Some(items) = &a.edits {
+                    let batch: Vec<ReplaceEdit<'_>> = items
+                        .iter()
+                        .map(|it| ReplaceEdit {
+                            old_text: it.old_text.as_str(),
+                            new_text: it.new_text.as_str(),
+                            replace_all: it.replace_all,
+                        })
+                        .collect();
+                    edit_file_batch_replace(&ctx, &a.path, &batch, a.sha256.as_deref(), a.dry_run, a.backup)?
+                } else {
+                    edit_file_replace(
+                        &ctx, &a.path, a.old_text.as_deref().unwrap_or(""), a.new_text.as_deref().unwrap_or(""),
+                        a.replace_all, a.sha256.as_deref(), a.dry_run, a.backup,
+                    )?
+                }
+            }
             "lines" => edit_file_lines(
                 &ctx, &a.path, a.start.unwrap_or(0), a.end.unwrap_or(0),
                 a.content.as_deref().unwrap_or(""), a.sha256.as_deref(), a.dry_run, a.backup,
@@ -803,13 +845,17 @@ impl McpToolRuntime {
             _ => return Err(ApiError::new("INVALID_ARGUMENT", "mode must be 'replace', 'lines', or 'write'")),
         };
         let mut out = String::new();
-        let diff = val["diff"].as_str().unwrap_or("");
-        if !diff.is_empty() {
-            out.push_str(&format!("--- a/{}\n+++ b/{}\n{}", target_disp, target_disp, diff));
+        if a.diff || a.dry_run {
+            let diff = val["diff"].as_str().unwrap_or("");
+            if !diff.is_empty() {
+                out.push_str(&format!("--- a/{}\n+++ b/{}\n{}", target_disp, target_disp, diff));
+            } else {
+                out.push_str(&format!("{}: no changes\n", target_disp));
+            }
+            if val["dry_run"].as_bool() == Some(true) { out.push_str("dry_run=true (no file written)\n"); }
         } else {
-            out.push_str(&format!("{}: no changes\n", target_disp));
+            out.push_str(&format_edit_compact_summary(&target_disp, &val));
         }
-        if val["dry_run"].as_bool() == Some(true) { out.push_str("dry_run=true (no file written)\n"); }
         let edit_files = val["path"].as_str().filter(|s| !s.is_empty()).map(|s| vec![s.to_string()]).unwrap_or_default();
         let edit_op = if val["dry_run"].as_bool() == Some(true) { "" } else { "edit" };
         record_stat_full("lsh_edit", out.len(), out.len(), "lsh_edit", 0, "mcp", 0, edit_op, edit_files);
