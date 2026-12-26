@@ -426,7 +426,17 @@ pub fn write_file_atomic(ctx: &ExecContext, raw_path: &str, content: &str, expec
     }
     create_backup_if_requested(ctx, &path, backup)?;
     write_bytes_atomic(&path, content.as_bytes(), false)?;
-    Ok(json!({ "path": path.display().to_string(), "bytes": content.len(), "sha256": sha256_hex(content.as_bytes()) }))
+    let line_count = split_normalized_lines(&normalize_lines(content)).len();
+    Ok(json!({ "path": path.display().to_string(), "bytes": content.len(), "lines": line_count, "sha256": sha256_hex(content.as_bytes()) }))
+}
+
+pub fn format_write_summary(display_path: &str, val: &Value) -> String {
+    format!(
+        "wrote {} ({} bytes, {} lines)\n",
+        display_path,
+        val["bytes"].as_u64().unwrap_or(0),
+        val["lines"].as_u64().unwrap_or(0)
+    )
 }
 
 fn detect_line_ending(s: &str) -> &'static str { if s.contains("\r\n") { "\r\n" } else { "\n" } }
