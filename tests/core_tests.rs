@@ -2038,5 +2038,39 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let st_t = st_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(st_t.starts_with("@@ status @@"), "got: {}", st_t);
 
+    // 9. MCP history missing args return MCP-native usage error (no CLI `usage: lsh history ...`)
+    let hg_err = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": "lsh_meta", "arguments": { "action": "history", "history_action": "grep" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(hg_err["result"]["isError"], true);
+    let hg_t = hg_err["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(hg_t.contains("history grep requires 'pattern' and 'history_id'"), "got: {}", hg_t);
+    assert!(!hg_t.contains("usage: lsh history"), "got: {}", hg_t);
+
+    // 10. MCP process_output does not emit CLI view-flag position hint
+    let mcp_den = lsh::denoise::process_output(lsh::denoise::OutputRequest {
+        command: "git status --full",
+        stdout: "",
+        stderr: "error: unknown option `full'",
+        cwd: &dir.display().to_string(),
+        exit_code: 129,
+        duration_ms: 5,
+        builtin: false,
+        opts: &mcp_ctx.opts,
+        source_tag: "mcp",
+        record_stats: false,
+    });
+    assert!(!mcp_den.text.contains("lsh view flags must come before"), "got: {}", mcp_den.text);
+
     let _ = fs::remove_dir_all(&dir);
 }

@@ -263,7 +263,7 @@ fn run_batch_shell_step(ctx: &ExecContext, idx: usize, s: BatchStep, cancel: Opt
     res.output = processed.text;
     if !res.ok && is_windows_find_exe_collision(&command_text, &raw_stdout, &raw_stderr) {
         if !res.output.is_empty() && !res.output.ends_with('\n') { res.output.push('\n'); }
-        res.output.push_str("hint: in lsh_batch, use '@find ...' (or 'lsh find ...') instead of bare 'find' which invokes Windows FIND.EXE.\n");
+        res.output.push_str("hint: use '@find ...' instead of bare 'find' (Windows FIND.EXE).\n");
     }
     if !res.ok && res.output.is_empty() { res.error = format!("exit={}", exit_code); }
     res

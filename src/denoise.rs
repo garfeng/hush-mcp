@@ -147,7 +147,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
 
     let footer = format_single_footer_for(req.command, &filter_name, &history_id, raw_line_count, truncated, compressed, generic, req.opts.mcp_mode);
     if !footer.is_empty() { if !text.is_empty() { text.push('\n'); } text.push_str(&footer); }
-    if !req.builtin && !req.opts.view.active() && req.exit_code != 0 {
+    if !req.builtin && !req.opts.mcp_mode && !req.opts.view.active() && req.exit_code != 0 {
         if req.command.split_whitespace().skip(1).any(|w| matches!(w.split('=').next().unwrap_or(w), "--tail" | "--head" | "--full" | "--max-chars" | "--grep" | "--fuzzy" | "--view")) {
             if !text.is_empty() { text.push('\n'); }
             text.push_str("hint: lsh view flags must come before the wrapped command");
