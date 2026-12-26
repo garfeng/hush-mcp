@@ -566,8 +566,8 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
         "init rule card exceeded 25 lines: {}",
         card_lines
     );
-    assert!(out.contains("# lsh MCP Rules"));
-    assert!(out.contains("# lsh Agent Shell Rules"));
+    assert!(out.contains("Option A: MCP Mode"));
+    assert!(out.contains("Option B: CLI-Only Mode"));
     assert!(out.contains("\"mcpServers\""));
     assert!(out.contains("claude mcp add lsh -- lsh mcp"));
     assert!(out.contains("codex mcp add lsh -- lsh mcp"));
@@ -796,13 +796,13 @@ fn test_audit_p2_batch_flags_and_init_update() {
     assert!(!grep_out.contains("beta.txt"));
     assert!(grep_out.contains("hello NEEDLE_TOKEN world"));
 
-    // 3. lsh init is print-only: prints rules + MCP stdio config and never modifies host Agent files
-    let (init_out, init_json) = run_init(&ctx, true).unwrap();
-    assert!(init_out.contains("# lsh Agent Shell Rules"));
+    // 3. lsh init is print-only: prints AGENT_USAGE.md (MCP + CLI options) and never modifies host Agent files
+    let (init_out, _) = run_init(&ctx, true).unwrap();
+    assert!(init_out.contains("Option A: MCP Mode"));
+    assert!(init_out.contains("Option B: CLI-Only Mode"));
     assert!(init_out.contains("\"mcpServers\""));
     assert!(init_out.contains("claude mcp add lsh -- lsh mcp"));
     assert!(init_out.contains("codex mcp add lsh -- lsh mcp"));
-    assert_eq!(init_json["mcp_stdio"]["command"].as_str(), Some("lsh"));
     assert!(!dir.join("AGENTS.md").exists());
     assert!(!dir.join(".cursor/rules/lsh.mdc").exists());
 
@@ -922,8 +922,8 @@ fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
     assert_eq!(res2.filter_name, "go.js");
     assert!(res2.text.contains("CUSTOM_GO_WIN"));
 
-    // 3. AGENT_RULE_CARD is embedded from AGENT_USAGE.md and stays ultra-lean (<= 15 lines)
-    assert!(lsh::init::AGENT_RULE_CARD.lines().count() <= 15);
+    // 3. AGENT_RULE_CARD is embedded from AGENT_USAGE.md (Option A MCP + Option B CLI) and stays compact (<= 25 lines)
+    assert!(lsh::init::AGENT_RULE_CARD.lines().count() <= 25);
     assert!(lsh::init::AGENT_RULE_CARD.contains("lsh --help"));
     assert!(lsh::init::AGENT_RULE_CARD.contains("lsh help <cmd>"));
     assert!(!lsh::init::AGENT_RULE_CARD.contains("--raw"));
@@ -1234,7 +1234,7 @@ fn test_init_print_only_non_destructive_and_write_content_file() {
     let gbk_bytes = vec![0xD6u8, 0xD0, 0xCE, 0xC4, 0x0A]; // "中文\n" in GBK
     fs::write(&agents_path, &gbk_bytes).unwrap();
     let (out, json_val) = run_init(&ctx, false).unwrap();
-    assert!(out.contains("# lsh Agent Shell Rules"));
+    assert!(out.contains("# lsh Agent Setup"));
     assert!(out.contains("mcpServers"));
     assert_eq!(json_val["dry_run"].as_bool(), Some(false));
     assert_eq!(fs::read(&agents_path).unwrap(), gbk_bytes);

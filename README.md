@@ -150,27 +150,4 @@ Release scripts:
 
 ## For AI Agents: System Prompt & MCP Setup
 
-Run `lsh init` to print the latest setup guide for your AI Agent, with two standalone options:
-- **Option A — MCP Mode (Recommended)**: stdio `mcpServers` JSON (`claude mcp add lsh -- lsh mcp` / `codex mcp add lsh -- lsh mcp`) + pure-MCP rules.
-- **Option B — CLI-Only Mode**: pure-CLI rules from [AGENT_USAGE.md](AGENT_USAGE.md).
-
-Quick stdio MCP config:
-
-```json
-{
-  "mcpServers": {
-    "lsh": {
-      "command": "lsh",
-      "args": ["mcp", "--root", "<your-workspace-dir>"]
-    }
-  }
-}
-```
-
-```bash
-# Claude Code
-claude mcp add lsh -- lsh mcp
-
-# Codex CLI
-codex mcp add lsh -- lsh mcp
-```
+See [AGENT_USAGE.md](AGENT_USAGE.md) (also printed anytime by `lsh init` or `lsh agent-guide`) for both **Option A (MCP Mode)** and **Option B (CLI-Only Mode)** setup instructions.

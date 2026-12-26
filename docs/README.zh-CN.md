@@ -150,27 +150,4 @@ cargo build --release --no-default-features
 
 ## 给 AI Agent 的提示词与 MCP 配置
 
-运行 `lsh init` 即可打印最新的两套独立配置（无需手动维护多份副本）：
-- **方案 A — MCP 模式（推荐）**：stdio `mcpServers` JSON（以及 `claude mcp add` / `codex mcp add` 一行命令）+ 纯 MCP 规则。
-- **方案 B — 纯 CLI 模式**：纯命令行规则，见 [AGENT_USAGE.md](../AGENT_USAGE.md)。
-
-stdio MCP 快捷配置：
-
-```json
-{
-  "mcpServers": {
-    "lsh": {
-      "command": "lsh",
-      "args": ["mcp", "--root", "<your-workspace-dir>"]
-    }
-  }
-}
-```
-
-```bash
-# Claude Code
-claude mcp add lsh -- lsh mcp
-
-# Codex CLI
-codex mcp add lsh -- lsh mcp
-```
+完整配置指引统一维护在 [AGENT_USAGE.md](../AGENT_USAGE.md)（包含 MCP 模式与纯 CLI 模式，也可随时运行 `lsh init` 或 `lsh agent-guide` 打印）。

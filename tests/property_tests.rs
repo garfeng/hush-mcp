@@ -394,7 +394,7 @@ fn prop_init_print_only_never_modifies_workspace_files() {
             .collect();
         fs::write(&target, &raw).unwrap();
         let (out, val) = run_init(&ctx, true).unwrap();
-        assert!(out.contains("# lsh Agent Shell Rules"));
+        assert!(out.contains("# lsh Agent Setup"));
         assert!(out.contains("mcpServers"));
         assert_eq!(val["dry_run"].as_bool(), Some(true));
         assert_eq!(fs::read(&target).unwrap(), raw, "lsh init modified workspace AGENTS.md!");
