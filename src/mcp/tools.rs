@@ -531,7 +531,7 @@ impl McpToolRuntime {
                 if !already_recorded && !is_stats_query {
                     record_stat_ext(tool_name, text.len(), text.len(), tool_name, exit_code.unwrap_or(0), "mcp", 0);
                 }
-                json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                json!({ "content": [{ "type": "text", "text": text }], "isError": exit_code.is_some_and(|c| c != 0) })
             }
             Err(e) => {
                 self.audit.log(McpAuditEvent { event: "mcp_tool_denied_or_error".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, duration_ms, denied_reason: format!("{}: {}", e.code, e.message), ..Default::default() });
@@ -641,7 +641,7 @@ impl McpToolRuntime {
                         let jid = a.job_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
                             .ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "job_id is required for jobs kill"))?;
                         let snap = self.jobs.kill(jid)?;
-                        Ok((format_job_snapshot(&snap), snap.exit_code.or(Some(0))))
+                        Ok((format_job_snapshot(&snap), Some(0)))
                     }
                     other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported job_action '{}' (expected list|status|kill)", other))),
                 }

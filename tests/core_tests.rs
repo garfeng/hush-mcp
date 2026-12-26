@@ -1992,5 +1992,24 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let kill_t = kill_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(kill_t.contains("status: killed"), "got: {}", kill_t);
 
+    // 6. Non-zero exit code in lsh_run sets MCP isError=true while preserving output
+    let fail_cmd = if cfg!(windows) { "Write-Output 'boom'; exit 2" } else { "echo boom; exit 2" };
+    let fail_r = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "lsh_run", "arguments": { "command": fail_cmd } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(fail_r["result"]["isError"], true, "non-zero exit must set isError=true");
+    let fail_t = fail_r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(fail_t.contains("[exit_code=2]"), "got: {}", fail_t);
+
     let _ = fs::remove_dir_all(&dir);
 }
