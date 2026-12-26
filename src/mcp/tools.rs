@@ -250,7 +250,7 @@ impl McpToolRuntime {
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": CLI_NAME, "version": CLI_VERSION },
             "instructions": format!(
-                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject. Use lsh_explore (default: ctx) or lsh_batch for reads, lsh_edit / lsh_patch for edits, lsh_run for shell commands, and lsh_meta for status/stats/history/feedback.",
+                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject. Use lsh_batch for 2+ read/check steps, lsh_explore for a single read (default: ctx), lsh_edit for single-file edits, lsh_patch for multi-file diffs, lsh_run for shell commands, and lsh_meta for status/stats/history/feedback.",
                 root_str
             )
         })
@@ -261,17 +261,17 @@ impl McpToolRuntime {
         let root_str = self.workspace_root.display().to_string();
         let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Read-only workspace explorer (MCP root: {}; pass 'cwd' for subprojects). Default action: 'ctx' (tree + symbol map); also supports grep, find, cat, head, tail, ls, tree, map, stat.",
+            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use lsh_batch for 2+ steps). Default action: 'ctx' (tree + symbol map); also supports grep, find, cat, head, tail, ls, tree, map, stat.",
             root_str
         );
         let batch_desc = if executable {
             format!(
-                "Run multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
+                "Preferred for 2+ read/check steps in one call: multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
                 root_str
             )
         } else {
             format!(
-                "Run read-only multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
+                "Preferred for 2+ read steps in one call: read-only batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
                 root_str
             )
         };
