@@ -22,6 +22,12 @@ pub struct FeedbackRecord {
 }
 
 pub fn feedback_file_path() -> Result<PathBuf, ApiError> {
+    if let Ok(custom) = std::env::var("LSH_FEEDBACK_FILE") {
+        let t = custom.trim();
+        if !t.is_empty() {
+            return Ok(PathBuf::from(t));
+        }
+    }
     home_dir()
         .map(|h| h.join(".lsh").join("feedback.jsonl"))
         .ok_or_else(|| ApiError::internal("cannot determine home directory"))

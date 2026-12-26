@@ -88,7 +88,7 @@ lsh history grep -C 2 "error" <history_id>
 | `lsh_patch` | 多文件 Unified Diff 原子校验与应用（`git apply --check` + 应用） |
 | `lsh_fs` | 沙箱内文件与目录管理（`mkdir`、`cp`、`mv`、`rm`） |
 | `lsh_run` | 执行 Shell 命令，自动降噪过滤并归档 `history_id` |
-| `lsh_meta` | 查询服务 `status`、`stats` 统计与 `history` 历史日志 |
+| `lsh_meta` | 查询服务 `status`、`stats` 统计、`history` 历史日志或记录 `feedback` 反馈 |
 
 ### 本地 stdio 模式（默认，零网络零鉴权）
 

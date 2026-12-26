@@ -95,6 +95,8 @@ struct ExploreArgs {
 struct MetaArgs {
     action: Option<String>,
     days: Option<i64>,
+    #[serde(alias = "note", alias = "text")]
+    message: Option<String>,
     history_action: Option<String>,
     #[serde(alias = "id")]
     history_id: Option<String>,
@@ -248,7 +250,7 @@ impl McpToolRuntime {
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": CLI_NAME, "version": CLI_VERSION },
             "instructions": format!(
-                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject. Use lsh_explore (default: ctx) or lsh_batch for reads, lsh_edit / lsh_patch for edits, lsh_run for shell commands, and lsh_meta for status/stats/history.",
+                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject. Use lsh_explore (default: ctx) or lsh_batch for reads, lsh_edit / lsh_patch for edits, lsh_run for shell commands, and lsh_meta for status/stats/history/feedback.",
                 root_str
             )
         })
@@ -311,9 +313,10 @@ impl McpToolRuntime {
                 "full": { "type": "boolean", "description": "Disable inline truncation" },
                 "max_chars": { "type": "integer", "description": "Override inline character budget" }
             }), &[], "Run Batch DSL", !executable, executable, false, executable),
-            tool_def("lsh_meta", "Inspect lsh status/sysinfo, token-savings stats, or query archived command history by history_id.", json!({
-                "action": { "type": "string", "enum": ["status", "stats", "history"], "description": "Meta action (default 'status')" },
+            tool_def("lsh_meta", "Inspect lsh status, stats, archived history, or record feedback.", json!({
+                "action": { "type": "string", "enum": ["status", "stats", "history", "feedback"], "description": "Meta action (default 'status')" },
                 "days": { "type": "integer", "description": "Lookback window in days (stats, default 7)" },
+                "message": { "type": "string", "description": "Feedback note (feedback)" },
                 "history_action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action (when action='history', default 'list')" },
                 "history_id": { "type": "string", "description": "22-char base62 history ID" },
                 "pattern": { "type": "string", "description": "Search pattern for history grep" },
@@ -427,7 +430,7 @@ impl McpToolRuntime {
                 } else {
                     format!("error [{}]: {}\n{}", e.code, e.message, extra)
                 };
-                err_text.push_str("\ntip: if this error is caused by lsh itself, record feedback via: lsh feedback \"<note>\"");
+                err_text.push_str("\ntip: if this error is caused by lsh itself, record feedback via lsh_meta(action=\"feedback\", message=\"<note>\")");
                 json!({ "content": [{ "type": "text", "text": err_text }], "isError": true })
             }
         }
@@ -495,6 +498,13 @@ impl McpToolRuntime {
             "stats" => {
                 let d = a.days.unwrap_or(7);
                 Ok((run_stats(d)?.0, Some(0)))
+            }
+            "feedback" => {
+                let mut fctx = self.build_exec_context(false, None, 0, false);
+                fctx.opts.readonly = false;
+                fctx.sandbox_root = None;
+                let msg = a.message.as_deref().unwrap_or("");
+                Ok((crate::feedback::record_feedback(&fctx, msg)?.0, Some(0)))
             }
             "history" => {
                 let mut cli = vec![a.history_action.unwrap_or_else(|| "list".into())];

@@ -1274,6 +1274,18 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     ).unwrap();
     assert_eq!(meta_hist["result"]["isError"], json!(false));
 
+    let fb_path = dir.join("mcp_feedback.jsonl");
+    std::env::set_var("LSH_FEEDBACK_FILE", &fb_path);
+    let meta_fb = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 141, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "feedback", "message": "mcp feedback works" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    std::env::remove_var("LSH_FEEDBACK_FILE");
+    assert_eq!(meta_fb["result"]["isError"], json!(false));
+    assert!(meta_fb["result"]["content"][0]["text"].as_str().unwrap().contains("Feedback recorded"));
+    assert!(fs::read_to_string(&fb_path).unwrap().contains("mcp feedback works"));
+
     let b_async = handle_jsonrpc_request(
         &runtime,
         &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "lsh_batch", "arguments": { "steps": ["@run echo hi1", "@run echo hi2"], "async": true } } }),

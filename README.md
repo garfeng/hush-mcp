@@ -88,7 +88,7 @@ lsh history grep -C 2 "error" <history_id>
 | `lsh_patch` | Atomic multi-file unified diff (`git apply --check` + apply) |
 | `lsh_fs` | Sandboxed filesystem operations (`mkdir`, `cp`, `mv`, `rm`) |
 | `lsh_run` | Shell command execution with denoising, QuickJS filters, and `history_id` |
-| `lsh_meta` | Server `status`, `stats`, and `history` queries |
+| `lsh_meta` | Server `status`, `stats`, `history`, and `feedback` |
 
 ### Local stdio Mode (Default)
 
