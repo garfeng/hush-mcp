@@ -6,6 +6,16 @@
 
 ---
 
+## 一句话安装（交给你的 AI Agent 自动完成）
+
+直接把下面这句话发给你的 AI Agent（Antigravity、Claude Code、Codex、Cursor、Windsurf、Cline 等）：
+
+```text
+请帮我从 https://github.com/garfeng/lsh 安装 lsh（下载适合本机系统与架构的最新 release 或本地编译并加入 PATH），然后运行 `lsh init`，把输出的系统规则和 stdio MCP 服务器配置添加到你自己的配置中。
+```
+
+---
+
 ## 真实节省效果
 
 以下为本机真实开发 7 天的实测统计（`lsh stats -d 7`）：

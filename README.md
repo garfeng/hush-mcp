@@ -6,6 +6,16 @@ English | [简体中文](docs/README.zh-CN.md)
 
 ---
 
+## One-Line Install (Let Your AI Agent Do It)
+
+Send this sentence to your AI Agent (Antigravity, Claude Code, Codex, Cursor, Windsurf, Cline, etc.):
+
+```text
+Install `lsh` from https://github.com/garfeng/lsh (download the latest release binary for my OS/arch or build it, add it to PATH, run `lsh init`, and add the printed rules and stdio MCP server to your own config).
+```
+
+---
+
 ## Real-World Savings
 
 Measured on a real development machine over 7 days (`lsh stats -d 7`):
