@@ -1295,5 +1295,21 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     let b_txt = b_async["result"]["content"][0]["text"].as_str().unwrap();
     assert!(b_txt.contains("hi1") && b_txt.contains("hi2"));
 
+    // 10. Single-source-of-truth: MCP instructions derive from AGENT_USAGE.md & tools/list derives from args.rs
+    let info = runtime.server_info();
+    let instr = info["instructions"].as_str().unwrap();
+    assert!(instr.contains("Batch 2+ read/check steps"));
+    assert!(instr.contains("lsh_meta(action=\"feedback\""));
+    let tools_list = runtime.list_tools(None);
+    let tools_arr = tools_list["tools"].as_array().unwrap();
+    assert_eq!(tools_arr.len(), 7);
+    for t in tools_arr {
+        let props = t["inputSchema"]["properties"].as_object().unwrap();
+        for (k, v) in props {
+            assert!(v["type"].as_str().is_some(), "missing type for {}.{}", t["name"], k);
+            assert!(!v["description"].as_str().unwrap_or("").is_empty(), "empty desc for {}.{}", t["name"], k);
+        }
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

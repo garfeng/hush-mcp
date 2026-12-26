@@ -475,3 +475,43 @@ pub fn format_command_help(spec: &CommandSpec) -> String {
     }
     out
 }
+
+/// Derive a single MCP JSON Schema property directly from a CLI `FlagDef` in `args.rs`
+/// so CLI help and MCP `tools/list` share one single source of truth.
+pub fn mcp_prop_from_flag(flags: &[FlagDef], flag_name: &str, scope: Option<&str>) -> serde_json::Value {
+    let flag = flags
+        .iter()
+        .find(|f| f.matches(flag_name))
+        .unwrap_or_else(|| panic!("unknown CLI flag '{}' referenced by MCP schema", flag_name));
+    let mut obj = serde_json::Map::new();
+    let ty = match flag.value {
+        None => "boolean",
+        Some(v) if matches!(v, "<N>" | "<sec>" | "<secs>" | "<rpm>") => "integer",
+        Some(_) => "string",
+    };
+    obj.insert("type".into(), serde_json::Value::String(ty.into()));
+    if let Some(v) = flag.value {
+        if v.starts_with('<') && v.ends_with('>') && v.contains('|') && !v.contains(' ') {
+            let variants: Vec<serde_json::Value> = v[1..v.len() - 1]
+                .split('|')
+                .map(|s| serde_json::Value::String(s.into()))
+                .collect();
+            if !variants.is_empty() {
+                obj.insert("enum".into(), serde_json::Value::Array(variants));
+            }
+        }
+    }
+    let mut desc = flag.help.to_string();
+    if let Some(def) = flag.default {
+        if !desc.contains("default") {
+            desc.push_str(&format!(" (default {})", def));
+        }
+    }
+    if let Some(sc) = scope {
+        if !desc.contains(sc) {
+            desc.push_str(&format!(" [{}]", sc));
+        }
+    }
+    obj.insert("description".into(), serde_json::Value::String(desc));
+    serde_json::Value::Object(obj)
+}

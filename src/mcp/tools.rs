@@ -250,108 +250,113 @@ impl McpToolRuntime {
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": CLI_NAME, "version": CLI_VERSION },
             "instructions": format!(
-                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject. Use lsh_batch for 2+ read/check steps, lsh_explore for a single read (default: ctx), lsh_edit for single-file edits, lsh_patch for multi-file diffs, lsh_run for shell commands, and lsh_meta for status/stats/history/feedback.",
-                root_str
+                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject.\n{}",
+                root_str,
+                crate::init::mcp_rules_from_agent_usage()
             )
         })
     }
 
     pub fn list_tools(&self, principal: Option<&AuthPrincipal>) -> Value {
+        use crate::args::{
+            mcp_prop_from_flag as pf, CMD_BATCH, CMD_CAT, CMD_CTX, CMD_EDIT, CMD_FEEDBACK,
+            CMD_FIND, CMD_GREP, CMD_HEAD, CMD_HISTORY, CMD_MAP, CMD_PATCH, CMD_RUN, CMD_STATS,
+            CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
+        };
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
         let root_str = self.workspace_root.display().to_string();
         let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use lsh_batch for 2+ steps). Default action: 'ctx' (tree + symbol map); also supports grep, find, cat, head, tail, ls, tree, map, stat.",
-            root_str
+            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use lsh_batch for 2+ steps). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
+            root_str, CMD_CTX.summary
         );
-        let batch_desc = if executable {
-            format!(
-                "Preferred for 2+ read/check steps in one call: multi-step batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
-                root_str
-            )
+        let batch_ops = if executable {
+            "@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run"
         } else {
-            format!(
-                "Preferred for 2+ read steps in one call: read-only batch DSL (@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history) with 16K per-step budget (MCP root: {}; pass 'cwd' for subprojects).",
-                root_str
-            )
+            "@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history"
         };
+        let batch_desc = format!(
+            "Preferred for 2+ read/check steps: {} ({}; 16K per-step budget; MCP root: {}; pass 'cwd' for subprojects).",
+            CMD_BATCH.summary, batch_ops, root_str
+        );
         let mut tools = vec![
             tool_def("lsh_explore", &explore_desc, json!({
                 "action": { "type": "string", "enum": ["ctx", "grep", "find", "cat", "head", "tail", "ls", "tree", "map", "stat"], "description": "Explore action (default 'ctx')" },
                 "path": { "type": "string", "description": "File or directory path within workspace root (default '.')" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "pattern": { "type": "string", "description": "Search regex/literal (grep) or filename glob/substring (find)" },
-                "query": { "type": "string", "description": "Fuzzy filename query (find)" },
-                "glob": { "type": "string", "description": "File glob filter for grep (e.g. '*.rs')" },
-                "kind": { "type": "string", "enum": ["file", "dir"], "description": "Entry type filter for find" },
-                "depth": { "type": "integer", "description": "Max traversal depth (ctx/tree/ls/find/grep; default 20 for find/grep, hard cap 64)" },
-                "limit": { "type": "integer", "description": "Max results or entries (grep/find/tree/ls/ctx)" },
+                "query": pf(CMD_FIND.flags, "--fuzzy", Some("find")),
+                "glob": pf(CMD_GREP.flags, "--glob", Some("grep")),
+                "kind": { "type": "string", "enum": ["file", "dir"], "description": "Entry type filter (find)" },
+                "depth": pf(CMD_GREP.flags, "--depth", Some("ctx/tree/ls/find/grep")),
+                "limit": pf(CMD_GREP.flags, "--limit", Some("grep/find/tree/ls/ctx")),
                 "include_map": { "type": "boolean", "description": "Include code symbol skeleton map in ctx (default true)" },
-                "show_hidden": { "type": "boolean", "description": "Include hidden files/dirs (tree/ls)" },
-                "dirs_only": { "type": "boolean", "description": "Show directories only (tree)" },
-                "ignore_case": { "type": "boolean", "description": "Case-insensitive grep" },
-                "fixed": { "type": "boolean", "description": "Literal substring grep (disable regex)" },
-                "files_only": { "type": "boolean", "description": "Return matching file paths only (grep)" },
-                "count_only": { "type": "boolean", "description": "Return match count per file (grep)" },
-                "context": { "type": "integer", "description": "Context lines before & after match (grep, default 1)" },
-                "before_context": { "type": "integer", "description": "Context lines before match (grep)" },
-                "after_context": { "type": "integer", "description": "Context lines after match (grep)" },
-                "start": { "type": "integer", "description": "1-based start line (cat)" },
-                "end": { "type": "integer", "description": "1-based inclusive end line (cat)" },
-                "lines": { "type": "integer", "description": "Number of lines for head/tail (default 20)" },
-                "line_numbers": { "type": "boolean", "description": "Prefix lines with 1-based line numbers (cat/head/tail)" },
-                "max_files": { "type": "integer", "description": "Max source files to scan (map)" },
-                "max_symbols": { "type": "integer", "description": "Max symbols per file (map)" },
-                "full": { "type": "boolean", "description": "Bypass filtering and 16K truncation" },
-                "max_chars": { "type": "integer", "description": "Override inline character budget" }
+                "show_hidden": pf(CMD_TREE.flags, "--all", Some("tree/ls")),
+                "dirs_only": pf(CMD_TREE.flags, "--dirs-only", Some("tree")),
+                "ignore_case": pf(CMD_GREP.flags, "--ignore-case", Some("grep")),
+                "fixed": pf(CMD_GREP.flags, "--fixed-strings", Some("grep")),
+                "files_only": pf(CMD_GREP.flags, "--files-with-matches", Some("grep")),
+                "count_only": pf(CMD_GREP.flags, "--count", Some("grep")),
+                "context": pf(CMD_GREP.flags, "--context", Some("grep")),
+                "before_context": pf(CMD_GREP.flags, "--before-context", Some("grep")),
+                "after_context": pf(CMD_GREP.flags, "--after-context", Some("grep")),
+                "start": pf(CMD_CAT.flags, "--start", Some("cat")),
+                "end": pf(CMD_CAT.flags, "--end", Some("cat")),
+                "lines": pf(CMD_HEAD.flags, "--lines", Some("head/tail")),
+                "line_numbers": pf(CMD_CAT.flags, "--line-numbers", Some("cat/head/tail")),
+                "max_files": pf(CMD_MAP.flags, "--max-files", Some("map")),
+                "max_symbols": pf(CMD_MAP.flags, "--max-symbols", Some("map")),
+                "full": pf(GLOBAL_FLAGS, "--full", None),
+                "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
             }), &[], "Explore Workspace", true, false, true, false),
             tool_def("lsh_batch", &batch_desc, json!({
                 "script": { "type": "string", "description": "Multi-line @directive batch DSL or JSON step array" },
                 "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "async": { "type": "boolean", "description": "Run steps concurrently (filtered per step)" },
-                "full": { "type": "boolean", "description": "Disable inline truncation" },
-                "max_chars": { "type": "integer", "description": "Override inline character budget" }
+                "async": pf(CMD_BATCH.flags, "--async", None),
+                "full": pf(CMD_BATCH.flags, "--full", None),
+                "max_chars": pf(CMD_BATCH.flags, "--max-chars", None)
             }), &[], "Run Batch DSL", !executable, executable, false, executable),
             tool_def("lsh_meta", "Inspect lsh status, stats, archived history, or record feedback.", json!({
                 "action": { "type": "string", "enum": ["status", "stats", "history", "feedback"], "description": "Meta action (default 'status')" },
-                "days": { "type": "integer", "description": "Lookback window in days (stats, default 7)" },
-                "message": { "type": "string", "description": "Feedback note (feedback)" },
+                "days": pf(CMD_STATS.flags, "--days", Some("stats")),
+                "message": { "type": "string", "description": CMD_FEEDBACK.summary },
                 "history_action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action (when action='history', default 'list')" },
                 "history_id": { "type": "string", "description": "22-char base62 history ID" },
                 "pattern": { "type": "string", "description": "Search pattern for history grep" },
-                "lines": { "type": "integer", "description": "Line count for history tail/head" },
-                "start": { "type": "integer", "description": "1-based start line for history cat" },
-                "end": { "type": "integer", "description": "1-based inclusive end line for history cat" },
-                "ignore_case": { "type": "boolean", "description": "Case-insensitive history grep" },
-                "is_regex": { "type": "boolean", "description": "Regex history grep" },
-                "context": { "type": "integer", "description": "Context lines around history grep hits" },
-                "limit": { "type": "integer", "description": "Max history grep matches or list entries" }
+                "lines": pf(CMD_HISTORY.flags, "--lines", Some("history")),
+                "start": pf(CMD_HISTORY.flags, "--start", Some("history")),
+                "end": pf(CMD_HISTORY.flags, "--end", Some("history")),
+                "ignore_case": pf(CMD_HISTORY.flags, "--ignore-case", Some("history")),
+                "is_regex": pf(CMD_HISTORY.flags, "--regex", Some("history")),
+                "context": pf(CMD_HISTORY.flags, "--context", Some("history")),
+                "limit": pf(CMD_HISTORY.flags, "-m", Some("history"))
             }), &[], "Meta & History Info", true, false, true, false),
         ];
         if writable {
-            tools.push(tool_def("lsh_edit", "Create, overwrite, or edit a single UTF-8 file inside the workspace sandbox (preserves CRLF/LF; mode auto-inferred from args if omitted).", json!({
+            let edit_desc = format!("{} Or create/overwrite via mode='write' (mode auto-inferred from args).", CMD_EDIT.summary);
+            tools.push(tool_def("lsh_edit", &edit_desc, json!({
                 "path": { "type": "string", "description": "Target file path within workspace root" },
                 "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old_text->replace, start->lines, content->write)" },
-                "old_text": { "type": "string", "description": "Text to find (replace mode)" },
-                "new_text": { "type": "string", "description": "Replacement text (replace mode)" },
-                "replace_all": { "type": "boolean", "description": "Replace all occurrences (replace mode)" },
-                "start": { "type": "integer", "description": "1-based start line (lines mode)" },
-                "end": { "type": "integer", "description": "1-based inclusive end line (lines mode)" },
-                "content": { "type": "string", "description": "Full file content (write mode) or replacement lines (lines mode)" },
-                "eol": { "type": "string", "enum": ["keep", "crlf", "lf"], "description": "Line ending mode for write (default keep)" },
+                "old_text": pf(CMD_EDIT.flags, "--old-text", None),
+                "new_text": pf(CMD_EDIT.flags, "--new-text", None),
+                "replace_all": pf(CMD_EDIT.flags, "--replace-all", None),
+                "start": pf(CMD_EDIT.flags, "--start", None),
+                "end": pf(CMD_EDIT.flags, "--end", None),
+                "content": pf(CMD_EDIT.flags, "--content", Some("write/lines")),
+                "eol": pf(CMD_WRITE.flags, "--eol", Some("write")),
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "sha256": { "type": "string", "description": "Optimistic lock against current file sha256" },
-                "dry_run": { "type": "boolean", "description": "Preview diff only (replace/lines)" },
-                "backup": { "type": "boolean", "description": "Save a `.bak` copy before writing" }
+                "sha256": pf(CMD_EDIT.flags, "--sha256", None),
+                "dry_run": pf(CMD_EDIT.flags, "--dry-run", None),
+                "backup": pf(CMD_EDIT.flags, "--backup", None)
             }), &["path"], "Edit or Write Single File", false, true, false, false));
-            tools.push(tool_def("lsh_patch", "Atomically verify (`git apply --check`) and apply a multi-file unified diff inside the workspace sandbox.", json!({
+            tools.push(tool_def("lsh_patch", CMD_PATCH.summary, json!({
                 "patch": { "type": "string", "description": "Unified diff content" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "dry_run": { "type": "boolean", "description": "Validate patch only" },
-                "reverse": { "type": "boolean", "description": "Apply patch in reverse (-R)" },
-                "three_way": { "type": "boolean", "description": "Enable 3-way merge (--3way)" },
-                "strip": { "type": "integer", "description": "Strip leading path components (-pN, default 1)" }
+                "dry_run": pf(CMD_PATCH.flags, "--dry-run", None),
+                "reverse": pf(CMD_PATCH.flags, "--reverse", None),
+                "three_way": pf(CMD_PATCH.flags, "--3way", None),
+                "strip": pf(CMD_PATCH.flags, "-p", None)
             }), &["patch"], "Apply Unified Diff Patch", false, true, false, false));
             tools.push(tool_def("lsh_fs", "Manage files and directories inside the workspace sandbox: mkdir, cp, mv, rm.", json!({
                 "action": { "type": "string", "enum": ["mkdir", "cp", "mv", "rm"], "description": "Filesystem action" },
@@ -363,16 +368,16 @@ impl McpToolRuntime {
             }), &["action"], "Manage Files & Directories", false, true, false, false));
         }
         if executable {
-            tools.push(tool_def("lsh_run", "Run a shell command inside the workspace sandbox with denoising, filters, and history archiving.", json!({
+            tools.push(tool_def("lsh_run", CMD_RUN.summary, json!({
                 "command": { "type": "string", "description": "Command line to execute" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "shell": { "type": "string", "enum": ["auto", "pwsh", "powershell", "cmd", "bash", "sh"], "description": "Shell override" },
-                "timeout": { "type": "integer", "description": "Command timeout in seconds" },
-                "full": { "type": "boolean", "description": "Bypass filters and 16K truncation" },
-                "max_chars": { "type": "integer", "description": "Override inline character budget" },
-                "tail": { "type": "integer", "description": "First-call tail N lines" },
-                "head": { "type": "integer", "description": "First-call head N lines" },
-                "grep": { "type": "string", "description": "First-call grep filter" }
+                "shell": pf(GLOBAL_FLAGS, "--shell", None),
+                "timeout": pf(GLOBAL_FLAGS, "--timeout", None),
+                "full": pf(GLOBAL_FLAGS, "--full", None),
+                "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None),
+                "tail": pf(GLOBAL_FLAGS, "--tail", None),
+                "head": pf(GLOBAL_FLAGS, "--head", None),
+                "grep": pf(GLOBAL_FLAGS, "--grep", None)
             }), &[], "Run Shell Command", false, true, false, true));
         }
         json!({ "tools": tools })

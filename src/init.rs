@@ -7,6 +7,27 @@ use std::fs;
 /// Single source of truth for Agent setup (MCP + CLI), embedded directly from `AGENT_USAGE.md`.
 pub const AGENT_RULE_CARD: &str = include_str!("../AGENT_USAGE.md");
 
+/// Extract the pure-MCP rule bullets from `AGENT_USAGE.md` (Option A) so MCP `initialize.instructions`
+/// stays 100% in sync with `AGENT_USAGE.md` without duplicating prompt text.
+pub fn mcp_rules_from_agent_usage() -> String {
+    let mut in_mcp = false;
+    let mut lines = Vec::new();
+    for line in AGENT_RULE_CARD.lines() {
+        let t = line.trim();
+        if t.starts_with("## Option A:") {
+            in_mcp = true;
+            continue;
+        }
+        if in_mcp && t.starts_with("## ") {
+            break;
+        }
+        if in_mcp && t.starts_with("- ") {
+            lines.push(t);
+        }
+    }
+    lines.join("\n")
+}
+
 pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), ApiError> {
     let card_lines = AGENT_RULE_CARD.lines().count();
 
