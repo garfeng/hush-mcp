@@ -6,6 +6,23 @@ use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static STATS_LOCK: Mutex<()> = Mutex::new(());
+
+fn is_shell_stat(rec: &StatRecord) -> bool {
+    rec.filter != "builtin.js" && rec.filter != "batch" && !rec.filter.starts_with("lsh_")
+}
+
+fn byte_row(label: &str, raw: u64, out: u64) -> (Vec<String>, i64, f64) {
+    let saved = (raw as i128 - out as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+    let pct = if raw > 0 { (saved as f64 / raw as f64) * 100.0 } else { 0.0 };
+    (
+        vec![label.into(), format_bytes(raw as usize), format_bytes(out as usize), format_bytes_signed(saved), format!("{:.1}%", pct)],
+        saved,
+        pct,
+    )
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StatRecord {
@@ -40,6 +57,7 @@ pub fn record_stat_ext(command: &str, raw_bytes: usize, out_bytes: usize, filter
     let rec = StatRecord { ts: Utc::now().to_rfc3339(), command: command.chars().take(120).collect(), raw_bytes, out_bytes, filter: filter.into(), exit_code, source: source.into(), batch_steps };
     if let Ok(mut line) = serde_json::to_string(&rec) {
         line.push('\n');
+        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) { let _ = f.write_all(line.as_bytes()); }
     }
 }
@@ -72,7 +90,8 @@ fn format_md_table(headers: &[&str], rows: &[Vec<String>]) -> String {
 pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     let window_days = if days <= 0 { 7 } else { days };
     let cutoff = Utc::now() - Duration::days(window_days);
-    let (mut total_runs, mut cli_runs, mut mcp_runs, mut batch_runs, mut batch_steps, mut calls_saved, mut total_raw, mut total_out) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut total_runs, mut cli_runs, mut mcp_runs, mut batch_runs, mut batch_steps, mut calls_saved) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut shell_raw, mut shell_out, mut other_raw, mut other_out) = (0u64, 0u64, 0u64, 0u64);
 
     if let Some(content) = stats_file_path().and_then(|p| fs::read_to_string(p).ok()) {
         for line in content.lines() {
@@ -80,8 +99,13 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
             let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&rec.ts) else { continue };
             if dt.with_timezone(&Utc) < cutoff { continue; }
             total_runs += 1;
-            total_raw = total_raw.saturating_add(rec.raw_bytes as u64);
-            total_out = total_out.saturating_add(rec.out_bytes as u64);
+            if is_shell_stat(&rec) {
+                shell_raw = shell_raw.saturating_add(rec.raw_bytes as u64);
+                shell_out = shell_out.saturating_add(rec.out_bytes as u64);
+            } else {
+                other_raw = other_raw.saturating_add(rec.raw_bytes as u64);
+                other_out = other_out.saturating_add(rec.out_bytes as u64);
+            }
             if rec.batch_steps > 0 || rec.source == "batch" {
                 let st = (rec.batch_steps as u64).max(1);
                 batch_runs += 1; batch_steps += st; calls_saved += st.saturating_sub(1);
@@ -89,27 +113,29 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
         }
     }
 
-    let saved_bytes = (total_raw as i128 - total_out as i128).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
-    let bytes_pct = if total_raw > 0 { (saved_bytes as f64 / total_raw as f64) * 100.0 } else { 0.0 };
+    let total_raw = shell_raw.saturating_add(other_raw);
+    let total_out = shell_out.saturating_add(other_out);
+    let (bytes_row, saved_bytes, bytes_pct) = byte_row("Bytes", total_raw, total_out);
+    let (shell_row, shell_saved, shell_pct) = byte_row("- Shell", shell_raw, shell_out);
+    let (other_row, other_saved, other_pct) = byte_row("- Other", other_raw, other_out);
     let total_calls = cli_runs + mcp_runs + batch_steps;
     let calls_pct = if total_calls > 0 { (calls_saved as f64 / total_calls as f64) * 100.0 } else { 0.0 };
-    let combined_ratio = (if total_raw > 0 { total_out as f64 / total_raw as f64 } else { 1.0 }) * (if total_calls > 0 { total_runs as f64 / total_calls as f64 } else { 1.0 });
-    let combined_pct = (1.0 - combined_ratio) * 100.0;
-    let (tok_total, tok_actual) = ((total_raw / 4) as usize, ((total_raw / 4) as f64 * combined_ratio).round() as usize);
-    let tok_saved = tok_total as i64 - tok_actual as i64;
     let (raw_h, out_h, saved_h) = (format_bytes(total_raw as usize), format_bytes(total_out as usize), format_bytes_signed(saved_bytes));
 
     let rows = vec![
-        vec!["Bytes".into(), raw_h.clone(), out_h.clone(), saved_h.clone(), format!("{:.1}%", bytes_pct)],
+        bytes_row,
+        shell_row,
+        other_row,
         vec!["Tool Calls".into(), total_calls.to_string(), total_runs.to_string(), calls_saved.to_string(), format!("{:.1}%", calls_pct)],
-        vec!["Summary (est. tokens)".into(), format!("~{}", format_tokens(tok_total)), format!("~{}", format_tokens(tok_actual)), format_tokens_signed(tok_saved), format!("{:.1}%", combined_pct)],
     ];
     let text = format!("lsh stats (last {} days) — runs: {} (cli: {}, batch: {}/{}, mcp: {})\n\n{}", window_days, total_runs, cli_runs, batch_runs, batch_steps, mcp_runs, format_md_table(&["Items", "Total", "Actual", "Saved", "Saved %"], &rows));
     Ok((text, json!({
         "days": window_days, "runs": total_runs, "cli_runs": cli_runs, "batch_runs": batch_runs, "mcp_runs": mcp_runs,
         "batch_steps": batch_steps, "tool_calls_total": total_calls, "tool_calls_actual": total_runs, "tool_calls_saved": calls_saved,
-        "tool_calls_saved_percent": calls_pct, "raw_bytes": total_raw, "raw_bytes_human": raw_h, "out_bytes": total_out,
-        "out_bytes_human": out_h, "saved_bytes": saved_bytes, "saved_bytes_human": saved_h, "saved_percent": bytes_pct,
-        "combined_saved_percent": combined_pct, "estimated_tokens_total": tok_total, "estimated_tokens_actual": tok_actual, "estimated_tokens_saved": tok_saved,
+        "tool_calls_saved_percent": calls_pct,
+        "raw_bytes": total_raw, "raw_bytes_human": raw_h, "out_bytes": total_out, "out_bytes_human": out_h,
+        "saved_bytes": saved_bytes, "saved_bytes_human": saved_h, "saved_percent": bytes_pct,
+        "shell_raw_bytes": shell_raw, "shell_out_bytes": shell_out, "shell_saved_bytes": shell_saved, "shell_saved_percent": shell_pct,
+        "other_raw_bytes": other_raw, "other_out_bytes": other_out, "other_saved_bytes": other_saved, "other_saved_percent": other_pct,
     })))
 }
