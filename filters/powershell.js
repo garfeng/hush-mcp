@@ -1,5 +1,8 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => /^(?:pwsh|powershell)$/i.test(c.program || "") || /\.ps1$/i.test(c.raw || ""));
+  }
   return /(?:^|[\s/\\])(?:pwsh|powershell)(?:\.exe)?(?:\s|$)|\.ps1(?:\s|$)/i.test(ctx.cmd);
 }
 

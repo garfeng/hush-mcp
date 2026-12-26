@@ -174,7 +174,9 @@ pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, ti
         }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         g.set("lsh", lsh_obj).map_err(|e| e.to_string())?;
         let _: JsValue = js.eval(b"lsh.formatChunks=function(e,t,m){return JSON.parse(lsh.__formatChunksJson(JSON.stringify(e||[]),t||0,m||0));};lsh.grep=function(inp,pat,opts){var o=typeof opts==='number'?{context:opts}:(opts||{});var p=pat;if(pat instanceof RegExp){p=pat.source;if(pat.ignoreCase&&o.ignoreCase===undefined&&o.i===undefined){o=Object.assign({},o,{ignoreCase:true});}}return JSON.parse(lsh.__grepJson(JSON.stringify(inp==null?'':inp),String(p||''),JSON.stringify(o)));};").map_err(|e| e.to_string())?;
-        g.set("__lsh_ctx_json", json!({ "cmd": input.cmd, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
+        let heads = extract_command_heads(&input.cmd);
+        let commands_json: Vec<Value> = heads.iter().map(|h| json!({ "program": h.program, "raw": h.raw_program, "args": h.args })).collect();
+        g.set("__lsh_ctx_json", json!({ "cmd": input.cmd, "commands": commands_json, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
 
         let runner = format!(
             "(function(){{\n{source}\nconst __ctx=JSON.parse(__lsh_ctx_json);if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
@@ -238,27 +240,194 @@ pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandHead {
+    pub raw_program: String,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+fn is_env_assign(tok: &str) -> bool {
+    let Some((k, _)) = tok.split_once('=') else { return false };
+    !k.is_empty()
+        && !k.contains('/')
+        && !k.contains('\\')
+        && k.bytes().enumerate().all(|(i, b)| {
+            if i == 0 { b.is_ascii_alphabetic() || b == b'_' } else { b.is_ascii_alphanumeric() || b == b'_' }
+        })
+}
+
+fn normalize_program_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat"] {
+        if let Some(stripped) = base.strip_suffix(ext) {
+            if !stripped.is_empty() { return stripped.to_string(); }
+        }
+    }
+    base
+}
+
+/// Extract actual command heads (executable + arguments) from each shell segment,
+/// ignoring quoted argument payloads (e.g. `git commit -m "dotnet test"` -> program="git").
+pub fn extract_command_heads(cmd: &str) -> Vec<CommandHead> {
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut cur_seg: Vec<String> = Vec::new();
+    let mut cur_tok = String::new();
+    let mut has_tok = false;
+    let mut quote: Option<char> = None;
+    let mut chars = cmd.chars().peekable();
+
+    let flush_tok = |seg: &mut Vec<String>, tok: &mut String, has: &mut bool| {
+        if *has {
+            seg.push(std::mem::take(tok));
+            *has = false;
+        }
+    };
+    let flush_seg = |segs: &mut Vec<Vec<String>>, seg: &mut Vec<String>, tok: &mut String, has: &mut bool| {
+        flush_tok(seg, tok, has);
+        if !seg.is_empty() {
+            segs.push(std::mem::take(seg));
+        }
+    };
+
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' && matches!(chars.peek(), Some('"')) {
+                cur_tok.push(chars.next().unwrap());
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            } else {
+                cur_tok.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => {
+                quote = Some(ch);
+                has_tok = true;
+            }
+            ';' | '\n' | '\r' => flush_seg(&mut segments, &mut cur_seg, &mut cur_tok, &mut has_tok),
+            '|' => {
+                if matches!(chars.peek(), Some('|')) { chars.next(); }
+                flush_seg(&mut segments, &mut cur_seg, &mut cur_tok, &mut has_tok);
+            }
+            '&' => {
+                if matches!(chars.peek(), Some('&')) {
+                    chars.next();
+                    flush_seg(&mut segments, &mut cur_seg, &mut cur_tok, &mut has_tok);
+                } else if cur_seg.is_empty() && !has_tok {
+                    // Leading PowerShell call operator `& "tool.exe" ...`
+                } else {
+                    flush_seg(&mut segments, &mut cur_seg, &mut cur_tok, &mut has_tok);
+                }
+            }
+            c if c.is_whitespace() => flush_tok(&mut cur_seg, &mut cur_tok, &mut has_tok),
+            _ => {
+                cur_tok.push(ch);
+                has_tok = true;
+            }
+        }
+    }
+    flush_seg(&mut segments, &mut cur_seg, &mut cur_tok, &mut has_tok);
+
+    let mut heads = Vec::with_capacity(segments.len());
+    for seg in segments {
+        let mut idx = 0;
+        while idx < seg.len() {
+            let t = seg[idx].as_str();
+            let tl = t.to_ascii_lowercase();
+            if is_env_assign(t) || matches!(tl.as_str(), "&" | "." | "env" | "sudo" | "time" | "command" | "nohup" | "nice" | "call") {
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        if idx >= seg.len() { continue; }
+        let raw_program = seg[idx].clone();
+        let program = normalize_program_name(&raw_program);
+        let args = seg[idx + 1..].to_vec();
+        heads.push(CommandHead { raw_program, program, args });
+    }
+    heads
+}
+
+fn is_python_prog(prog: &str) -> bool {
+    if prog == "python" { return true; }
+    let Some(rest) = prog.strip_prefix("python") else { return false };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+}
+
+fn first_subcmd(args: &[String], skip_plus: bool) -> Option<String> {
+    args.iter()
+        .find(|a| !a.starts_with('-') && !(skip_plus && a.starts_with('+')))
+        .map(|a| a.to_ascii_lowercase())
+}
+
+pub fn matches_embedded_filter_cmd(name: &str, heads: &[CommandHead]) -> bool {
+    heads.iter().any(|h| match name {
+        "dotnet.js" => {
+            h.program == "msbuild"
+                || (h.program == "dotnet"
+                    && matches!(first_subcmd(&h.args, false).as_deref(), Some("build" | "test" | "publish" | "restore")))
+        }
+        "cargo.js" => {
+            h.program == "cargo"
+                && matches!(first_subcmd(&h.args, true).as_deref(), Some("build" | "test" | "check" | "clippy" | "run" | "nextest"))
+        }
+        "cpp.js" => matches!(h.program.as_str(), "cmake" | "ninja" | "make" | "g++" | "clang++" | "gcc" | "clang"),
+        "go.js" => h.program == "go" && matches!(first_subcmd(&h.args, false).as_deref(), Some("build" | "test" | "vet" | "run")),
+        "jvm.js" => matches!(h.program.as_str(), "mvn" | "mvnw" | "gradle" | "gradlew"),
+        "node.js" => {
+            if matches!(h.program.as_str(), "tsc" | "jest" | "vitest") {
+                true
+            } else if matches!(h.program.as_str(), "npm" | "pnpm" | "yarn") {
+                let subs: Vec<String> = h.args.iter().filter(|a| !a.starts_with('-')).take(2).map(|a| a.to_ascii_lowercase()).collect();
+                match subs.first().map(String::as_str) {
+                    Some("test" | "build") => true,
+                    Some("run") => matches!(subs.get(1).map(String::as_str), Some("test" | "build")),
+                    _ => false,
+                }
+            } else if matches!(h.program.as_str(), "vite" | "next") {
+                matches!(first_subcmd(&h.args, false).as_deref(), Some("build"))
+            } else {
+                false
+            }
+        }
+        "powershell.js" => {
+            matches!(h.program.as_str(), "pwsh" | "powershell") || h.raw_program.to_ascii_lowercase().ends_with(".ps1")
+        }
+        "python.js" => {
+            h.program == "pytest"
+                || (is_python_prog(&h.program)
+                    && h.args.windows(2).any(|w| w[0] == "-m" && matches!(w[1].to_ascii_lowercase().as_str(), "pytest" | "unittest")))
+        }
+        _ => false,
+    })
+}
+
 // Native Rust Fast-Path for ALL 10 Embedded Filters (~0.02ms, zero QuickJS boot)
 struct RuleSpec {
-    name: &'static str, cmd_re: &'static str, noise_re: Option<&'static str>,
+    name: &'static str, noise_re: Option<&'static str>,
     ok_re: &'static str, ok_lbl: &'static str, ok_tail: usize,
     err_re: &'static str, err_ctx: (usize, usize), err_cap: usize, err_lbl: &'static str,
 }
 
 const LANG_RULES: &[RuleSpec] = &[
-    RuleSpec { name: "cargo.js", cmd_re: r"(?i)(?:^|[\s/\\])cargo(?:\.exe)?\s+(?:\+\S+\s+)?(?:build|test|check|clippy|run|nextest)(?:\s|$)", noise_re: Some(r"^\s*(?:Compiling|Downloading|Downloaded|Checking|Fresh)\s+"), ok_re: r"(?i)^\s*(?:Finished|test result:|running \d+ test)", ok_lbl: "cargo OK", ok_tail: 6, err_re: r"^(?:error(?:\[[A-Z0-9]+\])?:|panicked at|thread '.*' panicked at|test .* FAILED$)|^\s*-->\s+", err_ctx: (1, 3), err_cap: 60, err_lbl: "cargo failed" },
-    RuleSpec { name: "cpp.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:cmake|ninja|make|g\+\+|clang\+\+|gcc|clang)(?:\.exe)?(?:\s|$)", noise_re: Some(r"^\[\d+/\d+\]\s+Building\s+|^--\s+(?:Check for|Detecting|Found)\s+"), ok_re: r"(?i)Built target|Configuring done|Generating done|Nothing to be done", ok_lbl: "c/c++ build OK", ok_tail: 6, err_re: r"(?i)^.+?:\d+:(?:\d+:)?\s*(?:fatal )?error:|undefined reference|ld returned \d+ exit|CMake Error", err_ctx: (1, 2), err_cap: 60, err_lbl: "c/c++ build failed" },
-    RuleSpec { name: "go.js", cmd_re: r"(?i)(?:^|[\s/\\])go(?:\.exe)?\s+(?:build|test|vet|run)(?:\s|$)", noise_re: Some(r"^go: downloading "), ok_re: r"^(?:ok\s+\S+|PASS$|\?\s+\S+\s+\[no test files\])", ok_lbl: "go OK", ok_tail: 6, err_re: r"(?i)^(?:---\s+FAIL:|#\s+\S+|FAIL\s+\S+|panic:|.+?:\d+:(?:\d+:)?\s+)|\bfail\b|\berror\b", err_ctx: (0, 2), err_cap: 60, err_lbl: "go failed" },
-    RuleSpec { name: "jvm.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:mvn|mvnw|gradle|gradlew)(?:\.cmd|\.bat)?(?:\s|$)", noise_re: Some(r"^\[INFO\]\s+(?:Downloading|Downloaded)|^>\s+Task\s+:\S+\s+(?:UP-TO-DATE|FROM-CACHE)"), ok_re: r"(?i)BUILD SUCCESS|Tests run:", ok_lbl: "jvm build OK", ok_tail: 6, err_re: r"^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+", err_ctx: (0, 0), err_cap: 60, err_lbl: "jvm build failed" },
-    RuleSpec { name: "node.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:tsc|jest|vitest|(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:test|build)|(?:vite|next)\s+build)(?:\s|$)", noise_re: Some(r"(?i)^\s*>\s+|^\s*RUNS\s+|^\s*✓\s+|^added \d+ packages|^npm warn"), ok_re: r"(?i)^\s*(?:Test Files|Tests|Test Suites|Time:|built in|compiled successfully)", ok_lbl: "node/ts OK", ok_tail: 5, err_re: r"(?i)error TS\d+:|^\s*FAIL\s+|^\s*●\s+|AssertionError:|SyntaxError:|TypeError:|ReferenceError:|Module not found|Found \d+ errors?", err_ctx: (0, 1), err_cap: 60, err_lbl: "node/ts failed" },
-    RuleSpec { name: "powershell.js", cmd_re: r"(?i)^\s*(?:&?\s*['\x22]?(?:[^\s'\x22]*[/\\])?(?:pwsh|powershell)(?:\.exe)?['\x22]?(?:\s|$)|(?:[^\s]*[/\\]|\.[/\\])?[^\s]+\.ps1(?:\s|$))", noise_re: None, ok_re: r"(?i)Tests completed|Passed:\s*\d+|Failed:\s*0|\[\+\]", ok_lbl: "pwsh OK", ok_tail: 6, err_re: r"(?i)^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|\bthrow\b|\berror\b", err_ctx: (1, 3), err_cap: 50, err_lbl: "pwsh failed" },
-    RuleSpec { name: "python.js", cmd_re: r"(?i)(?:^|[\s/\\])(?:pytest(?:\.exe)?|python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+-m\s+(?:pytest|unittest))(?:\s|$)", noise_re: Some(r"(?i)^(?:platform |cachedir:|rootdir:|plugins:|collecting \.\.\.)"), ok_re: r"(?i)={3,}\s+.*(?:passed|skipped|xfailed).*={3,}|^Ran \d+ test|^OK$", ok_lbl: "python tests OK", ok_tail: 5, err_re: r#"^(?:_{3,}|={3,}\s*(?:FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)"#, err_ctx: (0, 0), err_cap: 60, err_lbl: "python tests failed" },
+    RuleSpec { name: "cargo.js", noise_re: Some(r"^\s*(?:Compiling|Downloading|Downloaded|Checking|Fresh)\s+"), ok_re: r"(?i)^\s*(?:Finished|test result:|running \d+ test)", ok_lbl: "cargo OK", ok_tail: 6, err_re: r"^(?:error(?:\[[A-Z0-9]+\])?:|panicked at|thread '.*' panicked at|test .* FAILED$)|^\s*-->\s+", err_ctx: (1, 3), err_cap: 60, err_lbl: "cargo failed" },
+    RuleSpec { name: "cpp.js", noise_re: Some(r"^\[\d+/\d+\]\s+Building\s+|^--\s+(?:Check for|Detecting|Found)\s+"), ok_re: r"(?i)Built target|Configuring done|Generating done|Nothing to be done", ok_lbl: "c/c++ build OK", ok_tail: 6, err_re: r"(?i)^.+?:\d+:(?:\d+:)?\s*(?:fatal )?error:|undefined reference|ld returned \d+ exit|CMake Error", err_ctx: (1, 2), err_cap: 60, err_lbl: "c/c++ build failed" },
+    RuleSpec { name: "go.js", noise_re: Some(r"^go: downloading "), ok_re: r"^(?:ok\s+\S+|PASS$|\?\s+\S+\s+\[no test files\])", ok_lbl: "go OK", ok_tail: 6, err_re: r"(?i)^(?:---\s+FAIL:|#\s+\S+|FAIL\s+\S+|panic:|.+?:\d+:(?:\d+:)?\s+)|\bfail\b|\berror\b", err_ctx: (0, 2), err_cap: 60, err_lbl: "go failed" },
+    RuleSpec { name: "jvm.js", noise_re: Some(r"^\[INFO\]\s+(?:Downloading|Downloaded)|^>\s+Task\s+:\S+\s+(?:UP-TO-DATE|FROM-CACHE)"), ok_re: r"(?i)BUILD SUCCESS|Tests run:", ok_lbl: "jvm build OK", ok_tail: 6, err_re: r"^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+", err_ctx: (0, 0), err_cap: 60, err_lbl: "jvm build failed" },
+    RuleSpec { name: "node.js", noise_re: Some(r"(?i)^\s*>\s+|^\s*RUNS\s+|^\s*✓\s+|^added \d+ packages|^npm warn"), ok_re: r"(?i)^\s*(?:Test Files|Tests|Test Suites|Time:|built in|compiled successfully)", ok_lbl: "node/ts OK", ok_tail: 5, err_re: r"(?i)error TS\d+:|^\s*FAIL\s+|^\s*●\s+|AssertionError:|SyntaxError:|TypeError:|ReferenceError:|Module not found|Found \d+ errors?", err_ctx: (0, 1), err_cap: 60, err_lbl: "node/ts failed" },
+    RuleSpec { name: "powershell.js", noise_re: None, ok_re: r"(?i)Tests completed|Passed:\s*\d+|Failed:\s*0|\[\+\]", ok_lbl: "pwsh OK", ok_tail: 6, err_re: r"(?i)^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|\bthrow\b|\berror\b", err_ctx: (1, 3), err_cap: 50, err_lbl: "pwsh failed" },
+    RuleSpec { name: "python.js", noise_re: Some(r"(?i)^(?:platform |cachedir:|rootdir:|plugins:|collecting \.\.\.)"), ok_re: r"(?i)={3,}\s+.*(?:passed|skipped|xfailed).*={3,}|^Ran \d+ test|^OK$", ok_lbl: "python tests OK", ok_tail: 5, err_re: r#"^(?:_{3,}|={3,}\s*(?:FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)"#, err_ctx: (0, 0), err_cap: 60, err_lbl: "python tests failed" },
 ];
 
-struct CompiledRule { spec: &'static RuleSpec, cmd: Regex, noise: Option<Regex>, ok: Regex, err: Regex }
+struct CompiledRule { spec: &'static RuleSpec, noise: Option<Regex>, ok: Regex, err: Regex }
 fn compiled_rules() -> &'static [CompiledRule] {
     static R: OnceLock<Vec<CompiledRule>> = OnceLock::new();
-    R.get_or_init(|| LANG_RULES.iter().map(|s| CompiledRule { spec: s, cmd: Regex::new(s.cmd_re).unwrap(), noise: s.noise_re.map(|p| Regex::new(p).unwrap()), ok: Regex::new(s.ok_re).unwrap(), err: Regex::new(s.err_re).unwrap() }).collect())
+    R.get_or_init(|| LANG_RULES.iter().map(|s| CompiledRule { spec: s, noise: s.noise_re.map(|p| Regex::new(p).unwrap()), ok: Regex::new(s.ok_re).unwrap(), err: Regex::new(s.err_re).unwrap() }).collect())
 }
 
 fn extract_windowed(entries: &[(usize, String)], re: &Regex, before: usize, after: usize) -> Vec<(usize, String)> {
@@ -278,10 +447,11 @@ fn eval_embedded_native(name: &str, input: &JsFilterInput) -> Option<JsFilterOut
     }
     if name == "default.js" { return Some(eval_native_default(input)); }
     if input.builtin { return None; }
+    let heads = extract_command_heads(&input.cmd);
+    if !matches_embedded_filter_cmd(name, &heads) { return None; }
     if name == "dotnet.js" { return eval_native_dotnet(input); }
 
     let rule = compiled_rules().iter().find(|r| r.spec.name == name)?;
-    if !rule.cmd.is_match(&input.cmd) { return None; }
     let total = input.lines.len();
     let entries: Vec<(usize, String)> = input.lines.iter().enumerate()
         .map(|(i, l)| (i + 1, relativize_path_in_line(l, &input.cwd)))
@@ -309,16 +479,14 @@ fn eval_embedded_native(name: &str, input: &JsFilterInput) -> Option<JsFilterOut
 }
 
 fn eval_native_dotnet(input: &JsFilterInput) -> Option<JsFilterOutput> {
-    static RES: OnceLock<(Regex, Regex, Regex, Regex, Regex, Regex)> = OnceLock::new();
-    let (cmd_re, noise_re, w1, w2, sum_re, err_re) = RES.get_or_init(|| (
-        Regex::new(r"(?i)(?:^|[\s/\\])(?:dotnet(?:\.exe)?\s+(?:build|test|publish|restore)|msbuild(?:\.exe)?)(?:\s|$)").unwrap(),
+    static RES: OnceLock<(Regex, Regex, Regex, Regex, Regex)> = OnceLock::new();
+    let (noise_re, w1, w2, sum_re, err_re) = RES.get_or_init(|| (
         Regex::new(r"(?i)Determining projects to restore|All projects are up-to-date for restore|You are using a preview version of \.NET|^\s*Restore complete|正在确定要还原的项目|所有项目均是最新的，无法还原|还原完成").unwrap(),
         Regex::new(r"(?i)^(.+?)\((\d+)(?:,\d+)?\):\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:").unwrap(),
         Regex::new(r"(?i)^(.+?)\s*:\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:").unwrap(),
         Regex::new(r"(?i)^(?:Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|生成成功|已通过!|测试运行成功|已用时间|总计:|通过:|失败:)").unwrap(),
         Regex::new(r"(?i)(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|失败)\s+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:").unwrap(),
     ));
-    if !cmd_re.is_match(&input.cmd) { return None; }
     let (mut order, mut counts, mut first, mut out) = (Vec::new(), HashMap::<String, usize>::new(), HashMap::<String, String>::new(), Vec::new());
     for (i, raw) in input.lines.iter().enumerate() {
         let line = relativize_path_in_line(raw, &input.cwd);

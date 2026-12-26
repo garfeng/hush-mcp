@@ -1,5 +1,8 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => /^(?:mvn|mvnw|gradle|gradlew)$/i.test(c.program || ""));
+  }
   return /(?:^|[\s/\\])(?:mvn|mvnw|gradle|gradlew)(?:\.cmd|\.bat)?(?:\s|$)/i.test(ctx.cmd);
 }
 

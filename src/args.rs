@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnknownFlagMode { Positional, Ignore }
+pub enum UnknownFlagMode { Reject, Positional, Ignore }
 
 #[derive(Debug, Clone, Copy)]
 pub struct FlagDef {
@@ -194,14 +194,62 @@ impl CommandSpec {
                 i += 1;
                 continue;
             }
-            if !(tok.starts_with('-') && tok != "-" && self.unknown_flags == UnknownFlagMode::Ignore) {
-                parsed.positionals.push(tok.to_string());
+            if tok.starts_with('-') && tok != "-" {
+                match self.unknown_flags {
+                    UnknownFlagMode::Ignore => { i += 1; continue; }
+                    UnknownFlagMode::Reject => {
+                        let key = tok.split('=').next().unwrap_or(tok);
+                        if (GLOBAL_FLAGS.iter().any(|f| f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
+                            return Err(ApiError::usage(format!(
+                                "global option '{}' must precede the subcommand (e.g. `lsh {} ... {} ...`)",
+                                tok, key, self.name
+                            )));
+                        }
+                        let hint = suggest_flag(flag_part, self.flags)
+                            .map(|s| format!("; did you mean '{}'?", s))
+                            .unwrap_or_default();
+                        return Err(ApiError::usage(format!(
+                            "unknown flag '{}' for 'lsh {}'{} (use '--' before paths/patterns starting with '-'; run 'lsh {} --help')",
+                            flag_part, self.name, hint, self.name
+                        )));
+                    }
+                    UnknownFlagMode::Positional => {}
+                }
             }
+            parsed.positionals.push(tok.to_string());
             i += 1;
         }
         parsed.pre_sep_count = parsed.positionals.len();
         Ok(parsed)
     }
+}
+
+fn suggest_flag(input: &str, flags: &[FlagDef]) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for f in flags {
+        for &cand in f.names.iter().chain(f.hidden_aliases.iter()) {
+            let d = levenshtein(input, cand);
+            if d <= 2 && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((f.canonical(), d));
+            }
+        }
+    }
+    best.map(|(n, _)| n)
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let mut prev: Vec<usize> = (0..=bb.len()).collect();
+    let mut cur = vec![0usize; bb.len() + 1];
+    for (i, &ac) in ab.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, &bc) in bb.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[bb.len()]
 }
 
 macro_rules! sw {
@@ -217,7 +265,7 @@ macro_rules! cmd {
      $(, aliases: $al:expr)? $(, unknown: $unk:expr)? $(, notes: $notes:literal)? $(,)?) => {
         pub const $id: CommandSpec = CommandSpec {
             name: $name, aliases: cmd!(@or $($al)? ; &[]), category: $cat, summary: $sum, usage: $usage,
-            flags: $flags, unknown_flags: cmd!(@or $($unk)? ; UnknownFlagMode::Positional), examples: $ex, notes: cmd!(@or $($notes)? ; ""),
+            flags: $flags, unknown_flags: cmd!(@or $($unk)? ; UnknownFlagMode::Reject), examples: $ex, notes: cmd!(@or $($notes)? ; ""),
         };
     };
     (@or $v:expr ; $_def:expr) => { $v };
@@ -359,7 +407,7 @@ cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (ser
     examples: &["lsh batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "lsh batch --async \"@run cargo fmt --check\" \"@run cargo test\""],
     notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run.");
 
-cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "lsh [global-options] run <command...>\n  lsh [global-options] <any-shell-command...>", flags: &[], examples: &["lsh cargo test", "lsh --grep error cargo build", "lsh --full run git log -n 5"], aliases: &["exec"], notes: "Global options must appear BEFORE the command name.");
+cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "lsh [global-options] run <command...>\n  lsh [global-options] <any-shell-command...>", flags: &[], examples: &["lsh cargo test", "lsh --grep error cargo build", "lsh --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");
 
 cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by history_id", "lsh history <list|tail|head|grep|cat|full> [options] [history_id]",
     flags: &[
@@ -377,7 +425,7 @@ cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over rece
     flags: &[vl!(&["-d", "--days"], "<N>", Some("7"), "Lookback window in days"), sw!(&["--json"], "Emit JSON statistics")],
     examples: &["lsh stats", "lsh stats -d 30", "lsh stats --json"], unknown: UnknownFlagMode::Ignore);
 
-cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.lsh/feedback.jsonl", "lsh feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["lsh feedback \"cargo.js hid panic backtrace\""]);
+cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.lsh/feedback.jsonl", "lsh feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["lsh feedback \"cargo.js hid panic backtrace\""], unknown: UnknownFlagMode::Positional);
 
 cmd!(CMD_INIT, "init", "Meta", "Print agent rules & MCP setup commands (and install example.js filter)", "lsh init [--dry-run]",
     flags: &[sw!(&["--dry-run"], "Print setup guide only")],
@@ -415,7 +463,7 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
 cmd!(CMD_AGENT_GUIDE, "agent-guide", "Meta", "Print the embedded evergreen AGENT_USAGE.md guide", "lsh agent-guide", flags: &[], examples: &["lsh agent-guide"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_STATUS, "status", "Meta", "Show lsh health status and host environment info", "lsh status", flags: &[], examples: &["lsh status", "lsh --json health"], aliases: &["health"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_VERSION, "version", "Meta", "Print lsh version and edition (http / stdio)", "lsh version | lsh --version", flags: &[], examples: &["lsh --version", "lsh --json version"], aliases: &["-v", "--version"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "lsh help [command]\n  lsh <command> --help", flags: &[], examples: &["lsh --help", "lsh help init", "lsh grep --help"], aliases: &["-h", "--help"]);
+cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "lsh help [command]\n  lsh <command> --help", flags: &[], examples: &["lsh --help", "lsh help init", "lsh grep --help"], aliases: &["-h", "--help"], unknown: UnknownFlagMode::Positional);
 
 pub const COMMANDS: &[&CommandSpec] = &[
     &CMD_CTX, &CMD_MAP, &CMD_TREE, &CMD_LS, &CMD_FIND, &CMD_GREP, &CMD_CAT, &CMD_HEAD, &CMD_TAIL,

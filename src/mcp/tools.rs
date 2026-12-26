@@ -310,8 +310,8 @@ impl McpToolRuntime {
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
             }), &[], "Explore Workspace", true, false, true, false),
             tool_def("lsh_batch", &batch_desc, json!({
-                "script": { "type": "string", "description": "Multi-line @directive batch DSL or JSON step array" },
-                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings" },
+                "script": { "type": "string", "description": "Multi-line @directive batch DSL (prefix built-ins with '@' e.g. '@find', '@grep', '@cat'; bare lines run in the system shell) or JSON step array" },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings (use '@find'/'@grep'/'@cat' for built-ins)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "async": pf(CMD_BATCH.flags, "--async", None),
                 "full": pf(CMD_BATCH.flags, "--full", None),

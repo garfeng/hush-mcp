@@ -1660,3 +1660,117 @@ function filter(ctx) {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_filter_matches_command_head_not_quoted_args() {
+    let cwd = std::env::temp_dir();
+
+    // 1. Regression: git commit message mentioning "dotnet test" must NOT trigger dotnet.js
+    let git_out = "[main 1a2b3c4] feat: update plugin\n 2 files changed, 10 insertions(+), 2 deletions(-)\n delete mode 100644 old.cs\n";
+    let git_cmd = r#"git -C dotnet\Vizra.Plugins commit -m "feat: update. Verified: dotnet test passed""#;
+    let res = run_js_filters(
+        &JsFilterInput {
+            cmd: git_cmd.into(),
+            stdout: git_out.into(),
+            stderr: String::new(),
+            combined: git_out.into(),
+            lines: git_out.lines().map(str::to_string).collect(),
+            cwd: cwd.display().to_string(),
+            exit_code: 0,
+            duration_ms: 12,
+            builtin: false,
+            max_chars: 16384,
+        },
+        &cwd,
+    )
+    .unwrap();
+    assert_eq!(res.filter_name, "default.js", "git commit mentioning dotnet test must not match dotnet.js");
+    assert!(res.text.contains("[main 1a2b3c4]"), "commit hash line must be preserved");
+
+    // 2. Quoted args mentioning cargo/pytest/npm/ps1 must not match any language filter
+    let heads = lsh::jsfilter::extract_command_heads(
+        r#"git commit -m "cargo test && pytest && npm run build && build.ps1 && msbuild""#,
+    );
+    for name in ["dotnet.js", "cargo.js", "cpp.js", "go.js", "jvm.js", "node.js", "powershell.js", "python.js"] {
+        assert!(!lsh::jsfilter::matches_embedded_filter_cmd(name, &heads), "{} should not match git commit", name);
+    }
+
+    // 3. Real chained / env-prefixed / quoted-exe commands MUST still match
+    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+        "dotnet.js",
+        &lsh::jsfilter::extract_command_heads("cd sub && dotnet test Foo.csproj")
+    ));
+    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+        "dotnet.js",
+        &lsh::jsfilter::extract_command_heads(r#"& "C:\Program Files\dotnet\dotnet.exe" build"#)
+    ));
+    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+        "cargo.js",
+        &lsh::jsfilter::extract_command_heads("RUST_LOG=debug cargo +nightly test --lib")
+    ));
+    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+        "powershell.js",
+        &lsh::jsfilter::extract_command_heads(r#"pwsh -NoProfile -File scripts/dev-win.ps1 -Test"#)
+    ));
+
+    // 4. QuickJS filter (filters/dotnet.js) also respects ctx.commands
+    let dotnet_js = include_str!("../filters/dotnet.js");
+    let js_input = JsFilterInput {
+        cmd: git_cmd.into(),
+        stdout: git_out.into(),
+        stderr: String::new(),
+        combined: git_out.into(),
+        lines: git_out.lines().map(str::to_string).collect(),
+        cwd: cwd.display().to_string(),
+        exit_code: 0,
+        duration_ms: 10,
+        builtin: false,
+        max_chars: 16384,
+    };
+    assert!(eval_single_js_filter("dotnet.js", dotnet_js, &js_input, 200).unwrap().is_none());
+}
+
+#[test]
+fn test_unknown_flags_rejected_with_hint() {
+    use lsh::args::{CMD_CAT, CMD_FIND};
+
+    let err_find = CMD_FIND
+        .parse(&["../Vizra.Plugins".into(), "--unknown-flag".into(), "2".into()])
+        .unwrap_err();
+    assert!(err_find.message.contains("unknown flag '--unknown-flag'"), "got: {}", err_find.message);
+
+    let err_cat = CMD_CAT
+        .parse(&["--lines".into(), "1-10".into(), "Cargo.toml".into()])
+        .unwrap_err();
+    assert!(err_cat.message.contains("unknown flag '--lines'"), "got: {}", err_cat.message);
+
+    // Typo suggestion
+    let err_typo = CMD_FIND.parse(&["--deph".into(), "2".into()]).unwrap_err();
+    assert!(err_typo.message.contains("did you mean '-d'"), "got: {}", err_typo.message);
+
+    // Misplaced global option
+    let err_global = CMD_FIND.parse(&["--cwd".into(), "sub".into()]).unwrap_err();
+    assert!(err_global.message.contains("must precede the subcommand"), "got: {}", err_global.message);
+
+    // `--` separator still allows paths starting with `-`
+    let ok_sep = CMD_CAT.parse(&["--".into(), "-weird.txt".into()]).unwrap();
+    assert_eq!(ok_sep.pos(), &["-weird.txt".to_string()]);
+}
+
+#[test]
+fn test_batch_dsl_lsh_builtin_fast_path() {
+    use lsh::batch_dsl::parse_dsl_line;
+
+    let s1 = parse_dsl_line("lsh find -d 2 src").unwrap();
+    assert_eq!(s1.op, "find");
+    assert_eq!(s1.depth, 2);
+
+    let s2 = parse_dsl_line("lsh cat -s 1 -e 5 Cargo.toml").unwrap();
+    assert_eq!(s2.op, "cat");
+    assert_eq!(s2.start, Some(1));
+    assert_eq!(s2.end, Some(5));
+
+    // Shell pipeline stays as op="run"
+    let s3 = parse_dsl_line("lsh find src | grep foo").unwrap();
+    assert_eq!(s3.op, "run");
+}

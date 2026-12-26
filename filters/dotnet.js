@@ -1,5 +1,13 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => {
+      if (c.program === "msbuild") return true;
+      if (c.program !== "dotnet") return false;
+      const sub = (c.args || []).find((a) => !a.startsWith("-"));
+      return /^(?:build|test|publish|restore)$/i.test(sub || "");
+    });
+  }
   return /(?:^|[\s/\\])(dotnet(?:\.exe)?\s+(build|test|publish|restore)|msbuild(?:\.exe)?)(?:\s|$)/i.test(ctx.cmd);
 }
 

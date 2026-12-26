@@ -253,7 +253,7 @@ fn run_batch_shell_step(ctx: &ExecContext, idx: usize, s: BatchStep, cancel: Opt
         command: &command_text, stdout: &raw_stdout, stderr: &raw_stderr, cwd: &cwd_str,
         exit_code, duration_ms, builtin: false, opts: &step_opts, source_tag: "batch", record_stats: false,
     });
-    let label = if command_text.chars().count() > 60 { format!("{}...", command_text.chars().take(57).collect::<String>()) } else { command_text };
+    let label = if command_text.chars().count() > 60 { format!("{}...", command_text.chars().take(57).collect::<String>()) } else { command_text.clone() };
     res.duration_ms = duration_ms;
     res.ok = exit_code == 0;
     res.truncated = processed.truncated;
@@ -261,8 +261,24 @@ fn run_batch_shell_step(ctx: &ExecContext, idx: usize, s: BatchStep, cancel: Opt
     res.raw_bytes = processed.raw_bytes;
     res.summary = format!("run `{}`: {}", label, processed.summary);
     res.output = processed.text;
+    if !res.ok && is_windows_find_exe_collision(&command_text, &raw_stdout, &raw_stderr) {
+        if !res.output.is_empty() && !res.output.ends_with('\n') { res.output.push('\n'); }
+        res.output.push_str("hint: in lsh_batch, use '@find ...' (or 'lsh find ...') instead of bare 'find' which invokes Windows FIND.EXE.\n");
+    }
     if !res.ok && res.output.is_empty() { res.error = format!("exit={}", exit_code); }
     res
+}
+
+fn is_windows_find_exe_collision(command_text: &str, stdout: &str, stderr: &str) -> bool {
+    let first = command_text.trim_start().split_whitespace().next().unwrap_or("");
+    if !first.eq_ignore_ascii_case("find") && !first.eq_ignore_ascii_case("find.exe") {
+        return false;
+    }
+    let combined = format!("{}\n{}", stdout, stderr);
+    combined.contains("FIND: Parameter format not correct")
+        || combined.contains("FIND: Invalid switch")
+        || combined.contains("FIND: 参数格式不正确")
+        || combined.contains("FIND: 无效开关")
 }
 
 fn format_batch_results(results: &[BatchStepResult], total_steps: usize) -> String {

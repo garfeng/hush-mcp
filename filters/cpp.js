@@ -1,5 +1,8 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => /^(?:cmake|ninja|make|g\+\+|clang\+\+|gcc|clang)$/i.test(c.program || ""));
+  }
   return /(?:^|[\s/\\])(?:cmake|ninja|make|g\+\+|clang\+\+|gcc|clang)(?:\.exe)?(?:\s|$)/i.test(ctx.cmd);
 }
 

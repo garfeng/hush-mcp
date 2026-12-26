@@ -23,6 +23,7 @@ const priority = -2000000;
 /**
  * Context object `ctx` passed into both `match(ctx)` and `filter(ctx)`:
  *   ctx.cmd         : string   - Full command string (e.g. "cargo test --lib")
+ *   ctx.commands    : Array    - Parsed command heads [{ program, raw, args }] (ignores quoted args)
  *   ctx.stdout      : string   - Cleaned stdout (ANSI stripped, \r normalized)
  *   ctx.stderr      : string   - Cleaned stderr
  *   ctx.combined    : string   - Combined stdout + stderr

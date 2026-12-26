@@ -74,10 +74,49 @@ pub fn parse_batch_input(input: &str) -> Result<Vec<BatchStep>, ApiError> {
     Ok(steps)
 }
 
+/// Check whether a line has shell metacharacters outside single/double quotes.
+fn has_unquoted_shell_meta(s: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' && matches!(chars.peek(), Some('"')) {
+                chars.next();
+                continue;
+            }
+            if ch == q { quote = None; }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '|' | '&' | ';' | '>' | '<' | '$' | '`' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// If a bare line is a simple `lsh <builtin> ...` (no shell metacharacters or global flags),
+/// normalize it into `@<builtin> ...` so it runs on the in-process fast-path instead of spawning a shell.
+fn try_rewrite_lsh_builtin(trimmed: &str) -> Option<String> {
+    if has_unquoted_shell_meta(trimmed) { return None; }
+    let (first, rest) = trimmed.find(char::is_whitespace).map(|i| (&trimmed[..i], trimmed[i..].trim_start()))?;
+    if !first.eq_ignore_ascii_case("lsh") && !first.eq_ignore_ascii_case("lsh.exe") { return None; }
+    let (sub, tail) = rest.find(char::is_whitespace).map(|i| (&rest[..i], rest[i..].trim())).unwrap_or((rest, ""));
+    let sub_l = sub.to_ascii_lowercase();
+    if matches!(sub_l.as_str(), "ctx" | "map" | "tree" | "ls" | "find" | "grep" | "cat" | "head" | "tail" | "stat" | "which" | "sysinfo" | "history") {
+        return Some(if tail.is_empty() { format!("@{}", sub_l) } else { format!("@{} {}", sub_l, tail) });
+    }
+    None
+}
+
 /// Unified DSL parser delegating built-in `@ops` directly to `args::CMD_*` schemas (zero flag drift!).
 pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
     let trimmed = line.trim();
     if !trimmed.starts_with('@') {
+        if let Some(rewritten) = try_rewrite_lsh_builtin(trimmed) {
+            return parse_dsl_line(&rewritten);
+        }
         return Ok(BatchStep { op: "run".into(), cmd: Some(serde_json::Value::String(trimmed.into())), ..Default::default() });
     }
     let rest = &trimmed[1..];

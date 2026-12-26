@@ -1,5 +1,18 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => {
+      const p = c.program || "";
+      if (/^(?:tsc|jest|vitest)$/i.test(p)) return true;
+      const subs = (c.args || []).filter((a) => !a.startsWith("-"));
+      if (/^(?:npm|pnpm|yarn)$/i.test(p)) {
+        if (/^(?:test|build)$/i.test(subs[0] || "")) return true;
+        return /^run$/i.test(subs[0] || "") && /^(?:test|build)$/i.test(subs[1] || "");
+      }
+      if (/^(?:vite|next)$/i.test(p)) return /^build$/i.test(subs[0] || "");
+      return false;
+    });
+  }
   return /(?:^|[\s/\\])(?:tsc|jest|vitest|(?:npm|pnpm|yarn)(?:\.cmd)?\s+(?:run\s+)?(?:test|build)|(?:vite|next)\s+build)(?:\s|$)/i.test(ctx.cmd);
 }
 

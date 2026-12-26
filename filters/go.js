@@ -1,5 +1,12 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => {
+      if (c.program !== "go") return false;
+      const sub = (c.args || []).find((a) => !a.startsWith("-"));
+      return /^(?:build|test|vet|run)$/i.test(sub || "");
+    });
+  }
   return /(?:^|[\s/\\])go(?:\.exe)?\s+(build|test|vet|run)(?:\s|$)/i.test(ctx.cmd);
 }
 

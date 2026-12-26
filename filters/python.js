@@ -1,5 +1,17 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => {
+      const p = c.program || "";
+      if (p === "pytest") return true;
+      if (!/^python(?:\d+(?:\.\d+)?)?$/i.test(p)) return false;
+      const args = c.args || [];
+      for (let i = 0; i + 1 < args.length; i++) {
+        if (args[i] === "-m" && /^(?:pytest|unittest)$/i.test(args[i + 1])) return true;
+      }
+      return false;
+    });
+  }
   return /(?:^|[\s/\\])(?:pytest(?:\.exe)?|python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+-m\s+(?:pytest|unittest))(?:\s|$)/i.test(ctx.cmd);
 }
 

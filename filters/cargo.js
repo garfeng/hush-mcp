@@ -1,5 +1,12 @@
 function match(ctx) {
   if (ctx.builtin) return false;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => {
+      if (c.program !== "cargo") return false;
+      const sub = (c.args || []).find((a) => !a.startsWith("-") && !a.startsWith("+"));
+      return /^(?:build|test|check|clippy|run|nextest)$/i.test(sub || "");
+    });
+  }
   return /(?:^|[\s/\\])cargo(?:\.exe)?\s+(build|test|check|clippy|run)(?:\s|$)/i.test(ctx.cmd);
 }
 
