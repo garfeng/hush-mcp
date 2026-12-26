@@ -73,9 +73,22 @@ pub fn suggest_filter_name(command: &str) -> String {
 }
 
 pub fn format_single_footer(cmd: &str, filter: &str, hid: &str, raw_lines: usize, truncated: bool, compressed: bool, generic: bool) -> String {
+    format_single_footer_for(cmd, filter, hid, raw_lines, truncated, compressed, generic, false)
+}
+
+pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: usize, truncated: bool, compressed: bool, generic: bool, mcp_mode: bool) -> String {
     if !truncated && !compressed { return String::new(); }
     let suf = if generic { format!("; write .lsh/filters/{}.js for tailored filtering", suggest_filter_name(cmd)) } else { String::new() };
-    if truncated {
+    if mcp_mode {
+        if truncated {
+            if !hid.is_empty() { format!("[truncated -> ({}L) lsh_meta(action=\"history\", history_action=\"cat\"|\"grep\"|\"full\", history_id=\"{}\") or full=true{}]", raw_lines, hid, suf) }
+            else { format!("[pass full=true or max_chars=N for complete output{}]", suf) }
+        } else if !hid.is_empty() {
+            format!("[filtered by {} -> ({}L) lsh_meta(action=\"history\", history_action=\"cat\"|\"full\", history_id=\"{}\") or full=true{}]", filter, raw_lines, hid, suf)
+        } else {
+            format!("[filtered by {} -> ({}L) pass full=true for raw output{}]", filter, raw_lines, suf)
+        }
+    } else if truncated {
         if !hid.is_empty() { format!("[truncated -> ({}L) lsh history cat -s A -e B {} | lsh history grep <pat> {} | lsh history full {} (or --full){}]", raw_lines, hid, hid, hid, suf) }
         else { format!("[{}{}]", format_truncation_hint(""), suf) }
     } else if !hid.is_empty() {
@@ -132,7 +145,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
         resolve_history_dir(req.opts).ok().and_then(|d| save_history_full(&d, &raw_combined, req.command, req.source_tag).ok()).map(|(id, _)| id).unwrap_or_default()
     } else { String::new() };
 
-    let footer = format_single_footer(req.command, &filter_name, &history_id, raw_line_count, truncated, compressed, generic);
+    let footer = format_single_footer_for(req.command, &filter_name, &history_id, raw_line_count, truncated, compressed, generic, req.opts.mcp_mode);
     if !footer.is_empty() { if !text.is_empty() { text.push('\n'); } text.push_str(&footer); }
     if !req.builtin && !req.opts.view.active() && req.exit_code != 0 {
         if req.command.split_whitespace().skip(1).any(|w| matches!(w.split('=').next().unwrap_or(w), "--tail" | "--head" | "--full" | "--max-chars" | "--grep" | "--fuzzy" | "--view")) {

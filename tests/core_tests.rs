@@ -2011,5 +2011,32 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let fail_t = fail_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(fail_t.contains("[exit_code=2]"), "got: {}", fail_t);
 
+    // 7. MCP-mode footer hints use lsh_meta(...) instead of CLI `lsh history ...`
+    let mcp_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true);
+    assert!(mcp_footer.contains("lsh_meta(action=\"history\""), "got: {}", mcp_footer);
+    assert!(!mcp_footer.contains("lsh history"), "MCP footer must not suggest CLI lsh history: {}", mcp_footer);
+    let cli_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false);
+    assert!(cli_footer.contains("lsh history cat"), "got: {}", cli_footer);
+
+    // 8. MCP context sets mcp_mode=true and LSH_IN_MCP=1; status header avoids CLI `@@ $ lsh `
+    let mcp_ctx = rt.build_exec_context_with_session(Some("sess-bg"), false, None, 0, false);
+    assert!(mcp_ctx.opts.mcp_mode);
+    assert_eq!(mcp_ctx.opts.env.get("LSH_IN_MCP").map(String::as_str), Some("1"));
+    let st_r = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "lsh_meta", "arguments": { "action": "status" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    let st_t = st_r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(st_t.starts_with("@@ status @@"), "got: {}", st_t);
+
     let _ = fs::remove_dir_all(&dir);
 }

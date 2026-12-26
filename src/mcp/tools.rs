@@ -288,6 +288,8 @@ impl McpToolRuntime {
         opts.readonly = self.readonly || readonly_override;
         opts.full_output = full_output;
         opts.max_chars = max_chars;
+        opts.mcp_mode = true;
+        opts.env.insert("LSH_IN_MCP".into(), "1".into());
         opts.history_dir = if !self.history_dir.is_empty() {
             self.history_dir.clone()
         } else {
@@ -468,7 +470,11 @@ impl McpToolRuntime {
             }), &["action"], "Manage Files & Directories", false, true, false, false));
         }
         if executable {
-            tools.push(tool_def("lsh_run", CMD_RUN.summary, json!({
+            let run_desc = format!(
+                "{} Do not invoke 'lsh ...' via lsh_run; use lsh_explore / lsh_batch / lsh_edit / lsh_fs / lsh_meta directly.",
+                CMD_RUN.summary
+            );
+            tools.push(tool_def("lsh_run", &run_desc, json!({
                 "command": { "type": "string", "description": "Command line to execute" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "shell": pf(GLOBAL_FLAGS, "--shell", None),
@@ -590,9 +596,9 @@ impl McpToolRuntime {
         let res = process_output(OutputRequest { command: &format!("{} {}", action, path), stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
         let target_disp = format_mcp_target(a.cwd.as_deref(), path);
         let header = if action == "grep" {
-            format!("@@ $ lsh grep {:?} {} @@\n", a.pattern.as_deref().unwrap_or(""), target_disp)
+            format!("@@ grep {:?} {} @@\n", a.pattern.as_deref().unwrap_or(""), target_disp)
         } else {
-            format!("@@ $ lsh {} {} @@\n", action, target_disp)
+            format!("@@ {} {} @@\n", action, target_disp)
         };
         Ok((format!("{}{}", header, res.text), Some(0)))
     }
@@ -604,12 +610,12 @@ impl McpToolRuntime {
         match action.as_str() {
             "" | "status" => {
                 let (t, _) = sysinfo(&ctx);
-                Ok((format!("@@ $ lsh status @@\nlsh {} OK\nmcp_root: {}\n{}", CLI_VERSION, self.workspace_root.display(), t), Some(0)))
+                Ok((format!("@@ status @@\nlsh {} OK\nmcp_root: {}\n{}", CLI_VERSION, self.workspace_root.display(), t), Some(0)))
             }
             "cd" => {
                 let sid = session_id.unwrap_or("default");
                 let new_cwd = self.set_session_cwd(sid, a.cwd.as_deref().unwrap_or(""))?;
-                Ok((format!("@@ $ lsh cd @@\ncwd: {}\nmcp_root: {}", new_cwd.display(), self.workspace_root.display()), Some(0)))
+                Ok((format!("@@ cd @@\ncwd: {}\nmcp_root: {}", new_cwd.display(), self.workspace_root.display()), Some(0)))
             }
             "jobs" => {
                 let default_ja = if a.job_id.as_deref().is_some_and(|s| !s.trim().is_empty()) { "status" } else { "list" };
@@ -618,9 +624,9 @@ impl McpToolRuntime {
                     "list" => {
                         let snaps = self.jobs.list(session_id);
                         if snaps.is_empty() {
-                            return Ok(("@@ $ lsh jobs list @@\n(no background jobs)".into(), Some(0)));
+                            return Ok(("@@ jobs list @@\n(no background jobs)".into(), Some(0)));
                         }
-                        let mut out = String::from("@@ $ lsh jobs list @@\n");
+                        let mut out = String::from("@@ jobs list @@\n");
                         for s in &snaps {
                             let exit = s.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
                             let cmd_short = if s.command.chars().count() > 60 { format!("{}...", s.command.chars().take(57).collect::<String>()) } else { s.command.clone() };
@@ -668,7 +674,7 @@ impl McpToolRuntime {
                 if a.is_regex { cli.push("-E".into()); }
                 if let Some(c) = a.context { cli.extend(["-C".into(), c.to_string()]); }
                 if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
-                Ok((format!("@@ $ lsh history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
+                Ok((format!("@@ history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
             }
             other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported meta action '{}' (expected status|cd|stats|history|feedback)", other))),
         }
@@ -698,7 +704,7 @@ impl McpToolRuntime {
         let (formatted, _, all_ok) = execute_batch_opts(&ctx, &script, a.parallel, cancel)?;
         let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
         let mode_flag = if a.parallel { " --async" } else { "" };
-        Ok((format!("@@ $ ({}) lsh batch{} @@\n{}", cwd_label, mode_flag, formatted), Some(if all_ok { 0 } else { 1 })))
+        Ok((format!("@@ ({}) batch{} @@\n{}", cwd_label, mode_flag, formatted), Some(if all_ok { 0 } else { 1 })))
     }
 
     fn exec_run(&self, args: &Value, session_id: Option<&str>, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
@@ -733,6 +739,10 @@ impl McpToolRuntime {
         if exit_code != 0 {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
             out.push_str(&format!("[exit_code={}]\n", exit_code));
+        }
+        if crate::jsfilter::extract_command_heads(command).iter().any(|h| h.program == "lsh") {
+            if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
+            out.push_str("[tip: prefer MCP tools (lsh_explore/lsh_batch/lsh_edit/lsh_fs/lsh_meta) directly instead of shelling out to 'lsh']\n");
         }
         Ok((out, Some(exit_code)))
     }
@@ -902,7 +912,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn format_job_snapshot(snap: &JobSnapshot) -> String {
-    let mut out = format!("@@ $ lsh job {} ({}) @@\n", snap.id, snap.status.as_str());
+    let mut out = format!("@@ job {} ({}) @@\n", snap.id, snap.status.as_str());
     out.push_str(&format!("job_id: {}\nstatus: {}\nelapsed_ms: {}\ncwd: {}\ncmd: {}\n",
         snap.id, snap.status.as_str(), snap.elapsed_ms, snap.cwd.display(), snap.command));
     if let Some(ec) = snap.exit_code {

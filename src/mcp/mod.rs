@@ -101,6 +101,10 @@ pub fn run_mcp_cli(ctx: &ExecContext, args: &[String]) -> i32 {
         print!("{}", crate::args::format_command_help(&crate::args::CMD_MCP));
         return 0;
     }
+    if std::env::var("LSH_IN_MCP").is_ok_and(|v| v.trim() == "1") {
+        eprintln!("error: [POLICY_DENIED] refusing to start nested 'lsh mcp' inside an active MCP session (LSH_IN_MCP=1)");
+        return 3;
+    }
     let cfg = match parse_mcp_args(ctx, args) {
         Ok(c) => c,
         Err(e) => { eprintln!("error: {}", e); return e.exit_code(); }
