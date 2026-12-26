@@ -114,9 +114,11 @@ fn run_single_step(ctx: &ExecContext, idx: usize, op: &str, s: BatchStep, cancel
         "grep" => {
             let gopts = GrepOptions {
                 pattern: s.pattern.clone(), path: disp_path.into(), glob: s.glob.clone(),
+                kind: if s.kind.is_empty() { "all".into() } else { s.kind.clone() },
                 ignore_case: s.ignore_case, fixed: s.fixed,
                 context: GrepOptions::resolve_context(s.context, s.before_context, s.after_context),
                 before_context: s.before_context, after_context: s.after_context,
+                explicit_context: s.explicit_context || s.context.is_some() || s.before_context > 0 || s.after_context > 0,
                 limit: if s.limit == 0 { 200 } else { s.limit }, max_depth: if s.depth == 0 { DEFAULT_WALK_DEPTH } else { s.depth }, files_only: s.files_only, count_only: s.count_only,
             };
             grep_search(ctx, &gopts).map(|(t, _)| (format!("grep {:?}", s.pattern), t))

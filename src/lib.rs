@@ -18,6 +18,7 @@ pub mod patch;
 pub mod sandbox;
 pub mod shell;
 pub mod stats;
+pub mod symbols;
 pub mod types;
 pub mod version;
 pub mod view;

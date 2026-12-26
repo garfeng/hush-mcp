@@ -27,6 +27,7 @@ pub struct BatchStep {
     pub context: Option<usize>,
     pub before_context: usize,
     pub after_context: usize,
+    pub explicit_context: bool,
     pub start: Option<usize>,
     pub end: Option<usize>,
     pub names: Vec<String>,
@@ -169,9 +170,14 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
             s.files_only = p.has("-l");
             s.count_only = p.has("-c");
             s.glob = p.str_or("-g", "").to_string();
-            s.context = p.num_opt("-C")?;
-            s.after_context = p.num_or("-A", 0)?;
-            s.before_context = p.num_or("-B", 0)?;
+            s.kind = p.str_or("--kind", "").to_string();
+            let explicit_c = p.num_opt("-C")?;
+            let explicit_a = p.num_opt("-A")?;
+            let explicit_b = p.num_opt("-B")?;
+            s.context = explicit_c;
+            s.after_context = explicit_a.unwrap_or(0);
+            s.before_context = explicit_b.unwrap_or(0);
+            s.explicit_context = explicit_c.is_some() || explicit_a.is_some() || explicit_b.is_some();
             s.limit = p.num_or("-m", 0)?;
             s.depth = p.num_or("-d", 0)?;
             let pos = p.pos();

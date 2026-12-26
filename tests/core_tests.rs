@@ -838,18 +838,26 @@ fn test_feedback_regressions_per_step_budget_grep_context_paths_and_find_substri
 
     let (grep_ab, _, ok) = execute_batch(
         &ctx,
-        "@grep -A 1 -B 1 MATCH_HERE src/Core/Operators\n@grep MATCH_HERE src/Core/Operators/OperatorCallTuner.cs\n",
+        "@grep -A 1 -B 1 MATCH_HERE src/Core/Operators\n",
         None,
     )
     .unwrap();
     assert!(ok, "grep -A/-B batch failed: {}", grep_ab);
-    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs-2-line2_before1"));
-    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:3:line3_MATCH_HERE"));
-    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs-4-line4_after1"));
-    assert!(!grep_ab.contains("line1_before2"));
-    assert!(!grep_ab.contains("line5_after2"));
+    assert!(grep_ab.contains("@@ src/Core/Operators/OperatorCallTuner.cs:2-4 / 5 (match: L3) @@"), "got:\n{}", grep_ab);
+    assert!(grep_ab.contains("line2_before1\nline3_MATCH_HERE\nline4_after1\n"), "got:\n{}", grep_ab);
+    assert!(!grep_ab.contains("line1_before2"), "got:\n{}", grep_ab);
+    assert!(!grep_ab.contains("line5_after2"), "got:\n{}", grep_ab);
+
     // Single-file grep also preserves workspace-relative directory prefix
-    assert!(grep_ab.contains("src/Core/Operators/OperatorCallTuner.cs:3:line3_MATCH_HERE"));
+    let (grep_single, _, ok) = execute_batch(
+        &ctx,
+        "@grep MATCH_HERE src/Core/Operators/OperatorCallTuner.cs\n",
+        None,
+    )
+    .unwrap();
+    assert!(ok, "single-file grep failed: {}", grep_single);
+    assert!(grep_single.contains("@@ src/Core/Operators/OperatorCallTuner.cs:1-5 / 5 (match: L3) @@"), "got:\n{}", grep_single);
+    assert!(grep_single.contains("line3_MATCH_HERE\n"), "got:\n{}", grep_single);
 
     // 2. @find bare-word substring matching (case-insensitive) without wildcards or --fuzzy
     let (find_out, _, ok) = execute_batch(
@@ -947,27 +955,27 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
     let dir = temp_dir("chunks_and_grep_ctx");
     let ctx = ctx_for(&dir);
 
-    // 1. Default grep includes 1-line context, merges overlapping hunks without duplicates, and honors -C 0
+    // 1. Grep pure chunks: default 2-line ref context, explicit -C 1 merges overlapping hunks without duplicates, and honors -C 0
     let multi = "l1\nl2_hit_a\nl3_shared\nl4_hit_b\nl5\nl6\nl7\nl8_hit_c\nl9\n";
     fs::write(dir.join("multi.txt"), multi).unwrap();
 
     let (g_default, _, ok) = execute_batch(&ctx, "@grep hit multi.txt\n", None).unwrap();
     assert!(ok);
-    assert!(g_default.contains("multi.txt-1-l1"));
-    assert!(g_default.contains("multi.txt:2:l2_hit_a"));
-    assert!(g_default.contains("multi.txt-3-l3_shared"));
-    assert!(g_default.contains("multi.txt:4:l4_hit_b"));
-    assert!(g_default.contains("multi.txt-5-l5"));
-    // Overlapping line 3 must appear exactly once
+    assert!(g_default.contains("@@ multi.txt:1-9 / 9 (match: L2,L4,L8) @@"), "got:\n{}", g_default);
+    assert!(g_default.contains("l1\nl2_hit_a\nl3_shared\nl4_hit_b\nl5\n"), "got:\n{}", g_default);
     assert_eq!(g_default.matches("l3_shared").count(), 1);
-    // Disjoint hunk separator between line 5 and line 7
-    assert!(g_default.contains("--\nmulti.txt-7-l7"));
-    assert!(g_default.contains("multi.txt:8:l8_hit_c"));
-    assert!(g_default.contains("multi.txt-9-l9"));
+
+    let (g_c1, _, ok) = execute_batch(&ctx, "@grep -C 1 hit multi.txt\n", None).unwrap();
+    assert!(ok);
+    assert!(g_c1.contains("@@ multi.txt:1-5 / 9 (match: L2,L4) @@"), "got:\n{}", g_c1);
+    assert!(g_c1.contains("@@ multi.txt:7-9 / 9 (match: L8) @@"), "got:\n{}", g_c1);
+    assert_eq!(g_c1.matches("l3_shared").count(), 1);
+    assert!(!g_c1.contains("\nl6\n"), "disjoint -C 1 chunks should omit l6:\n{}", g_c1);
 
     let (g_zero, _, ok) = execute_batch(&ctx, "@grep -C 0 hit multi.txt\n", None).unwrap();
     assert!(ok);
-    assert!(g_zero.contains("multi.txt:2:l2_hit_a"));
+    assert!(g_zero.contains("@@ multi.txt:2-2 / 9 (match: L2) @@"), "got:\n{}", g_zero);
+    assert!(g_zero.contains("l2_hit_a\n"), "got:\n{}", g_zero);
     assert!(!g_zero.contains("l3_shared"));
     assert!(!g_zero.contains("l7"));
 
@@ -2080,6 +2088,280 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         record_stats: false,
     });
     assert!(!mcp_den.text.contains("lsh view flags must come before"), "got: {}", mcp_den.text);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_persistent_quickjs_and_custom_symbol_override() {
+    use lsh::symbols::{extract_symbols_for_lines, persistent_js_init_count};
+
+    let dir = temp_dir("sym_override");
+    let rs_lines = vec![
+        "pub fn alpha(x: i32) -> i32 {",
+        "    x + 1",
+        "}",
+    ];
+    let r1 = extract_symbols_for_lines(&dir, "a.rs", "rs", &rs_lines);
+    let init_after_first = persistent_js_init_count();
+    assert!(init_after_first >= 1);
+    assert!(r1.has_plugin);
+    assert_eq!(r1.symbols.len(), 1);
+    assert_eq!(r1.symbols[0].kind, "fn");
+    assert_eq!((r1.symbols[0].line, r1.symbols[0].end_line), (1, 3));
+
+    // Repeated calls on the same thread must reuse the persistent QuickJS Runtime + Context.
+    for _ in 0..5 {
+        let r = extract_symbols_for_lines(&dir, "a.rs", "rs", &rs_lines);
+        assert_eq!(r.symbols.len(), 1);
+    }
+    assert_eq!(persistent_js_init_count(), init_after_first, "QuickJS runtime should be reused on the same thread");
+
+    // Custom <cwd>/.lsh/symbols/*.js overrides built-in rs.js
+    let sym_dir = dir.join(".lsh").join("symbols");
+    fs::create_dir_all(&sym_dir).unwrap();
+    let custom_js = sym_dir.join("override_rs.js");
+    fs::write(
+        &custom_js,
+        r#"
+const extensions = ["rs"];
+const aliases = { myfn: ["custom_fn"] };
+const defaults = { ref: { before: 1, after: 1 }, def: { before: 0, maxLines: 20, fallbackAfter: 5 } };
+function extract(ctx) {
+  const out = [];
+  for (let i = 0; i < ctx.lines.length; i++) {
+    if (ctx.lines[i].includes("fn ")) {
+      out.push({ kind: "custom_fn", level: 1, line: i + 1, endLine: i + 2, signature: "CUSTOM:" + ctx.lines[i].trim() });
+    }
+  }
+  return out;
+}
+"#,
+    )
+    .unwrap();
+
+    let r_custom = extract_symbols_for_lines(&dir, "a.rs", "rs", &rs_lines);
+    assert!(r_custom.has_plugin);
+    assert_eq!(r_custom.symbols.len(), 1);
+    assert_eq!(r_custom.symbols[0].kind, "custom_fn");
+    assert_eq!(r_custom.symbols[0].end_line, 2);
+    assert!(r_custom.symbols[0].signature.starts_with("CUSTOM:"));
+    assert_eq!(r_custom.resolve_kind_targets("myfn"), vec!["custom_fn".to_string()]);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_builtin_symbols_md_cs_rs_py() {
+    use lsh::symbols::extract_symbols_for_lines;
+
+    let dir = temp_dir("sym_builtins");
+
+    // 1. symbols/md.js: h1/h2/h3, fenced code block ignored, exact section boundaries, header alias
+    let md_lines = vec![
+        "# Root Title",
+        "Intro line.",
+        "",
+        "## Section A",
+        "Body A1",
+        "```md",
+        "## Not A Heading",
+        "```",
+        "### Sub A1",
+        "Sub body",
+        "",
+        "## Section B",
+        "Body B1",
+        "",
+    ];
+    let md = extract_symbols_for_lines(&dir, "doc.md", "md", &md_lines);
+    assert!(md.has_plugin);
+    assert_eq!(md.resolve_kind_targets("header"), vec!["h1", "h2", "h3"]);
+    assert_eq!(md.symbols.len(), 4, "fenced heading must be ignored: {:?}", md.symbols);
+    assert_eq!((md.symbols[0].kind.as_str(), md.symbols[0].line, md.symbols[0].end_line), ("h1", 1, 13));
+    assert_eq!((md.symbols[1].kind.as_str(), md.symbols[1].line, md.symbols[1].end_line), ("h2", 4, 10));
+    assert_eq!((md.symbols[2].kind.as_str(), md.symbols[2].line, md.symbols[2].end_line), ("h3", 9, 10));
+    assert_eq!((md.symbols[3].kind.as_str(), md.symbols[3].line, md.symbols[3].end_line), ("h2", 12, 13));
+
+    // 2. symbols/cs.js: namespace, class, method + aliases
+    let cs_lines = vec![
+        "namespace Demo.App {",
+        "    public class Calculator {",
+        "        public int Add(int a, int b) {",
+        "            return a + b;",
+        "        }",
+        "    }",
+        "}",
+    ];
+    let cs = extract_symbols_for_lines(&dir, "Calc.cs", "cs", &cs_lines);
+    assert!(cs.has_plugin);
+    assert_eq!(cs.resolve_kind_targets("fn"), vec!["method"]);
+    assert!(cs.symbols.iter().any(|s| s.kind == "class" && s.line == 2 && s.end_line == 6));
+    assert!(cs.symbols.iter().any(|s| s.kind == "method" && s.line == 3 && s.end_line == 5));
+
+    // 3. symbols/rs.js: struct + fn
+    let rs_lines = vec![
+        "pub struct Point {",
+        "    pub x: i32,",
+        "    pub y: i32,",
+        "}",
+        "pub fn norm(p: &Point) -> i32 {",
+        "    p.x + p.y",
+        "}",
+    ];
+    let rs = extract_symbols_for_lines(&dir, "pt.rs", "rs", &rs_lines);
+    assert!(rs.has_plugin);
+    assert!(rs.symbols.iter().any(|s| s.kind == "struct" && s.line == 1 && s.end_line == 4));
+    assert!(rs.symbols.iter().any(|s| s.kind == "fn" && s.line == 5 && s.end_line == 7));
+
+    // 4. symbols/py.js: class + def, fn alias -> def
+    let py_lines = vec![
+        "class Worker:",
+        "    def run(self, x):",
+        "        y = x + 1",
+        "        return y",
+        "",
+        "def helper():",
+        "    return 42",
+    ];
+    let py = extract_symbols_for_lines(&dir, "worker.py", "py", &py_lines);
+    assert!(py.has_plugin);
+    assert_eq!(py.resolve_kind_targets("fn"), vec!["def"]);
+    assert!(py.symbols.iter().any(|s| s.kind == "class" && s.line == 1 && s.end_line == 4));
+    assert!(py.symbols.iter().any(|s| s.kind == "def" && s.line == 2 && s.end_line == 4));
+    assert!(py.symbols.iter().any(|s| s.kind == "def" && s.line == 6 && s.end_line == 7));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_grep_chunks_def_priority_kind_fallback_and_explicit_context() {
+    let dir = temp_dir("grep_chunks");
+    fs::write(
+        dir.join("a_caller.rs"),
+        "fn main() {\n    let a = 1;\n    let b = compute_val(a);\n    println!(\"{}\", b);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("z_def.rs"),
+        "// top comment\n/// doc for compute_val\npub fn compute_val(x: i32) -> i32 {\n    let doubled = x * 2;\n    doubled + 1\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("script.py"),
+        "def py_calc(n):\n    return n * 3\n\nres = py_calc(7)\n",
+    )
+    .unwrap();
+
+    let ctx = ctx_for(&dir);
+
+    // 1. Default kind=all: definition chunk (z_def.rs) sorted BEFORE reference chunk (a_caller.rs), pure chunk body
+    let mut gopts = GrepOptions::default();
+    gopts.pattern = "compute_val".into();
+    let (out, val) = grep_search(&ctx, &gopts).unwrap();
+    assert_eq!(val["kind"], "all");
+    let def_pos = out.find("@@ z_def.rs:1-6 / 6 [fn] (match: L2,L3) @@")
+        .or_else(|| out.find("@@ z_def.rs:1-6 / 6 [fn] (match: L3) @@"))
+        .expect(&format!("expected def chunk header, got:\n{}", out));
+    let ref_pos = out.find("@@ a_caller.rs:1-5 / 5 (match: L3) @@")
+        .expect(&format!("expected ref chunk header, got:\n{}", out));
+    assert!(def_pos < ref_pos, "definition chunk must be sorted above reference chunk:\n{}", out);
+    // Pure code lines without path/line prefix
+    assert!(out.contains("\npub fn compute_val(x: i32) -> i32 {\n"), "got:\n{}", out);
+    assert!(!out.contains("z_def.rs:3:"), "must not have legacy path:line: prefix:\n{}", out);
+
+    // 2. Python fn alias -> def
+    let mut gpy = GrepOptions::default();
+    gpy.pattern = "py_calc".into();
+    gpy.kind = "fn".into();
+    let (py_out, py_val) = grep_search(&ctx, &gpy).unwrap();
+    assert_eq!(py_val["kind_fallback"], false);
+    assert!(py_out.contains("[def] (match: L1) @@"), "got:\n{}", py_out);
+    assert!(!py_out.contains("res = py_calc(7)"), "kind=fn should exclude ref-only chunk:\n{}", py_out);
+
+    // 3. Kind 0-match auto fallback
+    let mut gfb = GrepOptions::default();
+    gfb.pattern = "compute_val".into();
+    gfb.kind = "class".into();
+    let (fb_out, fb_val) = grep_search(&ctx, &gfb).unwrap();
+    assert_eq!(fb_val["kind_fallback"], true);
+    assert!(fb_out.contains("pub fn compute_val"), "fallback must still show matches:\n{}", fb_out);
+    assert!(
+        fb_out.contains("[note: kind 'class' had no symbol match (available for .rs:"),
+        "expected fallback note, got:\n{}",
+        fb_out
+    );
+    assert!(fb_out.contains("; showing all matches]"), "got:\n{}", fb_out);
+
+    // 4. Explicit -C 0 overrides symbol expansion
+    let mut gexp = GrepOptions::default();
+    gexp.pattern = "compute_val".into();
+    gexp.context = 0;
+    gexp.explicit_context = true;
+    let (exp_out, _) = grep_search(&ctx, &gexp).unwrap();
+    assert!(exp_out.contains("@@ a_caller.rs:3-3 / 5 (match: L3) @@"), "got:\n{}", exp_out);
+    assert!(!exp_out.contains("[fn]"), "explicit context should not do def expansion:\n{}", exp_out);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_map_ranges_and_mcp_cli_truncation_notice() {
+    let dir = temp_dir("map_ranges");
+    fs::write(dir.join("a.rs"), "pub fn alpha() -> i32 {\n    1\n}\n").unwrap();
+    fs::write(dir.join("b.rs"), "pub fn beta() -> i32 {\n    2\n}\n").unwrap();
+
+    let cli_ctx = ctx_for(&dir);
+    let (cli_map, val) = build_repo_map(&cli_ctx, ".", 1, 20).unwrap();
+    assert!(cli_map.contains("L1-L3 [fn]: pub fn alpha() -> i32"), "got:\n{}", cli_map);
+    assert!(cli_map.contains("pass --max-files N"), "CLI map should mention --max-files N:\n{}", cli_map);
+    assert_eq!(val["files"][0]["symbols"][0]["kind"], "fn");
+    assert_eq!(val["files"][0]["symbols"][0]["end_line"], 3);
+
+    let mut mcp_ctx = ctx_for(&dir);
+    mcp_ctx.opts.mcp_mode = true;
+    let (mcp_map, _) = build_repo_map(&mcp_ctx, ".", 1, 20).unwrap();
+    assert!(mcp_map.contains("pass max_files=N"), "MCP map should mention max_files=N:\n{}", mcp_map);
+    assert!(!mcp_map.contains("--max-files"), "MCP map must not leak --max-files:\n{}", mcp_map);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cat_soft_tip_threshold_and_slices() {
+    let dir = temp_dir("cat_tip");
+    let small_120: String = (1..=120).map(|i| format!("line {}\n", i)).collect();
+    let big_121: String = (1..=121).map(|i| format!("line {}\n", i)).collect();
+    fs::write(dir.join("small.txt"), &small_120).unwrap();
+    fs::write(dir.join("big.txt"), &big_121).unwrap();
+
+    let cli_ctx = ctx_for(&dir);
+    let mut mcp_ctx = ctx_for(&dir);
+    mcp_ctx.opts.mcp_mode = true;
+
+    // <= 120 lines: zero tip
+    let (s_cli, _) = read_file_lines(&cli_ctx, "small.txt", None, None, false).unwrap();
+    assert!(!s_cli.contains("[tip:"), "120L file must not emit tip");
+
+    // > 120 lines un-sliced: CLI vs MCP soft tip
+    let (b_cli, _) = read_file_lines(&cli_ctx, "big.txt", None, None, false).unwrap();
+    assert!(
+        b_cli.contains("[tip: full read of 121L file; prefer 'lsh grep' or 'lsh map' to read targeted chunks]"),
+        "got:\n{}",
+        b_cli
+    );
+    let (b_mcp, _) = read_file_lines(&mcp_ctx, "big.txt", None, None, false).unwrap();
+    assert!(
+        b_mcp.contains("[tip: full read of 121L file; prefer lsh_explore(action=\"grep\"|\"map\") to read targeted chunks]"),
+        "got:\n{}",
+        b_mcp
+    );
+
+    // Sliced read of > 120L file: zero tip
+    let (sl1, _) = read_file_lines(&cli_ctx, "big.txt", Some(1), Some(40), false).unwrap();
+    assert!(!sl1.contains("[tip:"), "sliced cat must not emit tip");
+    let (sl2, _) = read_file_lines(&mcp_ctx, "big.txt:1-40", None, None, false).unwrap();
+    assert!(!sl2.contains("[tip:"), "inline sliced cat must not emit tip");
 
     let _ = fs::remove_dir_all(&dir);
 }

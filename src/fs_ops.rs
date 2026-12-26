@@ -1,13 +1,14 @@
-use crate::chunks::{format_grep_hunks, format_line_slice, normalize_lines, split_normalized_lines};
+use crate::chunks::{format_line_slice, normalize_lines, split_normalized_lines};
 use crate::error::ApiError;
 use crate::sandbox::{clean_path, is_path_within_root, is_resolved_within_canon_root, resolve_real_path, validate_sandbox_path};
+use crate::symbols::{extract_symbols_for_lines, SymbolExtraction, SymbolInfo};
 use crate::types::ExecContext;
 use crate::view::LineMatcher;
 use chrono::{DateTime, Utc};
 use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -243,19 +244,174 @@ fn fuzzy_path_score(rel: &str, name: &str, q: &str, q_chars: &[char], tokens: &[
 
 pub struct GrepOptions {
     pub pattern: String, pub path: String, pub glob: String,
+    pub kind: String,
     pub ignore_case: bool, pub fixed: bool,
     pub context: usize, pub before_context: usize, pub after_context: usize,
+    pub explicit_context: bool,
     pub limit: usize, pub max_depth: usize, pub files_only: bool, pub count_only: bool,
 }
 impl Default for GrepOptions {
     fn default() -> Self {
-        Self { pattern: String::new(), path: ".".into(), glob: String::new(), ignore_case: false, fixed: false, context: 1, before_context: 0, after_context: 0, limit: 200, max_depth: DEFAULT_WALK_DEPTH, files_only: false, count_only: false }
+        Self {
+            pattern: String::new(), path: ".".into(), glob: String::new(),
+            kind: "all".into(),
+            ignore_case: false, fixed: false,
+            context: 1, before_context: 0, after_context: 0,
+            explicit_context: false,
+            limit: 200, max_depth: DEFAULT_WALK_DEPTH, files_only: false, count_only: false,
+        }
     }
 }
 impl GrepOptions {
     pub fn resolve_context(explicit_c: Option<usize>, before: usize, after: usize) -> usize {
         explicit_c.unwrap_or(if before > 0 || after > 0 { 0 } else { 1 })
     }
+}
+
+struct MatchedGrepFile {
+    rel: String,
+    ext: String,
+    lines: Vec<String>,
+    hit_lines: Vec<usize>, // 1-based sorted
+}
+
+struct GrepChunk {
+    file_idx: usize,
+    start: usize, // 1-based inclusive
+    end: usize,   // 1-based inclusive
+    kind: Option<String>,
+    match_lines: Vec<usize>, // 1-based sorted unique
+}
+
+fn format_grep_chunk(file: &MatchedGrepFile, chunk: &GrepChunk) -> String {
+    let total = file.lines.len();
+    let start = chunk.start.max(1).min(total);
+    let end = chunk.end.max(start).min(total);
+    let matches_str = chunk
+        .match_lines
+        .iter()
+        .map(|l| format!("L{}", l))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut out = match &chunk.kind {
+        Some(k) => format!("@@ {}:{}-{} / {} [{}] (match: {}) @@\n", file.rel, start, end, total, k, matches_str),
+        None => format!("@@ {}:{}-{} / {} (match: {}) @@\n", file.rel, start, end, total, matches_str),
+    };
+    for line in &file.lines[(start - 1)..end] {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+fn build_explicit_chunks(file_idx: usize, file: &MatchedGrepFile, before_ctx: usize, after_ctx: usize) -> Vec<GrepChunk> {
+    let total = file.lines.len();
+    if total == 0 || file.hit_lines.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<GrepChunk> = Vec::new();
+    for &hit in &file.hit_lines {
+        let lo = hit.saturating_sub(before_ctx).max(1);
+        let hi = hit.saturating_add(after_ctx).min(total);
+        if let Some(last) = out.last_mut() {
+            if lo <= last.end + 1 {
+                last.end = last.end.max(hi);
+                if !last.match_lines.contains(&hit) {
+                    last.match_lines.push(hit);
+                }
+                continue;
+            }
+        }
+        out.push(GrepChunk { file_idx, start: lo, end: hi, kind: None, match_lines: vec![hit] });
+    }
+    out
+}
+
+fn classify_file_chunks(
+    file_idx: usize,
+    file: &MatchedGrepFile,
+    ext_res: &SymbolExtraction,
+    req_kind: &str,
+) -> (Vec<GrepChunk>, Vec<GrepChunk>) {
+    let total = file.lines.len();
+    if total == 0 || file.hit_lines.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut sym_by_line: HashMap<usize, &SymbolInfo> = HashMap::new();
+    for s in &ext_res.symbols {
+        sym_by_line.entry(s.line).or_insert(s);
+    }
+    let is_all = req_kind == "all";
+    let is_def = req_kind == "def";
+    let is_ref = req_kind == "ref";
+    let target_kinds: Vec<String> = if !is_all && !is_def && !is_ref {
+        ext_res.resolve_kind_targets(req_kind)
+    } else {
+        Vec::new()
+    };
+
+    let mut def_chunks: Vec<GrepChunk> = Vec::new();
+    let mut ref_hits: Vec<usize> = Vec::new();
+
+    for &hit in &file.hit_lines {
+        if let Some(sym) = sym_by_line.get(&hit) {
+            let include_def = if is_all || is_def {
+                true
+            } else if is_ref {
+                false
+            } else {
+                target_kinds.iter().any(|tk| tk == &sym.kind)
+            };
+            if include_def {
+                let dcfg = ext_res.defaults.def_for_kind(&sym.kind);
+                let lo = sym.line.saturating_sub(dcfg.before).max(1);
+                let hi = sym.end_line.max(sym.line).min(total);
+                def_chunks.push(GrepChunk {
+                    file_idx,
+                    start: lo,
+                    end: hi,
+                    kind: Some(sym.kind.clone()),
+                    match_lines: vec![hit],
+                });
+            }
+        } else if is_all || is_ref {
+            ref_hits.push(hit);
+        }
+    }
+
+    // For `all`, fold ref hits that already fall inside an emitted def chunk into that def chunk's match_lines.
+    let mut remaining_ref_hits = Vec::with_capacity(ref_hits.len());
+    for hit in ref_hits {
+        if is_all {
+            if let Some(dc) = def_chunks.iter_mut().find(|c| hit >= c.start && hit <= c.end) {
+                if !dc.match_lines.contains(&hit) {
+                    dc.match_lines.push(hit);
+                    dc.match_lines.sort_unstable();
+                }
+                continue;
+            }
+        }
+        remaining_ref_hits.push(hit);
+    }
+
+    let rcfg = ext_res.defaults.ref_ctx;
+    let mut ref_chunks: Vec<GrepChunk> = Vec::new();
+    for hit in remaining_ref_hits {
+        let lo = hit.saturating_sub(rcfg.before).max(1);
+        let hi = hit.saturating_add(rcfg.after).min(total);
+        if let Some(last) = ref_chunks.last_mut() {
+            if lo <= last.end + 1 {
+                last.end = last.end.max(hi);
+                if !last.match_lines.contains(&hit) {
+                    last.match_lines.push(hit);
+                }
+                continue;
+            }
+        }
+        ref_chunks.push(GrepChunk { file_idx, start: lo, end: hi, kind: None, match_lines: vec![hit] });
+    }
+
+    (def_chunks, ref_chunks)
 }
 
 pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Value), ApiError> {
@@ -268,7 +424,12 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     let compiled_glob = (!opts.glob.is_empty()).then(|| CompiledGlob::new(&opts.glob));
     let lim = if opts.limit == 0 { 200 } else { opts.limit };
 
-    let (mut text, mut results, mut matched_files, mut truncated) = (String::new(), Vec::new(), HashSet::new(), false);
+    let req_kind_raw = opts.kind.trim();
+    let req_kind = if req_kind_raw.is_empty() { "all".to_string() } else { req_kind_raw.to_ascii_lowercase() };
+
+    let (mut text, mut results, mut matched_files_set, mut truncated) = (String::new(), Vec::new(), HashSet::new(), false);
+    let mut matched_files: Vec<MatchedGrepFile> = Vec::new();
+
     let mut scan_file = |file: &Path, is_symlink: bool| -> bool {
         if !entry_within_sandbox(canon_sb.as_deref(), file, is_symlink) { return false; }
         let rel = rel_display(&base_cwd, file);
@@ -280,25 +441,33 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
         let Ok(bytes) = fs::read(file) else { return false };
         if bytes.iter().take(8192).any(|&b| b == 0) { return false; }
         let content = String::from_utf8_lossy(&bytes);
-        let lines: Vec<&str> = content.lines().collect();
+        let norm = normalize_lines(&content);
+        let lines = split_normalized_lines(&norm);
         let mut file_hits = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             if !matcher.is_match(line) { continue; }
             if opts.files_only {
-                if matched_files.insert(rel.clone()) {
+                if matched_files_set.insert(rel.clone()) {
                     text.push_str(&format!("{}\n", rel));
                     results.push(json!({ "file": rel }));
                     if results.len() >= lim { truncated = true; return true; }
                 }
                 break;
             }
-            file_hits.push(i);
+            file_hits.push(i + 1);
             results.push(json!({ "file": rel, "line": i + 1, "text": line }));
             if results.len() >= lim { truncated = true; break; }
         }
-        if opts.count_only && !file_hits.is_empty() { text.push_str(&format!("{}:{}\n", rel, file_hits.len())); }
-        else if !opts.files_only && !file_hits.is_empty() {
-            text.push_str(&format_grep_hunks(Some(&rel), &lines, &file_hits, before_ctx, after_ctx, false));
+        if opts.count_only && !file_hits.is_empty() {
+            text.push_str(&format!("{}:{}\n", rel, file_hits.len()));
+        } else if !opts.files_only && !file_hits.is_empty() {
+            let ext = file.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            matched_files.push(MatchedGrepFile {
+                rel,
+                ext,
+                lines: lines.into_iter().map(|s| s.to_string()).collect(),
+                hit_lines: file_hits,
+            });
         }
         results.len() >= lim
     };
@@ -315,9 +484,84 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
             if scan_file(e.path(), e.file_type().is_symlink()) { break; }
         }
     }
+
+    let mut kind_fallback = false;
+    if !opts.files_only && !opts.count_only && !matched_files.is_empty() {
+        if opts.explicit_context {
+            for (fi, mf) in matched_files.iter().enumerate() {
+                for ch in build_explicit_chunks(fi, mf, before_ctx, after_ctx) {
+                    text.push_str(&format_grep_chunk(mf, &ch));
+                }
+            }
+        } else {
+            // Invoke JS extract() at most ONCE per matched file.
+            let extractions: Vec<SymbolExtraction> = matched_files
+                .iter()
+                .map(|mf| {
+                    let refs: Vec<&str> = mf.lines.iter().map(|s| s.as_str()).collect();
+                    extract_symbols_for_lines(&base_cwd, &mf.rel, &mf.ext, &refs)
+                })
+                .collect();
+
+            let mut all_defs = Vec::new();
+            let mut all_refs = Vec::new();
+            for (fi, (mf, ex)) in matched_files.iter().zip(extractions.iter()).enumerate() {
+                let (mut ds, mut rs) = classify_file_chunks(fi, mf, ex, &req_kind);
+                all_defs.append(&mut ds);
+                all_refs.append(&mut rs);
+            }
+
+            if all_defs.is_empty() && all_refs.is_empty() && req_kind != "all" {
+                kind_fallback = true;
+                for (fi, (mf, ex)) in matched_files.iter().zip(extractions.iter()).enumerate() {
+                    let (mut ds, mut rs) = classify_file_chunks(fi, mf, ex, "all");
+                    all_defs.append(&mut ds);
+                    all_refs.append(&mut rs);
+                }
+            }
+
+            for ch in &all_defs {
+                text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
+            }
+            for ch in &all_refs {
+                text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
+            }
+
+            if kind_fallback {
+                let mut avail_by_ext: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for (mf, ex) in matched_files.iter().zip(extractions.iter()) {
+                    let ext_key = if mf.ext.is_empty() { "plain".into() } else { mf.ext.clone() };
+                    avail_by_ext.entry(ext_key).or_insert_with(|| ex.available_kinds.clone());
+                }
+                let avail_desc = avail_by_ext
+                    .into_iter()
+                    .map(|(ext, kinds)| {
+                        let ks = if kinds.is_empty() { "none".into() } else { kinds.join(", ") };
+                        format!("available for .{}: {}", ext, ks)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let display_kind = if req_kind_raw.is_empty() { req_kind.as_str() } else { req_kind_raw };
+                text.push_str(&format!(
+                    "[note: kind '{}' had no symbol match ({}); showing all matches]\n",
+                    display_kind, avail_desc
+                ));
+            }
+        }
+    }
+
     if scan_capped { text.push_str(&format!("... [grep scan capped at {} files (max_depth={}); narrow path/glob]\n", MAX_GREP_FILES_SCANNED, effective_depth)); }
     else if truncated { text.push_str(&format!("... [match limit {} reached; narrow path/glob or pass -m N]\n", lim)); }
-    Ok((text, json!({ "pattern": opts.pattern, "literal_fallback": literal_fallback, "count": results.len(), "max_depth": effective_depth, "truncated": truncated || scan_capped, "matches": results })))
+    Ok((text, json!({
+        "pattern": opts.pattern,
+        "kind": req_kind,
+        "kind_fallback": kind_fallback,
+        "literal_fallback": literal_fallback,
+        "count": results.len(),
+        "max_depth": effective_depth,
+        "truncated": truncated || scan_capped,
+        "matches": results
+    })))
 }
 
 pub fn read_file_lines(ctx: &ExecContext, raw_spec: &str, start_override: Option<usize>, end_override: Option<usize>, line_numbers: bool) -> Result<(String, Value), ApiError> {
@@ -332,10 +576,18 @@ pub fn read_file_lines(ctx: &ExecContext, raw_spec: &str, start_override: Option
     let norm = normalize_lines(&content);
     let lines = split_normalized_lines(&norm);
     let total = lines.len();
+    let is_sliced = start_override.is_some() || end_override.is_some() || slice_start.is_some() || slice_end.is_some();
     let (start, end) = (start_override.or(slice_start).unwrap_or(1).max(1), end_override.or(slice_end).unwrap_or(total).min(total));
-    let (out, j_start, j_end) = if start <= total && end >= start {
+    let (mut out, j_start, j_end) = if start <= total && end >= start {
         (format_line_slice(&lines[(start - 1)..end], start, total, line_numbers), start, end)
     } else { (String::new(), 0, 0) };
+    if !is_sliced && total > 120 {
+        if ctx.opts.mcp_mode {
+            out.push_str(&format!("[tip: full read of {}L file; prefer lsh_explore(action=\"grep\"|\"map\") to read targeted chunks]\n", total));
+        } else {
+            out.push_str(&format!("[tip: full read of {}L file; prefer 'lsh grep' or 'lsh map' to read targeted chunks]\n", total));
+        }
+    }
     let val = json!({ "path": path.display().to_string(), "sha256": sha, "total_lines": total, "start_line": j_start, "end_line": j_end, "content": &out });
     Ok((out, val))
 }

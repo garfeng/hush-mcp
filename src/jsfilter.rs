@@ -2,16 +2,17 @@ use crate::chunks::format_hunks;
 use crate::denoise::{format_duration_ms, normalize_cr_overwrites, relativize_path_in_line, strip_ansi};
 use crate::error::ApiError;
 use crate::history::truncate_head_tail;
+use crate::symbols::with_persistent_quickjs;
 use crate::types::{home_dir, CLIENT_INLINE_CHARS};
 use crate::view::LineMatcher;
 use regex_lite::Regex;
-use rquickjs::{Context, Function, Object, Runtime, Value as JsValue};
+use rquickjs::{Function, Object, Value as JsValue};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub const DEFAULT_JS_FILTER_TIMEOUT_MS: u64 = 50;
 pub const EXAMPLE_JS_FILTER: &str = include_str!("../filters/example.js");
@@ -151,15 +152,8 @@ fn js_host_grep_json(lines_json: &str, pattern: &str, opts_json: &str) -> String
 }
 
 pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, timeout_ms: u64) -> Result<Option<JsFilterOutput>, ApiError> {
-    let rt = Runtime::new().map_err(|e| ApiError::internal(format!("quickjs init: {}", e)))?;
-    rt.set_memory_limit(16 * 1024 * 1024);
-    rt.set_max_stack_size(512 * 1024);
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1));
-    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
-    let ctx = Context::full(&rt).map_err(|e| ApiError::internal(format!("quickjs ctx: {}", e)))?;
     let cwd_cap = input.cwd.clone();
-
-    ctx.with(|js| -> Result<Option<JsFilterOutput>, String> {
+    with_persistent_quickjs(timeout_ms, |js, is_timed_out| -> Result<Option<JsFilterOutput>, String> {
         let g = js.globals();
         let lsh_obj = Object::new(js.clone()).map_err(|e| e.to_string())?;
         lsh_obj.set("relpath", Function::new(js.clone(), move |s: String| relativize_path_in_line(&s, &cwd_cap)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -182,7 +176,7 @@ pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, ti
             "(function(){{\n{source}\nconst __ctx=JSON.parse(__lsh_ctx_json);if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
         );
         let val: JsValue = js.eval(runner.as_bytes()).map_err(|e| {
-            if Instant::now() >= deadline { format!("filter '{}' timed out after {}ms", name, timeout_ms) } else { format!("filter '{}' error: {}", name, e) }
+            if is_timed_out() { format!("filter '{}' timed out after {}ms", name, timeout_ms) } else { format!("filter '{}' error: {}", name, e) }
         })?;
         let s = val.as_string().and_then(|st| st.to_string().ok()).unwrap_or_default();
         if s.is_empty() { return Ok(None); }
@@ -193,7 +187,7 @@ pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, ti
             summary: p.get("summary").and_then(|v| v.as_str()).unwrap_or("").into(),
             truncated: p.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false),
         }))
-    }).map_err(ApiError::internal)
+    })
 }
 
 pub fn parse_js_filter_priority(source: &str) -> i64 {

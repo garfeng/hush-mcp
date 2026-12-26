@@ -79,8 +79,8 @@ struct ExploreArgs {
     files_only: bool,
     count_only: bool,
     context: Option<usize>,
-    before_context: usize,
-    after_context: usize,
+    before_context: Option<usize>,
+    after_context: Option<usize>,
     #[serde(alias = "start_line")]
     start: Option<usize>,
     #[serde(alias = "end_line")]
@@ -385,7 +385,7 @@ impl McpToolRuntime {
                 "pattern": { "type": "string", "description": "Search regex/literal (grep) or filename glob/substring (find)" },
                 "query": pf(CMD_FIND.flags, "--fuzzy", Some("find")),
                 "glob": pf(CMD_GREP.flags, "--glob", Some("grep")),
-                "kind": { "type": "string", "enum": ["file", "dir"], "description": "Entry type filter (find)" },
+                "kind": { "type": "string", "description": "Entry type filter: 'file'|'dir' [find]; or symbol kind filter: 'all'|'def'|'ref'|language kind/alias (default 'all') [grep]" },
                 "depth": pf(CMD_GREP.flags, "--depth", Some("ctx/tree/ls/find/grep")),
                 "limit": pf(CMD_GREP.flags, "--limit", Some("grep/find/tree/ls/ctx")),
                 "include_map": { "type": "boolean", "description": "Include code symbol skeleton map in ctx (default true)" },
@@ -563,11 +563,14 @@ impl McpToolRuntime {
             "" | "ctx" => build_workspace_ctx(&ctx, path, a.depth.unwrap_or(2), a.max_entries.or(a.limit).unwrap_or(120), a.include_map.unwrap_or(true))?.0,
             "grep" => {
                 let pat = a.pattern.as_deref().unwrap_or("");
+                let (before, after) = (a.before_context.unwrap_or(0), a.after_context.unwrap_or(0));
+                let explicit_context = a.context.is_some() || a.before_context.is_some() || a.after_context.is_some();
                 let gopts = GrepOptions {
                     pattern: pat.into(), path: path.into(), glob: a.glob.unwrap_or_default(),
+                    kind: a.kind.unwrap_or_else(|| "all".into()),
                     ignore_case: a.ignore_case, fixed: a.fixed,
-                    context: GrepOptions::resolve_context(a.context, a.before_context, a.after_context),
-                    before_context: a.before_context, after_context: a.after_context,
+                    context: GrepOptions::resolve_context(a.context, before, after),
+                    before_context: before, after_context: after, explicit_context,
                     limit: a.limit.unwrap_or(200), max_depth: a.depth.unwrap_or(DEFAULT_WALK_DEPTH), files_only: a.files_only, count_only: a.count_only,
                 };
                 grep_search(&ctx, &gopts)?.0

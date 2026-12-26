@@ -327,12 +327,13 @@ cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy que
     ],
     examples: &["lsh find \"*.rs\" src", "lsh find handler src", "lsh find -t d -d 2 ."]);
 
-cmd!(CMD_GREP, "grep", "Read", "Search file contents with default 1-line context & merged hunks", "lsh grep [options] <pattern> [path]",
+cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "lsh grep [options] <pattern> [path]",
     flags: &[
         sw!(&["-i", "--ignore-case"], "Case-insensitive search"), sw!(&["-F", "--fixed-strings"], "Literal substring search (disable regex)"),
         sw!(&["-l", "--files-with-matches"], "Print matching file paths only"), sw!(&["-c", "--count"], "Print match count per matching file"),
         sw!(&["-n", "--line-number"], "Include line numbers (always enabled)"),
         vl!(&["-g", "--glob"], "<PAT>", None, "Filter files by glob (e.g. \"*.rs\")"),
+        vl!(&["--kind"], "<KIND>", Some("all"), "Symbol kind filter: all|def|ref or language kind/alias"),
         vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines before & after match"),
         vl!(&["-A", "--after-context"], "<N>", Some("0"), "Context lines after match"),
         vl!(&["-B", "--before-context"], "<N>", Some("0"), "Context lines before match"),
@@ -340,7 +341,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with default 1-line context
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)", &["--max-depth"]),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern"),
     ],
-    examples: &["lsh grep \"fn main\" src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
+    examples: &["lsh grep \"fn main\" src", "lsh grep --kind fn compute src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
     notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
 
 cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "lsh cat [options] <file[:start-end]> [...]",
