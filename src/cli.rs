@@ -1,6 +1,6 @@
 use crate::args::{
     self, parse_bool_inline, CMD_BATCH, CMD_CAT, CMD_CP, CMD_CTX, CMD_EDIT, CMD_FILTER, CMD_FIND,
-    CMD_GREP, CMD_HEAD, CMD_INIT, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_PATCH, CMD_RM, CMD_STATS,
+    CMD_GREP, CMD_HEAD, CMD_INIT, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_RM, CMD_STATS,
     CMD_TAIL, CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
 };
 use crate::batch::execute_batch_opts;
@@ -18,7 +18,6 @@ use crate::history::run_history_command;
 use crate::init::run_init;
 use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
 use crate::map::build_repo_map;
-use crate::patch::{apply_patch, PatchOptions};
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::{record_stat_ext, record_stat_full, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
@@ -68,7 +67,7 @@ fn run_cli_inner(args: &[String], stdin_override: Option<String>, from_json_nest
         println!(
             "lsh {} — Cross-Language Agent-Native Local Shell\n\
 Usage: lsh [options] <command> [args...] | lsh [options] <shell-cmd...>\n\
-Core:  ctx | map | tree | ls | find | grep | cat | edit | patch | batch | history\n\
+Core:  ctx | map | tree | ls | find | grep | cat | edit | batch | history\n\
 More:  lsh --help (full options) | lsh agent-guide (AI rules) | lsh init (setup & MCP) | lsh feedback \"<note>\"",
             CLI_VERSION
         );
@@ -186,7 +185,6 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
             record_stat_ext(cmd, out.len(), out.len(), "builtin", 0, "cli", 0);
             emit_text_or_json(ctx, &out, &val)
         }
-        "patch" => cmd_patch(ctx, sub),
         "batch" => cmd_batch(ctx, sub),
         "history" => {
             let (t, v) = run_history_command(&ctx.opts, sub)?;
@@ -495,22 +493,6 @@ fn cmd_rm_or_mkdir(ctx: &ExecContext, args: &[String], is_rm: bool) -> Result<i3
     if ctx.opts.json_mode { emit_json_one_or_many(ctx, &results); }
     record_stat_ext(if is_rm { "rm" } else { "mkdir" }, 0, 0, "builtin", 0, "cli", 0);
     Ok(0)
-}
-
-fn cmd_patch(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
-    let p = CMD_PATCH.parse(args)?;
-    let local_unesc = p.has("--unescape") && !ctx.opts.unescape;
-    let mut popts = PatchOptions { dry_run: p.has("--dry-run"), reverse: p.has("-R"), three_way: p.has("-3"), strip: p.num_or("-p", 1)?, ..Default::default() };
-    let patch_file = p.str_opt("-f").or_else(|| p.pos().last().map(|s| s.as_str())).unwrap_or("");
-    if !patch_file.is_empty() {
-        let raw = std::fs::read_to_string(ctx.resolve_path(patch_file)?)?;
-        popts.patch = if ctx.opts.unescape || local_unesc { args::unescape_unicode(&raw) } else { raw };
-    } else if has_stdin(ctx) {
-        popts.patch = read_stdin_utf8(ctx, local_unesc)?;
-    }
-    let (t, v) = apply_patch(ctx, &popts)?;
-    record_stat_ext("patch", t.len(), t.len(), "builtin", 0, "cli", 0);
-    emit_text_or_json(ctx, &t, &v)
 }
 
 fn cmd_batch(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {

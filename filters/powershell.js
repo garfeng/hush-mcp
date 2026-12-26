@@ -23,8 +23,8 @@ function filter(ctx) {
     return { text: r.text, summary: `pwsh OK (${nonEmpty.length}L -> 6L)`, truncated: Boolean(r.truncated) };
   }
 
-  const g = lsh.grep(entries, /^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|\bthrow\b|\berror\b/i, { before: 1, after: 3 });
+  const g = lsh.grep(entries, /^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|^\s*error(?:\[[^\]]+\])?:|^\s*-->\s|\bFAILED\b|\bthrow\b|\berror\b/i, { before: 1, after: 3 });
   if (g.count === 0) return null;
-  const r = lsh.formatChunks(g.matches.slice(0, 50), total, ctx.max_chars || 0);
+  const r = lsh.formatChunks(g.matches.slice(0, 80), total, ctx.max_chars || 0);
   return { text: r.text, summary: `pwsh failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

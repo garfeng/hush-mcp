@@ -236,7 +236,7 @@ impl McpOAuthServer {
         const SCOPE_META: &[(&str, &str, &str)] = &[
             (SCOPE_READ, "scope_read", "read files, context, and history"),
             (SCOPE_EXEC, "scope_exec", "execute shell commands &amp; batch exec steps"),
-            (SCOPE_WRITE, "scope_write", "apply patches &amp; write files"),
+            (SCOPE_WRITE, "scope_write", "edit &amp; write files"),
         ];
         let mut scope_boxes = String::new();
         for &(sc, field, label) in SCOPE_META {

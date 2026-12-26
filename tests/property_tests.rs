@@ -20,8 +20,7 @@ use lsh::history::{
 use lsh::init::run_init;
 use lsh::jsfilter::{run_js_filters, JsFilterInput};
 use lsh::sandbox::{
-    clean_path, is_path_within_root, validate_sandbox_path, validate_unified_diff_paths,
-    McpExecPolicy,
+    clean_path, is_path_within_root, validate_sandbox_path, McpExecPolicy,
 };
 use lsh::shell::{build_command_string, exec_shell_raw, ShellExecRequest};
 use lsh::stats::{format_bytes_signed, format_tokens_signed};
@@ -139,41 +138,6 @@ fn prop_sandbox_path_containment() {
     ctx.sandbox_root = Some(root.clone());
     assert!(delete_path(&ctx, ".").is_err());
     assert!(delete_path(&ctx, &root.display().to_string()).is_err());
-    let _ = fs::remove_dir_all(&root);
-}
-
-// ============================================================================
-// 2. Unified Diff Path Validation Properties (Octal/Hex/Symlink/Hunk Body)
-// ============================================================================
-
-#[test]
-fn prop_diff_validator_blocks_escapes_and_allows_safe_hunks() {
-    let root = make_temp_dir("diff_prop");
-    let mut rng = Rng::from_env(3);
-
-    let evil_headers = [
-        "--- \"a/\\056\\056/evil.txt\"\n+++ \"b/\\056\\056/evil.txt\"\n@@ -1 +1 @@\n-a\n+b\n",
-        "--- \"a/\\x2e\\x2e/evil.txt\"\n+++ \"b/\\x2e\\x2e/evil.txt\"\n@@ -1 +1 @@\n-a\n+b\n",
-        "diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n@@ -0,0 +1 @@\n+/etc/passwd\n",
-        "diff --git a/foo b/foo\nnew mode 120000\n--- a/foo\n+++ b/foo\n@@ -1 +1 @@\n-x\n+y\n",
-        "--- a/../outside.txt\n+++ b/../outside.txt\n@@ -1 +1 @@\n-x\n+y\n",
-        "--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-x\n+y\n",
-    ];
-    for diff in evil_headers {
-        assert!(validate_unified_diff_paths(&root, &root, diff, 1).is_err(), "evil diff was allowed:\n{}", diff);
-    }
-
-    for _ in 0..150 {
-        let dir = rng.ascii_word(2, 8);
-        let file = format!("{}.rs", rng.ascii_word(2, 8));
-        let path_with_space = if rng.bool() { format!("{} {}", dir, file) } else { format!("{}/{}", dir, file) };
-        let diff = format!(
-            "diff --git \"a/{p}\" \"b/{p}\"\n--- \"a/{p}\"\n+++ \"b/{p}\"\n@@ -1,3 +1,3 @@\n context\n--- /etc/passwd in hunk body\n+++ /outside in hunk body\n-old\n+new\n",
-            p = path_with_space
-        );
-        validate_unified_diff_paths(&root, &root, &diff, 1)
-            .unwrap_or_else(|e| panic!("safe diff with hunk-body --- rejected: {} (diff={})", e, diff));
-    }
     let _ = fs::remove_dir_all(&root);
 }
 

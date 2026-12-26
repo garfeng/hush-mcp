@@ -1,4 +1,4 @@
-use lsh::batch::{execute_batch, execute_batch_opts};
+use lsh::batch::{execute_batch, execute_batch_opts, execute_batch_with_budget, water_fill_budgets};
 use lsh::batch_dsl::parse_batch_input;
 use lsh::ctx::build_workspace_ctx;
 use lsh::denoise::{denoise_command_output, normalize_cr_overwrites, strip_ansi};
@@ -17,7 +17,6 @@ use lsh::jsfilter::{
     sync_embedded_filters_to_dir, JsFilterInput, EMBEDDED_JS_FILTERS,
 };
 use lsh::map::build_repo_map;
-use lsh::patch::{apply_patch, PatchOptions};
 use lsh::shell::{build_command_string, exec_shell_raw, ShellExecRequest};
 use lsh::stats::{record_stat, run_stats};
 use lsh::types::{ExecContext, GlobalOptions, ViewOptions};
@@ -25,7 +24,6 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -162,65 +160,6 @@ fn test_ctx_and_map_symbols() {
     let (map_text, _) = build_repo_map(&ctx, ".", 20, 20).unwrap();
     assert!(map_text.contains("compute_answer"));
     assert!(map_text.contains("Engine"));
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn test_patch_dry_run_apply_reverse_and_atomic_reject() {
-    let dir = temp_dir("patch");
-    Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(&dir)
-        .status()
-        .unwrap();
-    fs::write(dir.join("a.txt"), "line1\nline2\nline3\n").unwrap();
-
-    let good_patch =
-        "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+line2_patched\n line3\n";
-    let ctx = ctx_for(&dir);
-
-    let mut opts = PatchOptions {
-        patch: good_patch.to_string(),
-        dry_run: true,
-        ..Default::default()
-    };
-    let (_, j1) = apply_patch(&ctx, &opts).unwrap();
-    assert_eq!(j1["dry_run"], json!(true));
-    assert_eq!(
-        fs::read_to_string(dir.join("a.txt")).unwrap(),
-        "line1\nline2\nline3\n"
-    );
-
-    opts.dry_run = false;
-    let (_, j2) = apply_patch(&ctx, &opts).unwrap();
-    assert_eq!(j2["applied"], json!(true));
-    assert!(fs::read_to_string(dir.join("a.txt"))
-        .unwrap()
-        .contains("line2_patched"));
-
-    opts.reverse = true;
-    apply_patch(&ctx, &opts).unwrap();
-    assert_eq!(
-        fs::read_to_string(dir.join("a.txt"))
-            .unwrap()
-            .replace("\r\n", "\n"),
-        "line1\nline2\nline3\n"
-    );
-
-    let bad_patch =
-        "--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n line1\n-NONEXISTENT\n+oops\n line3\n";
-    let bad_opts = PatchOptions {
-        patch: bad_patch.to_string(),
-        ..Default::default()
-    };
-    assert!(apply_patch(&ctx, &bad_opts).is_err());
-    assert_eq!(
-        fs::read_to_string(dir.join("a.txt"))
-            .unwrap()
-            .replace("\r\n", "\n"),
-        "line1\nline2\nline3\n"
-    );
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1165,7 +1104,7 @@ fn test_security_and_fragile_hardening() {
 fn test_unified_args_schema_and_auto_help() {
     use lsh::args::{
         find_command, format_command_help, format_global_help, is_help_flag, CMD_CAT, CMD_EDIT,
-        CMD_GREP, CMD_HEAD, CMD_INIT, CMD_PATCH, COMMANDS,
+        CMD_GREP, CMD_HEAD, CMD_INIT, CMD_MCP, COMMANDS,
     };
 
     // Every registered command must produce non-empty help with Usage:
@@ -1216,10 +1155,12 @@ fn test_unified_args_schema_and_auto_help() {
     assert!(p_head.has("--line-numbers"));
     assert_eq!(p_head.pos(), &["Cargo.toml"]);
 
-    let p_patch = CMD_PATCH.parse(&["-p2".into(), "--check".into(), "fix.diff".into()]).unwrap();
-    assert_eq!(p_patch.num_or("-p", 1usize).unwrap(), 2);
-    assert!(p_patch.has("--dry-run"));
-    assert_eq!(p_patch.pos(), &["fix.diff"]);
+    // `patch` command has been removed from CLI and MCP
+    assert!(find_command("patch").is_none());
+    let mcp_help = format_command_help(&CMD_MCP);
+    assert!(mcp_help.contains("--max-chars"));
+    assert!(mcp_help.contains("--max-total-chars"));
+    assert!(!mcp_help.contains("lsh_patch"));
 
     let p_cat = CMD_CAT.parse(&["-n".into(), "--plain".into(), "a.rs".into()]).unwrap();
     assert!(!p_cat.last_toggle("-n", "--plain", false));
@@ -1653,7 +1594,7 @@ function filter(ctx) {
         None,
     )
     .unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 6);
 
     // 5. Depth bounds for grep & find (default cap + explicit depth + hard clamp at 64)
     let deep = dir.join("d1/d2/d3/d4");
@@ -2576,4 +2517,125 @@ fn test_surface_mode_and_batch_edit_replace() {
     assert!(!summary.contains("sha256"), "compact summary must not contain sha256: {}", summary);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_water_fill_budgets_multi_round_reclaim_and_batch_total_budget() {
+    // Pure water-filling algorithm: 4 items, 2 short, 1 survives after round-2 reclaim, 1 truncated
+    let budgets = water_fill_budgets(&[100, 200, 1400, 5000], 4000, 16384);
+    assert_eq!(budgets, vec![100, 200, 1400, 2300]);
+    assert!(budgets.iter().sum::<usize>() <= 4000);
+
+    // Per-step cap respected even when pool is huge
+    let capped = water_fill_budgets(&[100, 5000], 10000, 2000);
+    assert_eq!(capped, vec![100, 2000]);
+
+    // End-to-end execute_batch_with_budget enforces strict <= max_total_chars
+    let dir = temp_dir("batch_waterfill");
+    fs::write(dir.join("s1.txt"), "short_one\n").unwrap();
+    fs::write(dir.join("s2.txt"), "short_two\n").unwrap();
+    let medium: String = (1..=8).map(|i| format!("medium_line_{:02}_abcdef\n", i)).collect();
+    fs::write(dir.join("med.txt"), &medium).unwrap();
+    let long: String = (1..=80).map(|i| format!("long_line_{:03}_0123456789abcdefghij\n", i)).collect();
+    fs::write(dir.join("long.txt"), &long).unwrap();
+
+    let mut ctx = ctx_for(&dir);
+    ctx.opts.mcp_mode = true;
+    let max_total = 1100;
+    let script = "@cat s1.txt\n@cat s2.txt\n@cat med.txt\n@cat long.txt";
+    let (formatted, val, all_ok) = execute_batch_with_budget(&ctx, script, false, max_total, None).unwrap();
+    assert!(all_ok);
+    assert!(
+        formatted.chars().count() <= max_total,
+        "batch output {} exceeded max_total {}",
+        formatted.chars().count(),
+        max_total
+    );
+    assert!(formatted.contains("short_one"));
+    assert!(formatted.contains("short_two"));
+    assert!(formatted.contains("medium_line_08_abcdef"), "medium step should stay intact after reclaim:\n{}", formatted);
+    assert_eq!(val["results"][2]["truncated"], json!(false));
+    assert_eq!(val["results"][3]["truncated"], json!(true));
+    assert!(formatted.contains("budget truncated"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_parse_mcp_args_budgets() {
+    let dir = temp_dir("mcp_budget_args");
+    let ctx = ctx_for(&dir);
+    let def = lsh::mcp::parse_mcp_args(&ctx, &[]).unwrap();
+    assert_eq!(def.max_chars, 16384);
+    assert_eq!(def.max_total_chars, 0);
+
+    let custom = lsh::mcp::parse_mcp_args(
+        &ctx,
+        &[
+            "--max-chars".into(),
+            "4096".into(),
+            "--max-total-chars".into(),
+            "9600".into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(custom.max_chars, 4096);
+    assert_eq!(custom.max_total_chars, 9600);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cat_out_of_range_eof_hint() {
+    let dir = temp_dir("cat_eof");
+    fs::write(dir.join("small.txt"), "a\nb\nc\n").unwrap();
+    let ctx = ctx_for(&dir);
+    let (out, val) = read_file_lines(&ctx, "small.txt:50-60", None, None, false).unwrap();
+    assert_eq!(out, "(EOF: file has 3 lines)\n");
+    assert_eq!(val["total_lines"], json!(3));
+    assert_eq!(val["start_line"], json!(0));
+
+    let (out2, _) = read_file_lines(&ctx, "small.txt", Some(10), Some(20), false).unwrap();
+    assert_eq!(out2, "(EOF: file has 3 lines)\n");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_powershell_filter_preserves_cargo_compile_diagnostics() {
+    let raw = [
+        "   Compiling lsh v2.0.55 (C:\\work\\lsh)",
+        "error[E0425]: cannot find value `missing_var` in this scope",
+        "  --> src/main.rs:12:5",
+        "   |",
+        "12 |     missing_var",
+        "   |     ^^^^^^^^^^^ not found in this scope",
+        "",
+        "test tests::foo ... FAILED",
+        "error: could not compile `lsh` (bin \"lsh\") due to 1 previous error",
+    ]
+    .join("\n");
+    let input = JsFilterInput {
+        cmd: "pwsh -NoProfile -File scripts/dev-win.ps1 -Test".into(),
+        stdout: raw.clone(),
+        stderr: String::new(),
+        lines: raw.lines().map(str::to_string).collect(),
+        combined: raw,
+        cwd: "C:\\work\\lsh".into(),
+        exit_code: 1,
+        duration_ms: 500,
+        builtin: false,
+        max_chars: 16384,
+    };
+    let ps_js = EMBEDDED_JS_FILTERS
+        .iter()
+        .find(|(name, _)| *name == "powershell.js")
+        .map(|(_, src)| *src)
+        .expect("embedded powershell.js");
+    let res = eval_single_js_filter("powershell.js", ps_js, &input, 500)
+        .expect("powershell.js eval")
+        .expect("powershell.js should match");
+    assert!(res.text.contains("error[E0425]"), "missing error[E0425]:\n{}", res.text);
+    assert!(res.text.contains("--> src/main.rs:12:5"), "missing --> location:\n{}", res.text);
+    assert!(res.text.contains("FAILED"), "missing FAILED:\n{}", res.text);
 }

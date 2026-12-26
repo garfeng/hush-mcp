@@ -11,7 +11,7 @@ use lsh::mcp::{
     build_http_router, create_http_state, handle_jsonrpc_request, handle_repl_command,
     validate_http_startup_guardrails, McpServerConfig,
 };
-use lsh::sandbox::{sanitize_subprocess_env, validate_unified_diff_paths, McpExecPolicy};
+use lsh::sandbox::{sanitize_subprocess_env, McpExecPolicy};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -132,20 +132,45 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     )
     .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 6);
     assert!(tools.iter().all(|t| t.get("annotations").is_some()));
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"lsh_explore"));
     assert!(names.contains(&"lsh_batch"));
     assert!(names.contains(&"lsh_meta"));
     assert!(names.contains(&"lsh_edit"));
-    assert!(names.contains(&"lsh_patch"));
+    assert!(!names.contains(&"lsh_patch"));
     assert!(names.contains(&"lsh_fs"));
     assert!(names.contains(&"lsh_run"));
     assert!(!names.contains(&"lsh_check"));
     assert!(!names.contains(&"lsh_history"));
     assert!(!names.contains(&"lsh_ctx"));
     assert!(!names.contains(&"lsh_write"));
+
+    // Verify lsh_explore & lsh_batch description guidance
+    let explore_tool = tools.iter().find(|t| t["name"] == "lsh_explore").unwrap();
+    assert!(explore_tool["description"].as_str().unwrap().contains("action='map'"));
+    let batch_tool = tools.iter().find(|t| t["name"] == "lsh_batch").unwrap();
+    let script_desc = batch_tool["inputSchema"]["properties"]["script"]["description"].as_str().unwrap();
+    assert!(script_desc.contains("@cat path:1-120"));
+    assert!(script_desc.contains("@grep -C 0 pat path"));
+    assert!(script_desc.contains("@map"));
+
+    // Calling removed lsh_patch returns UNKNOWN_TOOL error
+    let removed_patch = handle_jsonrpc_request(
+        &runtime,
+        &json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"lsh_patch","arguments":{"patch":"x"}}}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(removed_patch["result"]["isError"], json!(true));
+    assert!(removed_patch["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("UNKNOWN_TOOL"));
 
     let ctx_res = handle_jsonrpc_request(
         &runtime,
@@ -187,16 +212,16 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     assert!(!ro_names.contains(&"lsh_run"));
     assert_eq!(ro_names.len(), 3);
 
-    let denied_patch = handle_jsonrpc_request(
+    let denied_edit = handle_jsonrpc_request(
         &ro_runtime,
-        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lsh_patch","arguments":{"patch":"x"}}}),
+        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lsh_edit","arguments":{"path":"hello.txt","old_text":"hello","new_text":"hi"}}}),
         None,
         "stdio",
         None,
         None,
     )
     .unwrap();
-    assert_eq!(denied_patch["result"]["isError"], json!(true));
+    assert_eq!(denied_edit["result"]["isError"], json!(true));
 
     let read_only_principal = AuthPrincipal {
         client_id: "c1".into(),
@@ -606,17 +631,6 @@ fn test_mcp_sandbox_symlink_diff_env_policy_and_audit_redaction() {
     let outside = temp_dir("sandbox_outside");
     fs::write(outside.join("secret.txt"), "top secret\n").unwrap();
 
-    let escape_patch = "--- a/../outside.txt\n+++ b/../outside.txt\n@@ -1 +1 @@\n-a\n+b\n";
-    assert!(validate_unified_diff_paths(&root, &root, escape_patch, 1).is_err());
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        symlink(outside.join("secret.txt"), root.join("link.txt")).unwrap();
-        let sym_patch = "--- a/link.txt\n+++ b/link.txt\n@@ -1 +1 @@\n-top secret\n+hacked\n";
-        assert!(validate_unified_diff_paths(&root, &root, sym_patch, 1).is_err());
-    }
-
     let cleaned = sanitize_subprocess_env(vec![
         ("PATH".into(), "/usr/bin".into()),
         ("OPENAI_API_KEY".into(), "sk-123".into()),
@@ -843,8 +857,8 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
     let batch_body = body_string(r_batch).await;
     assert!(batch_body.contains("hi"));
 
-    // lsh_patch with `diff` alias is rejected with HTTP 403 insufficient_scope (missing lsh:write)
-    let r_patch = app
+    // lsh_edit is rejected with HTTP 403 insufficient_scope (missing lsh:write)
+    let r_edit = app
         .clone()
         .oneshot(
             Request::builder()
@@ -857,7 +871,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 12,
                         "method": "tools/call",
-                        "params": { "name": "lsh_patch", "arguments": { "diff": "--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-hi\n+bye\n" } }
+                        "params": { "name": "lsh_edit", "arguments": { "path": "hello.txt", "old_text": "hi", "new_text": "bye" } }
                     })
                     .to_string(),
                 ))
@@ -865,8 +879,8 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
         )
         .await
         .unwrap();
-    assert_eq!(r_patch.status(), StatusCode::FORBIDDEN);
-    let www_auth = r_patch
+    assert_eq!(r_edit.status(), StatusCode::FORBIDDEN);
+    let www_auth = r_edit
         .headers()
         .get("www-authenticate")
         .unwrap()
@@ -1307,7 +1321,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     assert!(instr.contains("lsh_meta(action=\"feedback\""));
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
-    assert_eq!(tools_arr.len(), 7);
+    assert_eq!(tools_arr.len(), 6);
     for t in tools_arr {
         let props = t["inputSchema"]["properties"].as_object().unwrap();
         for (k, v) in props {
@@ -1454,6 +1468,90 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     .unwrap();
     assert_eq!(both_err["result"]["isError"], json!(true));
     assert!(both_err["result"]["content"][0]["text"].as_str().unwrap().contains("cannot specify both"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
+    let dir = temp_dir("mcp_waterfill");
+    fs::write(dir.join("short1.txt"), "alpha\n").unwrap();
+    fs::write(dir.join("short2.txt"), "beta\n").unwrap();
+    let medium: String = (1..=8).map(|i| format!("med_row_{:02}_payload\n", i)).collect();
+    fs::write(dir.join("med.txt"), &medium).unwrap();
+    let long: String = (1..=90).map(|i| format!("long_row_{:03}_abcdefghijklmnopqrstuvwxyz\n", i)).collect();
+    fs::write(dir.join("long.txt"), &long).unwrap();
+
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
+    )
+    .with_budgets(16384, 1200);
+
+    // 1. Water-filling enforces strict <= 1200 total chars, keeps short & medium intact, truncates long with history_id
+    let res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 201, "method": "tools/call",
+            "params": {
+                "name": "lsh_batch",
+                "arguments": {
+                    "steps": ["@cat short1.txt", "@cat short2.txt", "@cat med.txt", "@cat long.txt"]
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(res["result"]["isError"], json!(false));
+    let txt = res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt.chars().count() <= 1200, "got {} chars:\n{}", txt.chars().count(), txt);
+    assert!(txt.contains("alpha"));
+    assert!(txt.contains("beta"));
+    assert!(txt.contains("med_row_08_payload"), "medium step should be preserved:\n{}", txt);
+    assert!(txt.contains("budget truncated"));
+    assert!(txt.contains("history_id="));
+
+    // 2. full=true bypasses max_total_chars
+    let full_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 202, "method": "tools/call",
+            "params": {
+                "name": "lsh_batch",
+                "arguments": {
+                    "steps": ["@cat long.txt"],
+                    "full": true
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    let full_txt = full_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(full_txt.chars().count() > 1200, "full=true should bypass max_total_chars");
+    assert!(full_txt.contains("long_row_090_abcdefghijklmnopqrstuvwxyz"));
+
+    // 3. lsh_explore(action="cat") out-of-range returns EOF hint
+    let eof_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 203, "method": "tools/call",
+            "params": {
+                "name": "lsh_explore",
+                "arguments": { "action": "cat", "path": "short1.txt", "start": 50, "end": 60 }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(eof_res["result"]["isError"], json!(false));
+    let eof_txt = eof_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(eof_txt.contains("(EOF: file has 1 lines)"), "got: {}", eof_txt);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -1,13 +1,14 @@
 use crate::batch_dsl::{parse_batch_input, BatchStep};
+use crate::chunks::clamp_chars_head_tail;
 use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
 use crate::fs_ops::{find_files, grep_search, list_dir, merge_split_path_slices, read_file_lines, read_text_file_bounded, stat_path, sysinfo, tree_dir_opts, which_cmds, GrepOptions, DEFAULT_WALK_DEPTH};
-use crate::history::run_history_command;
+use crate::history::{resolve_history_dir, run_history_command, save_history_full, truncate_head_tail};
 use crate::map::build_repo_map;
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::record_stat_ext;
-use crate::types::{ExecContext, GlobalOptions, ViewOptions};
+use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLIENT_INLINE_CHARS};
 use crate::view::{apply_view, parse_view_spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -39,9 +40,19 @@ pub fn execute_batch(ctx: &ExecContext, input: &str, cancel: Option<Arc<AtomicBo
 }
 
 pub fn execute_batch_opts(ctx: &ExecContext, input: &str, parallel: bool, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Value, bool), ApiError> {
+    execute_batch_with_budget(ctx, input, parallel, 0, cancel)
+}
+
+pub fn execute_batch_with_budget(
+    ctx: &ExecContext,
+    input: &str,
+    parallel: bool,
+    max_total_chars: usize,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<(String, Value, bool), ApiError> {
     let steps = parse_batch_input(input)?;
     let total_steps = steps.len();
-    let (results, all_ok) = if parallel && total_steps > 1 {
+    let (mut results, all_ok) = if parallel && total_steps > 1 {
         let res_vec: Vec<BatchStepResult> = std::thread::scope(|s| {
             let handles: Vec<_> = steps.into_iter().enumerate().map(|(i, step)| {
                 let c = cancel.clone();
@@ -79,11 +90,144 @@ pub fn execute_batch_opts(ctx: &ExecContext, input: &str, parallel: bool, cancel
         (results, all_ok)
     };
 
-    let formatted = format_batch_results(&results, total_steps);
+    if max_total_chars > 0 && !ctx.opts.full_output && !results.is_empty() {
+        apply_batch_total_budget(ctx, &mut results, total_steps, max_total_chars);
+    }
+
+    let mut formatted = format_batch_results(&results, total_steps);
+    if max_total_chars > 0 && !ctx.opts.full_output && formatted.chars().count() > max_total_chars {
+        formatted = clamp_chars_head_tail(&formatted, max_total_chars);
+    }
     let total_raw_bytes: usize = results.iter().map(|r| r.raw_bytes.max(r.output.len())).sum();
     let executed_steps = results.len();
     record_stat_ext(&format!("batch ({} steps)", executed_steps), total_raw_bytes, formatted.len(), "batch", if all_ok { 0 } else { 1 }, "batch", executed_steps);
     Ok((formatted, json!({ "ok": all_ok, "async": parallel, "total_steps": total_steps, "executed_steps": executed_steps, "results": results }), all_ok))
+}
+
+/// Max-min fair (water-filling) budget allocation across `lengths` given total content `pool`
+/// and optional per-step cap (`per_step_cap == 0` means no per-step cap).
+pub fn water_fill_budgets(lengths: &[usize], pool: usize, per_step_cap: usize) -> Vec<usize> {
+    let n = lengths.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut budgets = vec![0usize; n];
+    let mut pending: Vec<usize> = (0..n).collect();
+    let mut remaining_pool = pool;
+
+    loop {
+        if pending.is_empty() {
+            break;
+        }
+        let avg = remaining_pool / pending.len();
+        let mut finalized_any = false;
+        let mut next_pending = Vec::with_capacity(pending.len());
+        for &idx in &pending {
+            let eff_len = if per_step_cap > 0 { lengths[idx].min(per_step_cap) } else { lengths[idx] };
+            if eff_len <= avg {
+                budgets[idx] = eff_len;
+                remaining_pool = remaining_pool.saturating_sub(eff_len);
+                finalized_any = true;
+            } else {
+                next_pending.push(idx);
+            }
+        }
+        pending = next_pending;
+        if !finalized_any {
+            break;
+        }
+    }
+
+    if !pending.is_empty() {
+        let base = remaining_pool / pending.len();
+        let mut rem = remaining_pool % pending.len();
+        for &idx in &pending {
+            let extra = if rem > 0 { rem -= 1; 1 } else { 0 };
+            let mut share = base + extra;
+            if per_step_cap > 0 {
+                share = share.min(per_step_cap);
+            }
+            budgets[idx] = share;
+        }
+    }
+    budgets
+}
+
+fn batch_framing_overhead(results: &[BatchStepResult], total_steps: usize) -> usize {
+    let mut overhead = 0usize;
+    for (i, r) in results.iter().enumerate() {
+        if i > 0 {
+            overhead += 1; // '\n' between steps
+        }
+        let header = if !r.summary.is_empty() {
+            format!("@@ [{}] {} @@\n", r.index, r.summary)
+        } else {
+            format!("@@ [{}] {}: {} @@\n", r.index, r.op, if r.ok { "OK" } else { "FAIL" })
+        };
+        overhead += header.chars().count();
+        if !r.error.is_empty() && !r.summary.contains(&r.error) {
+            overhead += format!("  error: {}\n", r.error).chars().count();
+        }
+        if !r.output.is_empty() {
+            overhead += 1; // conservative allowance for trailing '\n'
+        }
+    }
+    if results.len() < total_steps {
+        overhead += format!("[stopped early: {}/{} steps skipped]\n", total_steps - results.len(), total_steps)
+            .chars()
+            .count();
+    }
+    overhead
+}
+
+fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], total_steps: usize, max_total_chars: usize) {
+    let overhead = batch_framing_overhead(results, total_steps);
+    let pool = max_total_chars.saturating_sub(overhead);
+    let lengths: Vec<usize> = results.iter().map(|r| r.output.chars().count()).collect();
+    let per_step_cap = if ctx.opts.max_chars > 0 { ctx.opts.max_chars } else { CLIENT_INLINE_CHARS };
+    let budgets = water_fill_budgets(&lengths, pool, per_step_cap);
+
+    for (r, &budget) in results.iter_mut().zip(&budgets) {
+        if r.output.chars().count() <= budget {
+            continue;
+        }
+        if r.history_id.is_empty() && !r.output.is_empty() {
+            r.history_id = resolve_history_dir(&ctx.opts)
+                .ok()
+                .and_then(|d| save_history_full(&d, &r.output, &r.summary, "batch").ok())
+                .map(|(id, _)| id)
+                .unwrap_or_default();
+        }
+        let hint = if ctx.opts.mcp_mode {
+            if !r.history_id.is_empty() {
+                format!(
+                    "\n[budget truncated -> lsh_meta(action=\"history\", history_action=\"cat\"|\"grep\"|\"full\", history_id=\"{}\") or full=true]",
+                    r.history_id
+                )
+            } else {
+                "\n[budget truncated -> pass full=true for complete output]".to_string()
+            }
+        } else if !r.history_id.is_empty() {
+            format!("\n[budget truncated -> lsh history full {} (or --full)]", r.history_id)
+        } else {
+            "\n[budget truncated -> pass --full for complete output]".to_string()
+        };
+        let hint_chars = hint.chars().count();
+        if budget > hint_chars + 16 {
+            let body_budget = budget - hint_chars;
+            let (mut body, _) = truncate_head_tail(&r.output, body_budget);
+            let trimmed = body.trim_end_matches('\n');
+            if trimmed.chars().count() > body_budget {
+                body = clamp_chars_head_tail(trimmed, body_budget);
+            } else if trimmed.len() != body.len() {
+                body = trimmed.to_string();
+            }
+            r.output = format!("{}{}", body, hint);
+        } else {
+            r.output = clamp_chars_head_tail(&r.output, budget);
+        }
+        r.truncated = true;
+    }
 }
 
 fn build_step_opts(base: &GlobalOptions, s: &BatchStep) -> GlobalOptions {

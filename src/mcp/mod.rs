@@ -11,7 +11,7 @@ use crate::error::{parse_num_flag, ApiError};
 use crate::mcp::audit::McpAuditLogger;
 use crate::mcp::tools::{AuthPrincipal, McpToolRuntime};
 use crate::sandbox::{resolve_real_path, McpExecPolicy};
-use crate::types::ExecContext;
+use crate::types::{ExecContext, CLIENT_INLINE_CHARS};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
@@ -48,6 +48,8 @@ pub struct McpServerConfig {
     pub default_cwd: Option<PathBuf>,
     pub history_dir: String,
     pub no_repl: bool,
+    pub max_chars: usize,
+    pub max_total_chars: usize,
 }
 
 impl Default for McpServerConfig {
@@ -63,6 +65,7 @@ impl Default for McpServerConfig {
             readonly: false, exec_allow: Vec::new(), exec_deny: Vec::new(),
             allowed_origins: Vec::new(), rate_limit_rpm: 120, max_concurrent: 16,
             store_path: None, history_dir: String::new(), no_repl: false,
+            max_chars: CLIENT_INLINE_CHARS, max_total_chars: 0,
         }
     }
 }
@@ -165,6 +168,8 @@ pub fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerCon
                 cfg.default_cwd = Some(PathBuf::from(v));
             }
             "--readonly" => { cfg.readonly = true; i += 1; }
+            "--max-chars" => { let v = next(&mut i, "--max-chars requires N")?; cfg.max_chars = parse_num_flag("--max-chars", &v)?; }
+            "--max-total-chars" => { let v = next(&mut i, "--max-total-chars requires N")?; cfg.max_total_chars = parse_num_flag("--max-total-chars", &v)?; }
             "--exec-allow" => { let v = next(&mut i, "--exec-allow requires a rule")?; push_csv(&mut cfg.exec_allow, &v); }
             "--exec-deny" => { let v = next(&mut i, "--exec-deny requires a rule")?; push_csv(&mut cfg.exec_deny, &v); }
             "--allow-origin" => cfg.allowed_origins.push(next(&mut i, "--allow-origin requires an origin")?),
@@ -219,14 +224,17 @@ fn run_mcp_clients_cli(args: &[String]) -> i32 {
 }
 
 fn build_tool_runtime(cfg: &McpServerConfig, audit: Arc<McpAuditLogger>) -> Arc<McpToolRuntime> {
-    Arc::new(McpToolRuntime::new(
-        cfg.root.clone(),
-        cfg.default_cwd.clone(),
-        cfg.readonly,
-        Arc::new(McpExecPolicy::load_with_workspace(&cfg.root, cfg.exec_allow.clone(), cfg.exec_deny.clone())),
-        cfg.history_dir.clone(),
-        audit,
-    ))
+    Arc::new(
+        McpToolRuntime::new(
+            cfg.root.clone(),
+            cfg.default_cwd.clone(),
+            cfg.readonly,
+            Arc::new(McpExecPolicy::load_with_workspace(&cfg.root, cfg.exec_allow.clone(), cfg.exec_deny.clone())),
+            cfg.history_dir.clone(),
+            audit,
+        )
+        .with_budgets(cfg.max_chars, cfg.max_total_chars),
+    )
 }
 
 const ROOTS_SYNC_ID: &str = "lsh-roots-sync";

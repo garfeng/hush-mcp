@@ -1,4 +1,5 @@
-use crate::batch::execute_batch_opts;
+use crate::batch::execute_batch_with_budget;
+use crate::chunks::clamp_chars_head_tail;
 use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::{format_edit_nearby_context, ApiError};
@@ -13,11 +14,10 @@ use crate::history::run_history_command;
 use crate::jobs::{JobManager, JobSnapshot};
 use crate::map::build_repo_map;
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
-use crate::patch::{apply_patch, PatchOptions};
 use crate::sandbox::{validate_sandbox_path, McpExecPolicy};
 use crate::shell::{exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::{record_stat_ext, record_stat_full, run_stats};
-use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
+use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLIENT_INLINE_CHARS, CLI_NAME, CLI_VERSION};
 use crate::view::apply_view;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -56,6 +56,8 @@ pub struct McpToolRuntime {
     pub exec_policy: Arc<McpExecPolicy>,
     pub history_dir: String,
     pub audit: Arc<McpAuditLogger>,
+    pub default_max_chars: usize,
+    pub max_total_chars: usize,
 }
 
 #[derive(Deserialize, Default)]
@@ -156,14 +158,6 @@ struct RunArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct PatchArgs {
-    #[serde(alias = "diff")]
-    patch: String,
-    cwd: Option<String>, dry_run: bool, reverse: bool, three_way: bool, strip: Option<usize>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
 struct FsArgs {
     action: String,
     #[serde(alias = "file_path", alias = "file")]
@@ -241,7 +235,15 @@ impl McpToolRuntime {
             exec_policy,
             history_dir,
             audit,
+            default_max_chars: CLIENT_INLINE_CHARS,
+            max_total_chars: 0,
         }
+    }
+
+    pub fn with_budgets(mut self, default_max_chars: usize, max_total_chars: usize) -> Self {
+        self.default_max_chars = if default_max_chars > 0 { default_max_chars } else { CLIENT_INLINE_CHARS };
+        self.max_total_chars = max_total_chars;
+        self
     }
 
     pub fn effective_session_cwd(&self, session_id: Option<&str>) -> PathBuf {
@@ -302,7 +304,13 @@ impl McpToolRuntime {
         let mut opts = GlobalOptions::default();
         opts.readonly = self.readonly || readonly_override;
         opts.full_output = full_output;
-        opts.max_chars = max_chars;
+        opts.max_chars = if max_chars > 0 {
+            max_chars
+        } else if self.default_max_chars > 0 {
+            self.default_max_chars
+        } else {
+            CLIENT_INLINE_CHARS
+        };
         opts.mcp_mode = true;
         opts.env.insert("LSH_IN_MCP".into(), "1".into());
         opts.history_dir = if !self.history_dir.is_empty() {
@@ -335,7 +343,7 @@ impl McpToolRuntime {
 
     pub fn required_scope_for_call(&self, tool_name: &str, args: &Value) -> &'static str {
         match tool_name {
-            "lsh_patch" | "lsh_write" | "lsh_edit" | "lsh_fs" => SCOPE_WRITE,
+            "lsh_write" | "lsh_edit" | "lsh_fs" => SCOPE_WRITE,
             "lsh_run" => SCOPE_EXEC,
             "lsh_batch" => {
                 if let Some(script) = extract_batch_script(args) {
@@ -374,13 +382,13 @@ impl McpToolRuntime {
         use crate::args::{
             mcp_array_prop_from_flag as pfa, mcp_prop_from_flag as pf, CMD_BATCH, CMD_CAT,
             CMD_CTX, CMD_EDIT, CMD_FEEDBACK, CMD_FIND, CMD_GREP, CMD_HEAD, CMD_HISTORY, CMD_JOBS,
-            CMD_MAP, CMD_PATCH, CMD_RUN, CMD_STATS, CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
+            CMD_MAP, CMD_RUN, CMD_STATS, CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
         };
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
         let root_str = self.workspace_root.display().to_string();
         let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use lsh_batch for 2+ steps). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
+            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use lsh_batch for 2+ steps; prefer action='map' for symbol/function line ranges). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
             root_str, CMD_CTX.summary
         );
         let batch_ops = if executable {
@@ -388,9 +396,19 @@ impl McpToolRuntime {
         } else {
             "@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history"
         };
+        let step_budget_label = if self.default_max_chars % 1024 == 0 {
+            format!("{}K", self.default_max_chars / 1024)
+        } else {
+            self.default_max_chars.to_string()
+        };
+        let budget_note = if self.max_total_chars > 0 {
+            format!("{} per-step / {} total budget", step_budget_label, self.max_total_chars)
+        } else {
+            format!("{} per-step budget", step_budget_label)
+        };
         let batch_desc = format!(
-            "Preferred for 2+ read/check steps: {} ({}; 16K per-step budget; MCP root: {}; pass 'cwd' for subprojects).",
-            CMD_BATCH.summary, batch_ops, root_str
+            "Preferred for 2+ read/check steps: {} ({}; {}; MCP root: {}; pass 'cwd' for subprojects).",
+            CMD_BATCH.summary, batch_ops, budget_note, root_str
         );
         let mut tools = vec![
             tool_def("lsh_explore", &explore_desc, json!({
@@ -423,8 +441,8 @@ impl McpToolRuntime {
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
             }), &[], "Explore Workspace", true, false, true, false),
             tool_def("lsh_batch", &batch_desc, json!({
-                "script": { "type": "string", "description": "Multi-line @directive batch DSL (prefix built-ins with '@' e.g. '@find', '@grep', '@cat'; bare lines run in the system shell) or JSON step array" },
-                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings (use '@find'/'@grep'/'@cat' for built-ins)" },
+                "script": { "type": "string", "description": "Multi-line @directive batch DSL (prefix built-ins with '@' e.g. '@map path', '@cat path:1-120', '@grep -C 0 pat path'; prefer '@map' for file structure/function line ranges; bare lines run in the system shell) or JSON step array" },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings (e.g. ['@map src/lib.rs', '@cat src/lib.rs:1-120', '@grep -C 0 fn src/']; prefer '@map' for file structure/function line ranges)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "async": pf(CMD_BATCH.flags, "--async", None),
                 "full": pf(CMD_BATCH.flags, "--full", None),
@@ -477,14 +495,6 @@ impl McpToolRuntime {
                 "diff": pf(CMD_EDIT.flags, "--diff", None),
                 "backup": pf(CMD_EDIT.flags, "--backup", None)
             }), &["path"], "Edit or Write Single File", false, true, false, false));
-            tools.push(tool_def("lsh_patch", CMD_PATCH.summary, json!({
-                "patch": { "type": "string", "description": "Unified diff content" },
-                "cwd": { "type": "string", "description": &cwd_desc },
-                "dry_run": pf(CMD_PATCH.flags, "--dry-run", None),
-                "reverse": pf(CMD_PATCH.flags, "--reverse", None),
-                "three_way": pf(CMD_PATCH.flags, "--3way", None),
-                "strip": pf(CMD_PATCH.flags, "-p", None)
-            }), &["patch"], "Apply Unified Diff Patch", false, true, false, false));
             tools.push(tool_def("lsh_fs", "Manage files and directories inside the workspace sandbox: mkdir, cp, mv, rm.", json!({
                 "action": { "type": "string", "enum": ["mkdir", "cp", "mv", "rm"], "description": "Filesystem action" },
                 "path": { "type": "string", "description": "Target path (mkdir/rm)" },
@@ -537,8 +547,6 @@ impl McpToolRuntime {
             "lsh_write" => self.exec_edit(&merge_mode(args, "write"), session_id), // hidden compat alias
             "lsh_edit" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_edit requires write permission (readonly mode or missing lsh:write scope)")),
             "lsh_edit" => self.exec_edit(args, session_id),
-            "lsh_patch" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_patch requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_patch" => self.exec_patch(args, session_id),
             "lsh_fs" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_fs requires write permission (readonly mode or missing lsh:write scope)")),
             "lsh_fs" => self.exec_fs(args, session_id),
             other => Err(ApiError::new("UNKNOWN_TOOL", format!("unknown tool '{}'", other))),
@@ -553,8 +561,12 @@ impl McpToolRuntime {
             .map(|s| s.chars().take(160).collect::<String>())
             .unwrap_or_default();
 
+        let explicit_full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
         match result {
-            Ok((text, exit_code)) => {
+            Ok((mut text, exit_code)) => {
+                if self.max_total_chars > 0 && !explicit_full && text.chars().count() > self.max_total_chars {
+                    text = clamp_chars_head_tail(&text, self.max_total_chars);
+                }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
                 let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_ctx" | "lsh_run" | "lsh_batch" | "lsh_edit" | "lsh_write");
                 let is_stats_query = tool_name == "lsh_meta"
@@ -581,7 +593,13 @@ impl McpToolRuntime {
     fn exec_explore(&self, args: &Value, ro: bool, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: ExploreArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let action = a.action.as_deref().unwrap_or("ctx").trim().to_ascii_lowercase();
-        let ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
+        let mut ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
+        if self.max_total_chars > 0 && !a.full {
+            let cap = self.max_total_chars.saturating_sub(128).max(1);
+            if ctx.opts.max_chars > cap {
+                ctx.opts.max_chars = cap;
+            }
+        }
         ctx.resolve_cwd()?;
         let path = a.path.as_deref().unwrap_or(".");
         let mut stat_op = "";
@@ -745,10 +763,16 @@ impl McpToolRuntime {
         let a: BatchArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
         ctx.resolve_cwd()?; // Validate cwd inside sandbox before executing any step!
-        let (formatted, _, all_ok) = execute_batch_opts(&ctx, &script, a.parallel, cancel)?;
         let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
         let mode_flag = if a.parallel { " --async" } else { "" };
-        Ok((format!("@@ ({}) batch{} @@\n{}", cwd_label, mode_flag, formatted), Some(if all_ok { 0 } else { 1 })))
+        let header = format!("@@ ({}) batch{} @@\n", cwd_label, mode_flag);
+        let body_budget = if self.max_total_chars > 0 && !a.full {
+            self.max_total_chars.saturating_sub(header.chars().count())
+        } else {
+            0
+        };
+        let (formatted, _, all_ok) = execute_batch_with_budget(&ctx, &script, a.parallel, body_budget, cancel)?;
+        Ok((format!("{}{}", header, formatted), Some(if all_ok { 0 } else { 1 })))
     }
 
     fn exec_run(&self, args: &Value, session_id: Option<&str>, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
@@ -756,6 +780,12 @@ impl McpToolRuntime {
         let command = a.command.trim();
         if command.is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "command (or cmd) is required")); }
         let mut ctx = self.build_exec_context_with_session(session_id, false, a.cwd.as_deref(), a.max_chars, a.full);
+        if self.max_total_chars > 0 && !a.full {
+            let cap = self.max_total_chars.saturating_sub(128).max(1);
+            if ctx.opts.max_chars > cap {
+                ctx.opts.max_chars = cap;
+            }
+        }
         let eff_cwd = ctx.resolve_cwd()?; // Fixes relative cwd double-join AND enforces sandbox!
         if let Some(t) = a.tail { ctx.opts.view = ViewOptions { mode: "tail".into(), lines: t, ..Default::default() }; }
         else if let Some(h) = a.head { ctx.opts.view = ViewOptions { mode: "head".into(), lines: h, ..Default::default() }; }
@@ -889,17 +919,6 @@ impl McpToolRuntime {
             }
             other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported fs action '{}' (expected mkdir|cp|mv|rm)", other))),
         }
-    }
-
-    fn exec_patch(&self, args: &Value, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
-        let a: PatchArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
-        if a.patch.trim().is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "patch (or diff) is required")); }
-        let ctx = self.build_exec_context_with_session(session_id, false, a.cwd.as_deref(), 0, false);
-        ctx.resolve_cwd()?;
-        let opts = PatchOptions { patch: a.patch, dry_run: a.dry_run, reverse: a.reverse, three_way: a.three_way, strip: a.strip.unwrap_or(1), cwd: None };
-        let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
-        let flags = format!("{}{}", if a.dry_run { " --dry-run" } else { "" }, if a.reverse { " -R" } else { "" });
-        Ok((format!("@@ $ ({}) lsh patch{} @@\n{}", cwd_label, flags, apply_patch(&ctx, &opts)?.0), Some(0)))
     }
 }
 

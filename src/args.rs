@@ -416,17 +416,6 @@ cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "lsh cp <src>
 cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "lsh mv <src> <dst>", flags: &[], examples: &["lsh mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "lsh mkdir <path> [path...]", flags: &[], examples: &["lsh mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore);
 
-cmd!(CMD_PATCH, "patch", "Edit", "Atomically validate (`git apply --check`) and apply a unified diff", "lsh patch [options] [patch-file]",
-    flags: &[
-        vl!(&["-f", "--file"], "<PATH>", None, "Read unified diff from file (else stdin)").surface(SurfaceMode::Shell),
-        sw!(&["--dry-run", "--check"], "Validate patch without modifying files"),
-        sw!(&["-R", "--reverse"], "Apply patch in reverse"), sw!(&["-3", "--3way"], "Fall back to 3-way merge"),
-        vl!(&["-p"], "<N>", Some("1"), "Strip N leading path components (also accepts -pN)"),
-        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in patch input").surface(SurfaceMode::Shell),
-    ],
-    examples: &["lsh patch --dry-run fix.diff", "git diff | lsh patch -R"], unknown: UnknownFlagMode::Ignore,
-    notes: "Use --unescape to decode \\uXXXX / \\u{X..X} escapes in diff input.");
-
 cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --async)", "lsh batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
     flags: &[
         sw!(&["--full"], "Bypass per-step JS filters and 16K cap"),
@@ -497,7 +486,9 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
     flags: &[
         vl!(&["--root"], "<dir>", None, "Hard workspace sandbox root (default: cwd)"),
         vl!(&["--default-cwd"], "<dir>", None, "Initial session working directory inside --root", &["--cwd"]),
-        sw!(&["--readonly"], "Hide & reject write/exec tools (lsh_edit, lsh_patch, lsh_fs, lsh_run)"),
+        sw!(&["--readonly"], "Hide & reject write/exec tools (lsh_edit, lsh_fs, lsh_run)"),
+        vl!(&["--max-chars"], "<N>", Some("16384"), "Default per-tool / per-step inline character budget"),
+        vl!(&["--max-total-chars"], "<N>", Some("0"), "Max total chars per MCP tool call (0 = unlimited)"),
         vl!(&["--exec-allow"], "<rules>", None, "Comma-separated allowed command prefixes/regexes"), vl!(&["--exec-deny"], "<rules>", None, "Comma-separated denied command prefixes/regexes"),
         vl!(&["--http"], "<addr>", None, "Bind Streamable HTTP on <addr>"), sw!(&["--oauth"], "Enable OAuth 2.1 Authorization Server"),
         vl!(&["--public-url"], "<url>", None, "Public base URL (https:// required for non-loopback)"), vl!(&["--tls-cert"], "<file>", None, "TLS certificate PEM"),
@@ -521,7 +512,7 @@ cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific
 pub const COMMANDS: &[&CommandSpec] = &[
     &CMD_CTX, &CMD_MAP, &CMD_TREE, &CMD_LS, &CMD_FIND, &CMD_GREP, &CMD_CAT, &CMD_HEAD, &CMD_TAIL,
     &CMD_STAT, &CMD_WHICH, &CMD_SYSINFO, &CMD_WRITE, &CMD_EDIT, &CMD_RM, &CMD_CP, &CMD_MV, &CMD_MKDIR,
-    &CMD_PATCH, &CMD_BATCH, &CMD_RUN, &CMD_HISTORY, &CMD_STATS, &CMD_FEEDBACK, &CMD_CD, &CMD_JOBS,
+    &CMD_BATCH, &CMD_RUN, &CMD_HISTORY, &CMD_STATS, &CMD_FEEDBACK, &CMD_CD, &CMD_JOBS,
     &CMD_INIT, &CMD_FILTER, &CMD_MCP, &CMD_AGENT_GUIDE, &CMD_STATUS, &CMD_VERSION, &CMD_HELP,
 ];
 

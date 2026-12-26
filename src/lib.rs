@@ -14,7 +14,6 @@ pub mod jobs;
 pub mod jsfilter;
 pub mod map;
 pub mod mcp;
-pub mod patch;
 pub mod sandbox;
 pub mod shell;
 pub mod stats;

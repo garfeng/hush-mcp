@@ -28,25 +28,47 @@ try {
     $rows = New-Object System.Collections.Generic.List[object]
 
     if ($Test) {
+        function Invoke-CargoTestBuild([string[]]$ExtraArgs) {
+            $raw = & cargo zigbuild --tests --target $target --message-format=json @ExtraArgs
+            $buildExit = $LASTEXITCODE
+            $msgs = $raw | ConvertFrom-Json -ErrorAction SilentlyContinue
+            $diagnostics = $msgs |
+                Where-Object { $_.reason -eq 'compiler-message' -and $_.message.rendered } |
+                ForEach-Object { $_.message.rendered }
+            if ($buildExit -ne 0) {
+                if ($diagnostics) {
+                    $diagnostics | ForEach-Object { Write-Host $_ }
+                } else {
+                    $raw | ForEach-Object { Write-Host $_ }
+                }
+                exit $buildExit
+            }
+            if ($diagnostics) {
+                $diagnostics | ForEach-Object { Write-Host $_ }
+            }
+            $bins = $msgs |
+                Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.kind -contains 'test' } |
+                Select-Object -ExpandProperty executable
+            if (-not $bins) {
+                Write-Error "cargo zigbuild produced no test binaries."
+                exit 1
+            }
+            return $bins
+        }
+
         $prevStatsFile = $env:LSH_STATS_FILE
         $tmpStatsFile = Join-Path $env:TEMP "lsh_test_stats_$PID.jsonl"
         $env:LSH_STATS_FILE = $tmpStatsFile
         try {
             Write-Host "Running Windows tests (http full)..."
-            $bins = cargo zigbuild --tests --target $target --message-format=json |
-                ConvertFrom-Json -ErrorAction SilentlyContinue |
-                Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.kind -contains 'test' } |
-                Select-Object -ExpandProperty executable
+            $bins = Invoke-CargoTestBuild @()
             foreach ($b in $bins) {
                 & $b
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
 
             Write-Host "Running Windows tests (stdio local)..."
-            $bins2 = cargo zigbuild --tests --no-default-features --target $target --message-format=json |
-                ConvertFrom-Json -ErrorAction SilentlyContinue |
-                Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.kind -contains 'test' } |
-                Select-Object -ExpandProperty executable
+            $bins2 = Invoke-CargoTestBuild @("--no-default-features")
             foreach ($b in $bins2) {
                 & $b
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
