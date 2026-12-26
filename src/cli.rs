@@ -69,7 +69,7 @@ fn run_cli_inner(args: &[String], stdin_override: Option<String>, from_json_nest
             "lsh {} — Cross-Language Agent-Native Local Shell\n\
 Usage: lsh [options] <command> [args...] | lsh [options] <shell-cmd...>\n\
 Core:  ctx | map | tree | ls | find | grep | cat | edit | patch | batch | history\n\
-More:  lsh --help (full options) | lsh agent-guide (AI rules) | lsh init --target <agent> | lsh feedback \"<note>\"",
+More:  lsh --help (full options) | lsh agent-guide (AI rules) | lsh init (setup & MCP) | lsh feedback \"<note>\"",
             CLI_VERSION
         );
         return 0;
@@ -219,8 +219,7 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
         }
         "init" => {
             let p = CMD_INIT.parse(sub)?;
-            let target = p.str_opt("-t").or_else(|| p.pos().last().map(|s| s.as_str())).unwrap_or("print");
-            let (t, v) = run_init(ctx, target, p.has("--dry-run"))?;
+            let (t, v) = run_init(ctx, p.has("--dry-run"))?;
             emit_text_or_json(ctx, &t, &v)
         }
         "filter" => cmd_filter(ctx, sub),

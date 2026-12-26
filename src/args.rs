@@ -375,11 +375,11 @@ cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over rece
 
 cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.lsh/feedback.jsonl", "lsh feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["lsh feedback \"cargo.js hid panic backtrace\""]);
 
-cmd!(CMD_INIT, "init", "Meta", "Install or print the evergreen lsh agent rule card", "lsh init [options] [antigravity|claude|cursor|codex|dsh|gemini|opencode|print]",
-    flags: &[vl!(&["-t", "--target"], "<AGENT>", Some("print"), "Target agent rule file"), sw!(&["--dry-run"], "Preview destination path & content without writing")],
-    examples: &["lsh init --target codex", "lsh init --target opencode", "lsh init --target dsh --dry-run", "lsh init claude"],
+cmd!(CMD_INIT, "init", "Meta", "Print agent rules & MCP setup commands (and install example.js filter)", "lsh init [--dry-run]",
+    flags: &[sw!(&["--dry-run"], "Print setup guide without creating ~/.lsh/filters/example.js")],
+    examples: &["lsh init", "lsh init --dry-run", "lsh --json init"],
     unknown: UnknownFlagMode::Ignore,
-    notes: "Targets:\n  print        Print rule card to stdout (default)\n  codex        ./AGENTS.md\n  cursor       ./.cursor/rules/lsh.mdc\n  claude       ~/.claude/CLAUDE.md\n  gemini       ~/.gemini/GEMINI.md\n  antigravity  ~/.gemini/config/rules/lsh.md\n  opencode     ~/.config/opencode/AGENTS.md\n  dsh          ~/.dsh/AGENTS.md (or $DSH_HOME/AGENTS.md)");
+    notes: "Never modifies host Agent config or prompt files; copy & paste the printed rules and MCP snippet to your Agent.");
 
 cmd!(CMD_FILTER, "filter", "Meta", "Test or install custom QuickJS output filter scripts", "lsh filter test <script.js> [options]\n  lsh filter install <script.js> [--local]",
     flags: &[

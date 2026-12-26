@@ -17,7 +17,7 @@ use lsh::history::{
     cleanup_old_history_now, is_valid_history_id, new_random_history_id, save_history_full,
     truncate_head_tail,
 };
-use lsh::init::{merge_rule_card, run_init};
+use lsh::init::run_init;
 use lsh::jsfilter::{run_js_filters, JsFilterInput};
 use lsh::sandbox::{
     clean_path, is_path_within_root, validate_sandbox_path, validate_unified_diff_paths,
@@ -377,32 +377,28 @@ fn prop_path_slice_glob_and_line_matcher() {
 }
 
 // ============================================================================
-// 8. Init Safe Merge Idempotence, Fence Safety & UTF-16 Properties
+// 8. Init Print-Only Non-Destructive Invariant
 // ============================================================================
 
 #[test]
-fn prop_init_merge_idempotent_fence_safe_and_utf16_strict() {
+fn prop_init_print_only_never_modifies_workspace_files() {
     let mut rng = Rng::from_env(9);
-    for _ in 0..100 {
-        let before = format!("# Project {}\nSome notes {}\n", rng.ascii_word(2, 8), rng.ascii_word(3, 12));
-        let fenced = "```markdown\n<!-- LSH_START -->\nfake example inside fence\n<!-- LSH_END -->\n```\n";
-        let after = format!("## Section {}\nKeep this {}\n", rng.ascii_word(2, 8), rng.ascii_word(3, 12));
-        let doc = format!("{}\n{}\n{}", before, fenced, after);
-
-        let m1 = merge_rule_card(&doc, "");
-        let m2 = merge_rule_card(&m1, "");
-        assert_eq!(m1, m2, "merge_rule_card is not idempotent!");
-        assert!(m1.contains("fake example inside fence"), "fenced marker clobbered!");
-        assert!(m1.contains(after.trim()), "trailing section lost!");
-    }
-
-    let dir = make_temp_dir("init_utf16");
+    let dir = make_temp_dir("init_print_only");
     let target = dir.join("AGENTS.md");
-    fs::write(&target, [0xFF, 0xFE, 0x41, 0x00, 0x42]).unwrap();
     let mut ctx = ExecContext::new(GlobalOptions::default());
     ctx.opts.cwd = dir.display().to_string();
-    assert!(run_init(&ctx, "codex", false).is_err(), "truncated UTF-16 must fail");
-    assert_eq!(fs::read(&target).unwrap(), vec![0xFF, 0xFE, 0x41, 0x00, 0x42]);
+
+    for _ in 0..20 {
+        let raw: Vec<u8> = (0..(5 + rng.range(60)))
+            .map(|_| (rng.next_u64() & 0xFF) as u8)
+            .collect();
+        fs::write(&target, &raw).unwrap();
+        let (out, val) = run_init(&ctx, true).unwrap();
+        assert!(out.contains("# lsh Agent Shell Rules"));
+        assert!(out.contains("mcpServers"));
+        assert_eq!(val["dry_run"].as_bool(), Some(true));
+        assert_eq!(fs::read(&target).unwrap(), raw, "lsh init modified workspace AGENTS.md!");
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 

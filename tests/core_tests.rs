@@ -559,15 +559,17 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     let dir = temp_dir("init_stats_check");
     let ctx = ctx_for(&dir);
 
-    let (card, _) = run_init(&ctx, "print", true).unwrap();
+    let (out, init_json) = run_init(&ctx, true).unwrap();
+    let card_lines = init_json["rule_card_lines"].as_u64().unwrap_or(99);
     assert!(
-        card.lines().count() <= 25,
+        card_lines <= 25,
         "init rule card exceeded 25 lines: {}",
-        card.lines().count()
+        card_lines
     );
-
-    let (dry_msg, _) = run_init(&ctx, "claude", true).unwrap();
-    assert!(dry_msg.contains("CLAUDE.md") || dry_msg.contains("dry"));
+    assert!(out.contains("# lsh Agent Shell Rules"));
+    assert!(out.contains("\"mcpServers\""));
+    assert!(out.contains("claude mcp add lsh -- lsh mcp"));
+    assert!(out.contains("codex mcp add lsh -- lsh mcp"));
 
     record_stat("cargo test", 10000, 500, "cargo.js", 0);
     lsh::stats::record_stat_ext("batch (4 steps)", 12000, 1800, "batch", 0, "batch", 4);
@@ -793,43 +795,15 @@ fn test_audit_p2_batch_flags_and_init_update() {
     assert!(!grep_out.contains("beta.txt"));
     assert!(grep_out.contains("hello NEEDLE_TOKEN world"));
 
-    // 3. lsh init cursor writes .cursor/rules/lsh.mdc with YAML frontmatter
-    let (_, cursor_json) = run_init(&ctx, "cursor", false).unwrap();
-    let cursor_path = std::path::PathBuf::from(cursor_json["path"].as_str().unwrap());
-    let cursor_content = fs::read_to_string(&cursor_path).unwrap();
-    assert!(cursor_content.starts_with("---\n"));
-    assert!(cursor_content.contains("alwaysApply: true"));
-    assert!(cursor_content.contains("# lsh Agent Shell Rules"));
-
-    // 4. lsh init antigravity / opencode / dsh dry-run resolve expected global paths
-    let (ag_msg, ag_json) = run_init(&ctx, "antigravity", true).unwrap();
-    assert!(ag_msg.contains("trigger: always_on"));
-    let ag_path = ag_json["path"].as_str().unwrap().replace('\\', "/");
-    assert!(ag_path.ends_with(".gemini/config/rules/lsh.md"));
-
-    let (_, oc_json) = run_init(&ctx, "opencode", true).unwrap();
-    let oc_path = oc_json["path"].as_str().unwrap().replace('\\', "/");
-    assert!(oc_path.ends_with(".config/opencode/AGENTS.md"));
-
-    let (_, dsh_json) = run_init(&ctx, "dsh", true).unwrap();
-    let dsh_path = dsh_json["path"].as_str().unwrap().replace('\\', "/");
-    assert!(dsh_path.ends_with("AGENTS.md"));
-
-    // 5. Re-running lsh init updates stale `# lsh Agent Shell Rules` section in-place
-    let agents_path = dir.join("AGENTS.md");
-    fs::write(
-        &agents_path,
-        "# Team Rules\nKeep commits small.\n\n# lsh Agent Shell Rules\n- OLD STALE RULE\n\n# Footer Notes\nDo not delete.\n",
-    )
-    .unwrap();
-    run_init(&ctx, "codex", false).unwrap();
-    let updated = fs::read_to_string(&agents_path).unwrap();
-    assert!(updated.contains("# Team Rules"));
-    assert!(updated.contains("Keep commits small."));
-    assert!(!updated.contains("OLD STALE RULE"));
-    assert!(updated.contains("lsh feedback"));
-    assert!(updated.contains("# Footer Notes"));
-    assert!(updated.contains("Do not delete."));
+    // 3. lsh init is print-only: prints rules + MCP stdio config and never modifies host Agent files
+    let (init_out, init_json) = run_init(&ctx, true).unwrap();
+    assert!(init_out.contains("# lsh Agent Shell Rules"));
+    assert!(init_out.contains("\"mcpServers\""));
+    assert!(init_out.contains("claude mcp add lsh -- lsh mcp"));
+    assert!(init_out.contains("codex mcp add lsh -- lsh mcp"));
+    assert_eq!(init_json["mcp_stdio"]["command"].as_str(), Some("lsh"));
+    assert!(!dir.join("AGENTS.md").exists());
+    assert!(!dir.join(".cursor/rules/lsh.mdc").exists());
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -1195,17 +1169,14 @@ fn test_unified_args_schema_and_auto_help() {
     assert!(global.contains("[Exec]"));
     assert!(global.contains("[Meta]"));
 
-    // Auto-generated init help explicitly includes --target, default, and all agent targets
+    // Auto-generated init help explicitly documents print-only behavior & --dry-run (no --target)
     let init_help = format_command_help(&CMD_INIT);
-    assert!(init_help.contains("--target"));
-    assert!(init_help.contains("(default: print)"));
-    for t in ["antigravity", "claude", "cursor", "codex", "dsh", "gemini", "opencode", "print"] {
-        assert!(init_help.contains(t), "init help missing target {}", t);
-    }
+    assert!(init_help.contains("--dry-run"));
+    assert!(!init_help.contains("--target"));
+    assert!(init_help.contains("Never modifies host Agent config"));
 
     // Unified parser: --flag=val, short/long aliases, attached numeric short flags, `--`, last_toggle
-    let p_init = CMD_INIT.parse(&["--target=codex".into(), "--dry-run".into()]).unwrap();
-    assert_eq!(p_init.str_opt("-t"), Some("codex"));
+    let p_init = CMD_INIT.parse(&["--dry-run".into()]).unwrap();
     assert!(p_init.has("--dry-run"));
 
     let p_head = CMD_HEAD.parse(&["-n35".into(), "--line-number".into(), "Cargo.toml".into()]).unwrap();
@@ -1228,11 +1199,11 @@ fn test_unified_args_schema_and_auto_help() {
     assert_eq!(p_grep.pos(), &["-foo", "src"]);
 
     // Missing value for value-taking flag returns usage error
-    assert!(CMD_INIT.parse(&["--target".into()]).is_err());
+    assert!(CMD_HEAD.parse(&["-n".into()]).is_err());
 
     // is_help_flag respects `--` sentinel
     assert!(is_help_flag(&["--help".into()]));
-    assert!(is_help_flag(&["-t".into(), "codex".into(), "-h".into()]));
+    assert!(is_help_flag(&["-n".into(), "20".into(), "-h".into()]));
     assert!(!is_help_flag(&["--".into(), "--help".into()]));
 
     // End-to-end CLI invocation: `lsh init --help` and `lsh help grep` exit 0
@@ -1243,47 +1214,18 @@ fn test_unified_args_schema_and_auto_help() {
 }
 
 #[test]
-fn test_init_safe_merge_utf16_invalid_encoding_and_write_content_file() {
+fn test_init_print_only_non_destructive_and_write_content_file() {
     let dir = temp_dir("init_safe_and_write_cf");
     let ctx = ctx_for(&dir);
 
-    // 1. Legacy unmarked `# lsh Agent Shell Rules` followed by `## Semble` H2 must NOT swallow H2!
+    // 1. Existing AGENTS.md (even GBK / binary) is NEVER touched by lsh init
     let agents_path = dir.join("AGENTS.md");
-    fs::write(
-        &agents_path,
-        "# lsh Agent Shell Rules\n- OLD RULE\n\n## Semble Code Search\nKeep this H2 section intact!\n",
-    )
-    .unwrap();
-    run_init(&ctx, "codex", false).unwrap();
-    let merged = fs::read_to_string(&agents_path).unwrap();
-    assert!(merged.contains("<!-- LSH_START -->"));
-    assert!(merged.contains("<!-- LSH_END -->"));
-    assert!(merged.contains("## Semble Code Search"));
-    assert!(merged.contains("Keep this H2 section intact!"));
-    assert!(!merged.contains("OLD RULE"));
-
-    // 2. Re-running init replaces only between LSH_START / LSH_END without duplicating
-    run_init(&ctx, "codex", false).unwrap();
-    let merged2 = fs::read_to_string(&agents_path).unwrap();
-    assert_eq!(merged2.matches("<!-- LSH_START -->").count(), 1);
-    assert!(merged2.contains("Keep this H2 section intact!"));
-
-    // 3. UTF-16LE BOM existing AGENTS.md is preserved cleanly (not silently wiped!)
-    let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
-    for cu in "# My UTF16 Rules\nKeep me alive.\n".encode_utf16() {
-        utf16_bytes.extend_from_slice(&cu.to_le_bytes());
-    }
-    fs::write(&agents_path, &utf16_bytes).unwrap();
-    run_init(&ctx, "codex", false).unwrap();
-    let after_u16 = fs::read_to_string(&agents_path).unwrap();
-    assert!(after_u16.contains("# My UTF16 Rules"));
-    assert!(after_u16.contains("Keep me alive."));
-    assert!(after_u16.contains("<!-- LSH_START -->"));
-
-    // 4. Non-UTF-8 (e.g. GBK / binary) existing AGENTS.md must refuse to overwrite
     let gbk_bytes = vec![0xD6u8, 0xD0, 0xCE, 0xC4, 0x0A]; // "中文\n" in GBK
     fs::write(&agents_path, &gbk_bytes).unwrap();
-    assert!(run_init(&ctx, "codex", false).is_err());
+    let (out, json_val) = run_init(&ctx, false).unwrap();
+    assert!(out.contains("# lsh Agent Shell Rules"));
+    assert!(out.contains("mcpServers"));
+    assert_eq!(json_val["dry_run"].as_bool(), Some(false));
     assert_eq!(fs::read(&agents_path).unwrap(), gbk_bytes);
 
     // 5. `lsh write --content ""` explicitly allows empty content; `--allow-empty` parses cleanly
