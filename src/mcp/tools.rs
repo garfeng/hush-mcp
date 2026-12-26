@@ -3,7 +3,7 @@ use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::{format_edit_nearby_context, ApiError};
 use crate::fs_ops::{
-    copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
+    copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, format_write_summary, grep_search, list_dir,
     mkdir_path, move_path, normalize_write_eol, read_file_lines, read_text_file_bounded, stat_path,
     sysinfo, tree_dir_opts, write_file_atomic, GrepOptions, DEFAULT_WALK_DEPTH,
 };
@@ -771,12 +771,7 @@ impl McpToolRuntime {
             let content = a.content.ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "write mode requires 'content'"))?;
             let body = normalize_write_eol(&ctx, &a.path, content, a.eol.as_deref().unwrap_or("keep"))?;
             let val = write_file_atomic(&ctx, &a.path, &body, a.sha256.as_deref(), a.backup)?;
-            let out = format!(
-                "wrote {} ({} bytes, sha256={})\n",
-                target_disp,
-                val["bytes"].as_u64().unwrap_or(0),
-                val["sha256"].as_str().unwrap_or("")
-            );
+            let out = format_write_summary(&target_disp, &val);
             return Ok((out, Some(0)));
         }
         let val = match inferred.as_str() {

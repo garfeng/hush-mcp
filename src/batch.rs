@@ -285,9 +285,10 @@ fn is_windows_find_exe_collision(command_text: &str, stdout: &str, stderr: &str)
 
 fn format_batch_results(results: &[BatchStepResult], total_steps: usize) -> String {
     let mut out = String::new();
-    for r in results {
-        if !r.summary.is_empty() { out.push_str(&format!("[{}] {}\n", r.index, r.summary)); }
-        else { out.push_str(&format!("[{}] {}: {}\n", r.index, r.op, if r.ok { "OK" } else { "FAIL" })); }
+    for (i, r) in results.iter().enumerate() {
+        if i > 0 { out.push('\n'); }
+        if !r.summary.is_empty() { out.push_str(&format!("@@ [{}] {} @@\n", r.index, r.summary)); }
+        else { out.push_str(&format!("@@ [{}] {}: {} @@\n", r.index, r.op, if r.ok { "OK" } else { "FAIL" })); }
         if !r.error.is_empty() && !r.summary.contains(&r.error) { out.push_str(&format!("  error: {}\n", r.error)); }
         if !r.output.is_empty() {
             out.push_str(&r.output);

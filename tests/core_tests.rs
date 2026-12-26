@@ -2365,3 +2365,27 @@ fn test_cat_soft_tip_threshold_and_slices() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_batch_step_headers_and_write_summary_format() {
+    use lsh::fs_ops::format_write_summary;
+
+    let dir = temp_dir("batch_hdr_write_fmt");
+    let ctx = ctx_for(&dir);
+
+    let val = write_file_atomic(&ctx, "sample.txt", "alpha\nbeta\ngamma\n", None, false).unwrap();
+    assert_eq!(val["bytes"], 17);
+    assert_eq!(val["lines"], 3);
+    assert!(val["sha256"].as_str().is_some_and(|s| s.len() == 64));
+
+    let summary = format_write_summary("sample.txt", &val);
+    assert_eq!(summary, "wrote sample.txt (17 bytes, 3 lines)\n");
+    assert!(!summary.contains("sha256"));
+
+    let (batch_out, _, ok) = execute_batch(&ctx, "@cat sample.txt\n@ls .\n", None).unwrap();
+    assert!(ok);
+    assert!(batch_out.starts_with("@@ [1] cat sample.txt @@\n"), "got:\n{}", batch_out);
+    assert!(batch_out.contains("\n\n@@ [2] ls . @@\n"), "expected blank line + @@ step header, got:\n{}", batch_out);
+
+    let _ = fs::remove_dir_all(&dir);
+}

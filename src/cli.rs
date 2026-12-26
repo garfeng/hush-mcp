@@ -9,7 +9,7 @@ use crate::denoise::{process_output, OutputRequest};
 use crate::error::{parse_num_flag, ApiError};
 use crate::feedback::record_feedback;
 use crate::fs_ops::{
-    copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
+    copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, format_write_summary, grep_search, list_dir,
     merge_split_path_slices, mkdir_path, move_path, normalize_write_eol, read_file_lines,
     read_text_file_bounded, stat_path, sysinfo, tree_dir_opts, which_cmds, write_file_atomic,
     GrepOptions, DEFAULT_WALK_DEPTH,
@@ -427,7 +427,7 @@ fn cmd_write(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     };
     let body = normalize_write_eol(ctx, &pos[0], body, p.str_or("--eol", "keep"))?;
     let val = write_file_atomic(ctx, &pos[0], &body, p.str_opt("--sha256"), p.has("--backup"))?;
-    let out = format!("{}\n", val["sha256"].as_str().unwrap_or(""));
+    let out = format_write_summary(&pos[0], &val);
     record_stat_ext("write", out.len(), out.len(), "builtin", 0, "cli", 0);
     emit_text_or_json(ctx, &out, &val)
 }
