@@ -92,21 +92,21 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
     let default_sum = format!("exit={} ({})", req.exit_code, format_duration_ms(req.duration_ms));
 
     if !req.opts.view.active() && req.opts.full_output {
-        if req.record_stats && !req.builtin { record_stat_ext(req.command, raw_bytes, raw_combined.len(), "raw", req.exit_code, req.source_tag, 0); }
+        if req.record_stats { record_stat_ext(req.command, raw_bytes, raw_combined.len(), "raw", req.exit_code, req.source_tag, 0); }
         return DenoiseResult { text: raw_combined, summary: default_sum, filter_name: "raw".into(), truncated: false, compressed: false, custom_rule_matched: false, raw_lines: raw_line_count, emitted_lines: raw_line_count, history_id: String::new(), raw_bytes };
     }
 
     let cwd_path = if req.cwd.trim().is_empty() { std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")) } else { PathBuf::from(req.cwd) };
-    let (mut text, mut summary, filter_name, mut truncated, generic, custom, compare_base, skip_cap, always_stats) =
+    let (mut text, mut summary, filter_name, mut truncated, generic, custom, compare_base, skip_cap) =
         if req.opts.view.active() {
             let vt = apply_view(&raw_combined, &req.opts.view).map(|(t, _)| t).unwrap_or_else(|_| raw_combined.clone());
             let fname = format!("view:{}", req.opts.view.mode);
             let sum = format!("{} ({}L)", fname, vt.lines().count());
-            (vt, sum, fname, false, false, true, raw_combined.clone(), req.opts.full_output, true)
+            (vt, sum, fname, false, false, true, raw_combined.clone(), req.opts.full_output)
         } else if req.builtin && !has_custom_js_filters(&cwd_path) {
             let trunc = max_inline > 0 && raw_combined.len() > max_inline && raw_combined.chars().count() > max_inline;
             let t = if trunc { truncate_head_tail(&raw_combined, max_inline).0 } else { raw_combined.clone() };
-            (t, default_sum, "builtin.js".into(), trunc, false, false, raw_combined.clone(), false, false)
+            (t, default_sum, "builtin.js".into(), trunc, false, false, raw_combined.clone(), false)
         } else {
             let (co, ce, comb) = if req.builtin { (req.stdout.into(), req.stderr.into(), raw_combined.clone()) } else {
                 let (a, b) = (normalize_cr_overwrites(&strip_ansi(req.stdout)), normalize_cr_overwrites(&strip_ansi(req.stderr)));
@@ -118,7 +118,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
                 None => (comb.clone(), default_sum, "fallback".into(), false),
             };
             let gen = fname == "default.js" || fname == "fallback";
-            (t, sum, fname.clone(), trunc, gen, !gen && fname != "builtin.js", comb, false, false)
+            (t, sum, fname.clone(), trunc, gen, !gen && fname != "builtin.js", comb, false)
         };
 
     if !skip_cap && max_inline > 0 && text.len() > max_inline && text.chars().count() > max_inline {
@@ -141,7 +141,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
         }
     }
     if summary.is_empty() { summary = format!("exit={}", req.exit_code); }
-    if req.record_stats && (always_stats || !req.builtin || compressed || truncated) {
+    if req.record_stats {
         record_stat_ext(req.command, raw_bytes, text.len(), &filter_name, req.exit_code, req.source_tag, 0);
     }
     DenoiseResult { text, summary, filter_name, truncated, compressed, custom_rule_matched: custom, raw_lines: raw_line_count, emitted_lines, history_id, raw_bytes }

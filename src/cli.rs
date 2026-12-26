@@ -20,7 +20,7 @@ use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
 use crate::map::build_repo_map;
 use crate::patch::{apply_patch, PatchOptions};
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
-use crate::stats::run_stats;
+use crate::stats::{record_stat_ext, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
 use crate::view::{apply_view, parse_view_spec};
 use serde_json::{json, Value};
@@ -182,11 +182,17 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
             let pos = p.pos();
             if pos.len() != 2 { return Err(ApiError::usage(format!("usage: lsh {} <src> <dst>", cmd))); }
             let val = if is_mv { move_path(ctx, &pos[0], &pos[1])? } else { copy_path(ctx, &pos[0], &pos[1])? };
-            emit_text_or_json(ctx, &format!("{}: {} -> {}\n", if is_mv { "moved" } else { "copied" }, pos[0], pos[1]), &val)
+            let out = format!("{}: {} -> {}\n", if is_mv { "moved" } else { "copied" }, pos[0], pos[1]);
+            record_stat_ext(cmd, out.len(), out.len(), "builtin", 0, "cli", 0);
+            emit_text_or_json(ctx, &out, &val)
         }
         "patch" => cmd_patch(ctx, sub),
         "batch" => cmd_batch(ctx, sub),
-        "history" => { let (t, v) = run_history_command(&ctx.opts, sub)?; emit_text_or_json(ctx, &t, &v) }
+        "history" => {
+            let (t, v) = run_history_command(&ctx.opts, sub)?;
+            record_stat_ext("history", t.len(), t.len(), "builtin", 0, "cli", 0);
+            emit_text_or_json(ctx, &t, &v)
+        }
         "stats" => {
             let p = CMD_STATS.parse(sub)?;
             let mut lc = ctx.clone();
@@ -417,7 +423,9 @@ fn cmd_write(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     };
     let body = normalize_write_eol(ctx, &pos[0], body, p.str_or("--eol", "keep"))?;
     let val = write_file_atomic(ctx, &pos[0], &body, p.str_opt("--sha256"), p.has("--backup"))?;
-    emit_text_or_json(ctx, &format!("{}\n", val["sha256"].as_str().unwrap_or("")), &val)
+    let out = format!("{}\n", val["sha256"].as_str().unwrap_or(""));
+    record_stat_ext("write", out.len(), out.len(), "builtin", 0, "cli", 0);
+    emit_text_or_json(ctx, &out, &val)
 }
 
 fn cmd_edit(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
@@ -433,6 +441,8 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
         "lines" => edit_file_lines(ctx, &pos[0], p.num_or("--start", 0)?, p.num_or("--end", 0)?, &dec(p.str_or("--content", "")), sha, dry_run, backup)?,
         _ => return Err(ApiError::usage("edit --mode must be replace or lines")),
     };
+    let diff_len = val["diff"].as_str().map(|s| s.len()).unwrap_or(0);
+    record_stat_ext("edit", diff_len, diff_len, "builtin", 0, "cli", 0);
     if ctx.opts.json_mode { ctx.emit_json(&val); return Ok(0); }
     if !p.has("--quiet") {
         if val["dry_run"].as_bool() == Some(true) { println!("dry_run=true (no file written)"); }
@@ -456,6 +466,7 @@ fn cmd_rm_or_mkdir(ctx: &ExecContext, args: &[String], is_rm: bool) -> Result<i3
         results.push(val);
     }
     if ctx.opts.json_mode { emit_json_one_or_many(ctx, &results); }
+    record_stat_ext(if is_rm { "rm" } else { "mkdir" }, 0, 0, "builtin", 0, "cli", 0);
     Ok(0)
 }
 
@@ -471,6 +482,7 @@ fn cmd_patch(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
         popts.patch = read_stdin_utf8(ctx, local_unesc)?;
     }
     let (t, v) = apply_patch(ctx, &popts)?;
+    record_stat_ext("patch", t.len(), t.len(), "builtin", 0, "cli", 0);
     emit_text_or_json(ctx, &t, &v)
 }
 

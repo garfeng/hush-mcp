@@ -13,7 +13,7 @@ use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::patch::{apply_patch, PatchOptions};
 use crate::sandbox::McpExecPolicy;
 use crate::shell::{exec_shell_raw, resolve_shell, ShellExecRequest};
-use crate::stats::run_stats;
+use crate::stats::{record_stat_ext, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
 use crate::view::apply_view;
 use serde::Deserialize;
@@ -399,6 +399,12 @@ impl McpToolRuntime {
         match result {
             Ok((text, exit_code)) => {
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
+                let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_ctx" | "lsh_run" | "lsh_batch");
+                let is_stats_query = tool_name == "lsh_meta"
+                    && args.get("action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("stats"));
+                if !already_recorded && !is_stats_query {
+                    record_stat_ext(tool_name, text.len(), text.len(), tool_name, exit_code.unwrap_or(0), "mcp", 0);
+                }
                 json!({ "content": [{ "type": "text", "text": text }], "isError": false })
             }
             Err(e) => {
