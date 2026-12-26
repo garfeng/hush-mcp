@@ -4,7 +4,7 @@ use crate::types::home_dir;
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -40,6 +40,18 @@ pub struct StatRecord {
     pub ts: String, pub command: String, pub raw_bytes: usize, pub out_bytes: usize,
     pub filter: String, pub exit_code: i32,
     #[serde(default)] pub source: String, #[serde(default)] pub batch_steps: usize,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub op: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub files: Vec<String>,
+}
+
+pub fn normalize_stat_file_key(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    if let Some(stripped) = s.strip_prefix("//?/") {
+        s = stripped.to_string();
+    }
+    #[cfg(windows)]
+    { s = s.to_ascii_lowercase(); }
+    s
 }
 
 fn stats_disabled() -> bool {
@@ -62,10 +74,33 @@ pub fn record_stat(command: &str, raw_bytes: usize, out_bytes: usize, filter: &s
 }
 
 pub fn record_stat_ext(command: &str, raw_bytes: usize, out_bytes: usize, filter: &str, exit_code: i32, source: &str, batch_steps: usize) {
+    record_stat_full(command, raw_bytes, out_bytes, filter, exit_code, source, batch_steps, "", Vec::new());
+}
+
+pub fn record_stat_full(
+    command: &str, raw_bytes: usize, out_bytes: usize, filter: &str, exit_code: i32,
+    source: &str, batch_steps: usize, op: &str, files: Vec<String>,
+) {
     if stats_disabled() { return; }
     let Some(path) = stats_file_path() else { return };
     if let Some(p) = path.parent() { let _ = fs::create_dir_all(p); }
-    let rec = StatRecord { ts: Utc::now().to_rfc3339(), command: command.chars().take(120).collect(), raw_bytes, out_bytes, filter: filter.into(), exit_code, source: source.into(), batch_steps };
+    let norm_files: Vec<String> = files
+        .into_iter()
+        .map(|f| normalize_stat_file_key(&f))
+        .filter(|f| !f.is_empty())
+        .collect();
+    let rec = StatRecord {
+        ts: Utc::now().to_rfc3339(),
+        command: command.chars().take(120).collect(),
+        raw_bytes,
+        out_bytes,
+        filter: filter.into(),
+        exit_code,
+        source: source.into(),
+        batch_steps,
+        op: op.into(),
+        files: norm_files,
+    };
     if let Ok(mut line) = serde_json::to_string(&rec) {
         line.push('\n');
         let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -99,14 +134,19 @@ fn format_md_table(headers: &[&str], rows: &[Vec<String>]) -> String {
 }
 
 pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
+    let content = stats_file_path().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    run_stats_from_content(&content, days)
+}
+
+pub fn run_stats_from_content(content: &str, days: i64) -> Result<(String, Value), ApiError> {
     let window_days = if days <= 0 { 7 } else { days };
     let cutoff = Utc::now() - Duration::days(window_days);
-    let (mut total_runs, mut cli_runs, mut mcp_runs, mut batch_runs, mut batch_steps, mut calls_saved) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut total_runs, mut cli_runs, mut mcp_runs, mut batch_runs, mut batch_steps, mut calls_saved, mut grep_edit_saved) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut shell_raw, mut shell_out, mut other_raw, mut other_out) = (0u64, 0u64, 0u64, 0u64);
     let mut shell_cmds: HashMap<String, (u64, u64)> = HashMap::new();
+    let mut pending_grep_defs: HashSet<String> = HashSet::new();
 
-    if let Some(content) = stats_file_path().and_then(|p| fs::read_to_string(p).ok()) {
-        for line in content.lines() {
+    for line in content.lines() {
             let Ok(rec) = serde_json::from_str::<StatRecord>(line) else { continue };
             let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&rec.ts) else { continue };
             if dt.with_timezone(&Utc) < cutoff { continue; }
@@ -121,11 +161,31 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
                 other_raw = other_raw.saturating_add(rec.raw_bytes as u64);
                 other_out = other_out.saturating_add(rec.out_bytes as u64);
             }
+            match rec.op.as_str() {
+                "grep_def" => {
+                    for f in &rec.files {
+                        if !f.is_empty() { pending_grep_defs.insert(f.clone()); }
+                    }
+                }
+                "cat" => {
+                    for f in &rec.files {
+                        pending_grep_defs.remove(f);
+                    }
+                }
+                "edit" => {
+                    for f in &rec.files {
+                        if pending_grep_defs.remove(f) {
+                            grep_edit_saved += 1;
+                            calls_saved += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
             if rec.batch_steps > 0 || rec.source == "batch" {
                 let st = (rec.batch_steps as u64).max(1);
                 batch_runs += 1; batch_steps += st; calls_saved += st.saturating_sub(1);
             } else if rec.source == "mcp" { mcp_runs += 1; } else { cli_runs += 1; }
-        }
     }
 
     let total_raw = shell_raw.saturating_add(other_raw);
@@ -133,7 +193,7 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     let (bytes_row, saved_bytes, bytes_pct) = byte_row("Bytes", total_raw, total_out);
     let (shell_row, shell_saved, shell_pct) = byte_row("- Shell", shell_raw, shell_out);
     let (other_row, other_saved, other_pct) = byte_row("- Other", other_raw, other_out);
-    let total_calls = cli_runs + mcp_runs + batch_steps;
+    let total_calls = total_runs.saturating_add(calls_saved);
     let calls_pct = if total_calls > 0 { (calls_saved as f64 / total_calls as f64) * 100.0 } else { 0.0 };
     let (raw_h, out_h, saved_h) = (format_bytes(total_raw as usize), format_bytes(total_out as usize), format_bytes_signed(saved_bytes));
 
@@ -166,6 +226,7 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     Ok((text, json!({
         "days": window_days, "runs": total_runs, "cli_runs": cli_runs, "batch_runs": batch_runs, "mcp_runs": mcp_runs,
         "batch_steps": batch_steps, "tool_calls_total": total_calls, "tool_calls_actual": total_runs, "tool_calls_saved": calls_saved,
+        "grep_edit_calls_saved": grep_edit_saved,
         "tool_calls_saved_percent": calls_pct,
         "raw_bytes": total_raw, "raw_bytes_human": raw_h, "out_bytes": total_out, "out_bytes_human": out_h,
         "saved_bytes": saved_bytes, "saved_bytes_human": saved_h, "saved_percent": bytes_pct,

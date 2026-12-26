@@ -270,6 +270,7 @@ impl GrepOptions {
 
 struct MatchedGrepFile {
     rel: String,
+    full_path: String,
     ext: String,
     lines: Vec<String>,
     hit_lines: Vec<usize>, // 1-based sorted
@@ -325,6 +326,82 @@ fn build_explicit_chunks(file_idx: usize, file: &MatchedGrepFile, before_ctx: us
         out.push(GrepChunk { file_idx, start: lo, end: hi, kind: None, match_lines: vec![hit] });
     }
     out
+}
+
+fn line_paren_bracket_delta(line: &str) -> (i32, i32) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut in_str: Option<u8> = None;
+    let mut esc = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_str {
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == q {
+                in_str = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            break;
+        }
+        if b == b'"' || b == b'\'' {
+            in_str = Some(b);
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'[' => bracket += 1,
+            b']' => bracket -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (paren, bracket)
+}
+
+fn line_looks_continued(line: &str) -> bool {
+    let t = line.trim_end();
+    t.ends_with(',') || t.ends_with('(') || t.ends_with('[') || t.ends_with('\\')
+}
+
+fn extend_unclosed_ref_chunk(lines: &[String], lo: usize, hi: usize) -> usize {
+    const MAX_REF_EXTEND: usize = 8;
+    let total = lines.len();
+    if total == 0 || lo == 0 || hi >= total {
+        return hi.min(total);
+    }
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    for line in &lines[(lo - 1)..hi] {
+        let (dp, db) = line_paren_bracket_delta(line);
+        paren = (paren + dp).max(0);
+        bracket = (bracket + db).max(0);
+    }
+    if paren == 0 && bracket == 0 && !line_looks_continued(&lines[hi - 1]) {
+        return hi;
+    }
+    let limit = (hi + MAX_REF_EXTEND).min(total);
+    let mut cur = hi;
+    while cur < limit {
+        cur += 1;
+        let line = &lines[cur - 1];
+        let (dp, db) = line_paren_bracket_delta(line);
+        paren = (paren + dp).max(0);
+        bracket = (bracket + db).max(0);
+        if paren == 0 && bracket == 0 && !line_looks_continued(line) {
+            break;
+        }
+    }
+    cur
 }
 
 fn classify_file_chunks(
@@ -398,7 +475,8 @@ fn classify_file_chunks(
     let mut ref_chunks: Vec<GrepChunk> = Vec::new();
     for hit in remaining_ref_hits {
         let lo = hit.saturating_sub(rcfg.before).max(1);
-        let hi = hit.saturating_add(rcfg.after).min(total);
+        let hi_base = hit.saturating_add(rcfg.after).min(total);
+        let hi = extend_unclosed_ref_chunk(&file.lines, lo, hi_base);
         if let Some(last) = ref_chunks.last_mut() {
             if lo <= last.end + 1 {
                 last.end = last.end.max(hi);
@@ -464,6 +542,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
             let ext = file.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
             matched_files.push(MatchedGrepFile {
                 rel,
+                full_path: clean_path(file).display().to_string(),
                 ext,
                 lines: lines.into_iter().map(|s| s.to_string()).collect(),
                 hit_lines: file_hits,
@@ -486,6 +565,8 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     }
 
     let mut kind_fallback = false;
+    let mut def_files: Vec<String> = Vec::new();
+    let mut def_files_seen: HashSet<String> = HashSet::new();
     if !opts.files_only && !opts.count_only && !matched_files.is_empty() {
         if opts.explicit_context {
             for (fi, mf) in matched_files.iter().enumerate() {
@@ -521,7 +602,11 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
             }
 
             for ch in &all_defs {
-                text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
+                let mf = &matched_files[ch.file_idx];
+                if def_files_seen.insert(mf.full_path.clone()) {
+                    def_files.push(mf.full_path.clone());
+                }
+                text.push_str(&format_grep_chunk(mf, ch));
             }
             for ch in &all_refs {
                 text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
@@ -550,6 +635,10 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
         }
     }
 
+    if !opts.fixed && literal_fallback {
+        text.push_str("[note: invalid regex, fell back to literal search]\n");
+    }
+
     if scan_capped { text.push_str(&format!("... [grep scan capped at {} files (max_depth={}); narrow path/glob]\n", MAX_GREP_FILES_SCANNED, effective_depth)); }
     else if truncated { text.push_str(&format!("... [match limit {} reached; narrow path/glob or pass -m N]\n", lim)); }
     Ok((text, json!({
@@ -557,6 +646,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
         "kind": req_kind,
         "kind_fallback": kind_fallback,
         "literal_fallback": literal_fallback,
+        "def_files": def_files,
         "count": results.len(),
         "max_depth": effective_depth,
         "truncated": truncated || scan_capped,

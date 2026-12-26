@@ -20,7 +20,7 @@ use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
 use crate::map::build_repo_map;
 use crate::patch::{apply_patch, PatchOptions};
 use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
-use crate::stats::{record_stat_ext, run_stats};
+use crate::stats::{record_stat_ext, record_stat_full, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
 use crate::view::{apply_view, parse_view_spec};
 use serde_json::{json, Value};
@@ -323,10 +323,32 @@ fn check_misplaced_global(pre_sep_pos: &[String], subcmd: &str) -> Result<(), Ap
     Ok(())
 }
 
+fn stat_meta_for_builtin(command: &str, val: &Value) -> (&'static str, Vec<String>) {
+    let head = command.split_whitespace().next().unwrap_or("");
+    if head == "grep" {
+        let files: Vec<String> = val["def_files"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        if !files.is_empty() {
+            return ("grep_def", files);
+        }
+    } else if head == "cat" {
+        if let Some(p) = val["path"].as_str().filter(|s| !s.is_empty()) {
+            return ("cat", vec![p.to_string()]);
+        }
+    }
+    ("", Vec::new())
+}
+
 fn emit_builtin_output(ctx: &ExecContext, command: &str, text: &str, val: &Value) -> i32 {
     if ctx.opts.json_mode { ctx.emit_json(val); return 0; }
     let cwd = ctx.effective_cwd().display().to_string();
-    let res = process_output(OutputRequest { command, stdout: text, stderr: "", cwd: &cwd, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "cli", record_stats: true });
+    let (op, files) = stat_meta_for_builtin(command, val);
+    let res = process_output(OutputRequest { command, stdout: text, stderr: "", cwd: &cwd, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "cli", record_stats: op.is_empty() });
+    if !op.is_empty() {
+        record_stat_full(command, res.raw_bytes, res.text.len(), &res.filter_name, 0, "cli", 0, op, files);
+    }
     print!("{}", res.text);
     if !res.text.is_empty() && !res.text.ends_with('\n') { println!(); }
     0
@@ -446,7 +468,8 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
         _ => return Err(ApiError::usage("edit --mode must be replace or lines")),
     };
     let diff_len = val["diff"].as_str().map(|s| s.len()).unwrap_or(0);
-    record_stat_ext("edit", diff_len, diff_len, "builtin", 0, "cli", 0);
+    let edit_files = val["path"].as_str().filter(|s| !s.is_empty()).map(|s| vec![s.to_string()]).unwrap_or_default();
+    record_stat_full("edit", diff_len, diff_len, "builtin", 0, "cli", 0, "edit", edit_files);
     if ctx.opts.json_mode { ctx.emit_json(&val); return Ok(0); }
     if !p.has("--quiet") {
         if val["dry_run"].as_bool() == Some(true) { println!("dry_run=true (no file written)"); }

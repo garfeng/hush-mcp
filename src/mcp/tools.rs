@@ -14,7 +14,7 @@ use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::patch::{apply_patch, PatchOptions};
 use crate::sandbox::{validate_sandbox_path, McpExecPolicy};
 use crate::shell::{exec_shell_raw, resolve_shell, ShellExecRequest};
-use crate::stats::{record_stat_ext, run_stats};
+use crate::stats::{record_stat_ext, record_stat_full, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
 use crate::view::apply_view;
 use serde::Deserialize;
@@ -531,7 +531,7 @@ impl McpToolRuntime {
         match result {
             Ok((text, exit_code)) => {
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
-                let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_ctx" | "lsh_run" | "lsh_batch");
+                let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_ctx" | "lsh_run" | "lsh_batch" | "lsh_edit" | "lsh_write");
                 let is_stats_query = tool_name == "lsh_meta"
                     && args.get("action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("stats"));
                 if !already_recorded && !is_stats_query {
@@ -559,6 +559,8 @@ impl McpToolRuntime {
         let ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
         ctx.resolve_cwd()?;
         let path = a.path.as_deref().unwrap_or(".");
+        let mut stat_op = "";
+        let mut stat_files: Vec<String> = Vec::new();
         let text = match action.as_str() {
             "" | "ctx" => build_workspace_ctx(&ctx, path, a.depth.unwrap_or(2), a.max_entries.or(a.limit).unwrap_or(120), a.include_map.unwrap_or(true))?.0,
             "grep" => {
@@ -573,12 +575,22 @@ impl McpToolRuntime {
                     before_context: before, after_context: after, explicit_context,
                     limit: a.limit.unwrap_or(200), max_depth: a.depth.unwrap_or(DEFAULT_WALK_DEPTH), files_only: a.files_only, count_only: a.count_only,
                 };
-                grep_search(&ctx, &gopts)?.0
+                let (t, v) = grep_search(&ctx, &gopts)?;
+                if let Some(arr) = v["def_files"].as_array() {
+                    stat_files = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+                    if !stat_files.is_empty() { stat_op = "grep_def"; }
+                }
+                t
             }
             "find" => find_files(&ctx, path, a.pattern.as_deref().unwrap_or(""), a.query.as_deref().unwrap_or(""), a.kind.as_deref().unwrap_or(""), a.depth.unwrap_or(0), a.limit.unwrap_or(200))?.0,
             "cat" => {
                 let target = a.path.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "cat requires 'path'"))?;
-                read_file_lines(&ctx, target, a.start, a.end, a.line_numbers)?.0
+                let (t, v) = read_file_lines(&ctx, target, a.start, a.end, a.line_numbers)?;
+                if let Some(p) = v["path"].as_str().filter(|s| !s.is_empty()) {
+                    stat_op = "cat";
+                    stat_files = vec![p.to_string()];
+                }
+                t
             }
             "head" | "tail" => {
                 let target = a.path.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", format!("{} requires 'path'", action)))?;
@@ -596,7 +608,11 @@ impl McpToolRuntime {
             other => return Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported explore action '{}'", other))),
         };
         let cwd_str = ctx.effective_cwd().display().to_string();
-        let res = process_output(OutputRequest { command: &format!("{} {}", action, path), stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
+        let cmd_label = format!("{} {}", action, path);
+        let res = process_output(OutputRequest { command: &cmd_label, stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: stat_op.is_empty() });
+        if !stat_op.is_empty() {
+            record_stat_full(&cmd_label, res.raw_bytes, res.text.len(), &res.filter_name, 0, "mcp", 0, stat_op, stat_files);
+        }
         let target_disp = format_mcp_target(a.cwd.as_deref(), path);
         let header = if action == "grep" {
             format!("@@ grep {:?} {} @@\n", a.pattern.as_deref().unwrap_or(""), target_disp)
@@ -772,6 +788,7 @@ impl McpToolRuntime {
             let body = normalize_write_eol(&ctx, &a.path, content, a.eol.as_deref().unwrap_or("keep"))?;
             let val = write_file_atomic(&ctx, &a.path, &body, a.sha256.as_deref(), a.backup)?;
             let out = format_write_summary(&target_disp, &val);
+            record_stat_ext("lsh_edit", out.len(), out.len(), "lsh_edit", 0, "mcp", 0);
             return Ok((out, Some(0)));
         }
         let val = match inferred.as_str() {
@@ -793,6 +810,9 @@ impl McpToolRuntime {
             out.push_str(&format!("{}: no changes\n", target_disp));
         }
         if val["dry_run"].as_bool() == Some(true) { out.push_str("dry_run=true (no file written)\n"); }
+        let edit_files = val["path"].as_str().filter(|s| !s.is_empty()).map(|s| vec![s.to_string()]).unwrap_or_default();
+        let edit_op = if val["dry_run"].as_bool() == Some(true) { "" } else { "edit" };
+        record_stat_full("lsh_edit", out.len(), out.len(), "lsh_edit", 0, "mcp", 0, edit_op, edit_files);
         Ok((out, Some(0)))
     }
 

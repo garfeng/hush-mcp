@@ -2389,3 +2389,82 @@ fn test_batch_step_headers_and_write_summary_format() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_grep_invalid_regex_note_ref_extension_and_stats_grep_edit_saved() {
+    use lsh::stats::{normalize_stat_file_key, run_stats_from_content, StatRecord};
+
+    let dir = temp_dir("grep_polish_stats");
+    fs::write(
+        dir.join("callsite.rs"),
+        concat!(
+            "fn demo() {\n",
+            "    let a = 1;\n",
+            "    let val = target_call(a);\n",
+            "    let msg = format!(\n",
+            "        \"first {}\",\n",
+            "        \"second {}\",\n",
+            "        a,\n",
+            "        val\n",
+            "    );\n",
+            "    let done = msg;\n",
+            "    let single_hit = 99;\n",
+            "    let after1 = 1;\n",
+            "    let after2 = 2;\n",
+            "    let after3 = 3;\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+    let ctx = ctx_for(&dir);
+
+    // 1. Invalid regex fallback note (not shown when fixed=true)
+    let mut bad_re = GrepOptions::default();
+    bad_re.pattern = "\\[{}\\]|demo".into();
+    let (bad_out, bad_val) = grep_search(&ctx, &bad_re).unwrap();
+    assert_eq!(bad_val["literal_fallback"], true);
+    assert!(
+        bad_out.contains("[note: invalid regex, fell back to literal search]"),
+        "expected invalid regex fallback note, got:\n{}",
+        bad_out
+    );
+
+    let mut fixed_opts = GrepOptions::default();
+    fixed_opts.pattern = "\\[{}\\]".into();
+    fixed_opts.fixed = true;
+    let (fixed_out, _) = grep_search(&ctx, &fixed_opts).unwrap();
+    assert!(!fixed_out.contains("invalid regex"), "fixed=true must not emit invalid regex note");
+
+    // 2. Multi-line unclosed call inside ref chunk extends to closing ');' (L9), while single-line ref stays compact
+    let mut ref_multi = GrepOptions::default();
+    ref_multi.pattern = "target_call".into();
+    let (rm_out, _) = grep_search(&ctx, &ref_multi).unwrap();
+    assert!(rm_out.contains("@@ callsite.rs:1-9 / 15 (match: L3) @@"), "expected extension to L9, got:\n{}", rm_out);
+    assert!(rm_out.contains("    );\n"), "got:\n{}", rm_out);
+    assert!(!rm_out.contains("let done = msg;"), "must stop at closing line:\n{}", rm_out);
+
+    let mut ref_single = GrepOptions::default();
+    ref_single.pattern = "single_hit".into();
+    let (rs_out, _) = grep_search(&ctx, &ref_single).unwrap();
+    assert!(rs_out.contains("@@ callsite.rs:9-13 / 15 (match: L11) @@"), "single-line ref must stay compact (+2/-2), got:\n{}", rs_out);
+    assert!(!rs_out.contains("after3"), "must not over-extend single-line ref:\n{}", rs_out);
+
+    // 3. Stats: observed grep_def -> edit (without cat) counts +1 saved call; with intervening cat counts 0
+    let now = chrono::Utc::now().to_rfc3339();
+    let f1 = normalize_stat_file_key(&dir.join("a.rs").display().to_string());
+    let f2 = normalize_stat_file_key(&dir.join("b.rs").display().to_string());
+    let recs = vec![
+        StatRecord { ts: now.clone(), command: "grep foo .".into(), raw_bytes: 100, out_bytes: 100, filter: "builtin.js".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "grep_def".into(), files: vec![f1.clone(), f2.clone()] },
+        StatRecord { ts: now.clone(), command: "lsh_edit".into(), raw_bytes: 50, out_bytes: 50, filter: "lsh_edit".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "edit".into(), files: vec![f1] },
+        StatRecord { ts: now.clone(), command: "cat b.rs".into(), raw_bytes: 200, out_bytes: 200, filter: "builtin.js".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "cat".into(), files: vec![f2.clone()] },
+        StatRecord { ts: now, command: "lsh_edit".into(), raw_bytes: 50, out_bytes: 50, filter: "lsh_edit".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "edit".into(), files: vec![f2] },
+    ];
+    let jsonl = recs.iter().map(|r| serde_json::to_string(r).unwrap()).collect::<Vec<_>>().join("\n");
+    let (_, st_val) = run_stats_from_content(&jsonl, 7).unwrap();
+    assert_eq!(st_val["grep_edit_calls_saved"], 1, "only direct grep_def->edit without cat should count: {}", st_val);
+    assert_eq!(st_val["tool_calls_saved"], 1);
+    assert_eq!(st_val["tool_calls_actual"], 4);
+    assert_eq!(st_val["tool_calls_total"], 5);
+
+    let _ = fs::remove_dir_all(&dir);
+}
