@@ -172,15 +172,21 @@ pub fn run_init(ctx: &ExecContext, target: &str, dry_run: bool) -> Result<(Strin
     write_bytes_atomic(&dest, updated.as_bytes(), false)?;
 
     let mut filters_dir_str = String::new();
+    let mut example_filter_str = String::new();
     if ctx.sandbox_root.is_none() {
         if let Some(home) = home_dir() {
             let fdir = home.join(".lsh").join("filters");
             let _ = fs::create_dir_all(&fdir);
+            let example_path = fdir.join("example.js");
+            if !example_path.exists() {
+                let _ = write_bytes_atomic(&example_path, crate::jsfilter::EXAMPLE_JS_FILTER.as_bytes(), false);
+            }
             filters_dir_str = fdir.display().to_string();
+            example_filter_str = example_path.display().to_string();
         }
     }
     Ok((
         format!("initialized {} ({} lines)\n", dest.display(), card_lines),
-        json!({ "target": t, "path": dest.display().to_string(), "dry_run": false, "lines": card_lines, "filters_dir": filters_dir_str }),
+        json!({ "target": t, "path": dest.display().to_string(), "dry_run": false, "lines": card_lines, "filters_dir": filters_dir_str, "example_filter": example_filter_str }),
     ))
 }

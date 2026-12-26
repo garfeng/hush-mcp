@@ -1697,5 +1697,13 @@ function filter(ctx) {
     assert_eq!(lsh::fs_ops::clamp_walk_depth(0, 20), 20);
     assert_eq!(lsh::fs_ops::clamp_walk_depth(9999, 20), lsh::fs_ops::MAX_WALK_DEPTH);
 
+    // 6. Example filter template: low priority (< default.js), always match => false, documents all host helpers
+    let ex = lsh::jsfilter::EXAMPLE_JS_FILTER;
+    assert_eq!(lsh::jsfilter::parse_js_filter_priority(ex), -2_000_000);
+    assert!(eval_single_js_filter("example.js", ex, &input, 200).unwrap().is_none());
+    for api in ["lsh.grep", "lsh.formatChunks", "lsh.relpath", "lsh.stripAnsi", "lsh.truncate"] {
+        assert!(ex.contains(api), "example.js should document {}", api);
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }

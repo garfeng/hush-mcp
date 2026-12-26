@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_JS_FILTER_TIMEOUT_MS: u64 = 50;
+pub const EXAMPLE_JS_FILTER: &str = include_str!("../filters/example.js");
 
 pub const EMBEDDED_JS_FILTERS: &[(&str, &str)] = &[
     ("cargo.js", include_str!("../filters/cargo.js")),
