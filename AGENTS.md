@@ -1,27 +1,16 @@
-# Repository Conventions for AI Agents (`lsh`)
+# `lsh` 仓库开发规范
 
-## 1. Mandatory Version Bump & Build Date Suffix
-- **Every time you rebuild or reinstall `lsh` after code changes, you MUST bump `version` in `Cargo.toml`** (e.g., patch bump `2.0.1` -> `2.0.2`).
-- Software metadata lives in `src/version.rs` and `build.rs`. `build.rs` automatically appends the compile date suffix (`+YYYYMMDD`) to form `CLI_VERSION` (e.g., `2.0.1+20261224`), which is reported by `lsh --version`, `lsh status`, MCP `serverInfo.version`, and `~/.lsh/feedback.jsonl` (`lsh_version`).
-- Why: when reviewing user/agent feedback logs in `~/.lsh/feedback.jsonl`, the version + build date immediately identifies whether an issue occurred before or after a fix was built and installed.
+## 1. 设计与改动前确认
+- **唯一真数据源**：核心逻辑、参数定义与文档描述只维护一份，CLI / MCP stdio / MCP HTTP 三端统一复用。
+- **通用单路径**：所有功能抽取通用核心逻辑一条路走通，严格依赖显式输入与标准协议（不做项目类型、编译命令或本地 Agent 配置的隐式推断）；若需大量分支特判才能勉强工作，先质疑需求本身是否合理。
+- **改前展示三端输出**：改动前先向用户展示改动后的真实输出样例，覆盖 **CLI / MCP stdio / MCP HTTP** 三种模式（含正常输出、错误输出与边界契约），获确认后再改代码。
 
-## 2. Build, Test & Install Workflow
-- Windows fast dev test + release build + local install (`~/.local/bin/lsh.exe`):
-  `pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
-- Multi-platform release packaging (`dist/*.zip` + `SHA256SUMS.txt`):
-  `pwsh -NoProfile -File scripts/release.ps1` (or `./scripts/release.sh` on Linux/macOS)
-- Both default (`mcp-http` / full HTTP+stdio) and local (`--no-default-features` / stdio) builds/tests must pass with zero warnings.
+## 2. 文档边界
+- **`AGENT_USAGE.md` 保持冻结**：仅在用户明确要求时修改；命令与参数说明直接维护在 `lsh --help` 及工具/命令输出本身。
 
-## 3. Evergreen Agent Guide Freeze
-- **`AGENT_USAGE.md` 已固化为常青场景版，除非用户明确要求，禁止修改。**（具体命令与参数说明只更新在 `lsh --help` 或命令输出本身。）
-
-## 4. Mandatory Auto-Commit After Changes
-- **修改任何功能、重构或修完任何 Bug 后（在测试通过、版本号递增完成后），必须自动 `git add` 并 `git commit` 提交全部相关修改**，附上清晰准确的提交信息，禁止把已完成的工作遗留在未提交状态。
-
-## 5. Core Engineering Principles (开发核心原则)
-- **全仓唯一真数据源（Single Source of Truth）**：同样的逻辑禁止写第二次；三端（CLI / MCP stdio / MCP HTTP）必须共用同一套核心处理逻辑、参数定义与文档描述，禁止各写一套或分叉维护。
-- **一条路走通，禁止猜测与特判堆砌**：
-  - 禁止猜测项目类型、编译命令或本地 Agent 的配置方法。
-  - 禁止写大量 `switch/case` 或 `if/else` 来硬编码各种特殊情况；所有功能必须抽取通用核心逻辑、一条路走通。
-  - 如果一个功能必须靠大量特殊分支才能工作，先停下来反思：该功能是否从根子上就走偏了、是否真的有必要提供。
-- **改动前先展示三端输出样例**：做出任何改动前，必须先向用户说明改动后会产生的真实输出样例，并明确涵盖 **3 种模式（CLI / MCP stdio / MCP HTTP）** 下的输出表现（含正常输出、错误输出与边界契约），获确认后再动手改代码。
+## 3. 构建、测试与交付
+- **递增版本号**：每次代码改动后重新构建或安装前，递增 `Cargo.toml` 中的 `version`（`build.rs` 会自动附加 `+YYYYMMDD` 构建日期）。
+- **双版本零警告通过**：默认特性（`mcp-http`）与 `--no-default-features`（`stdio`）的构建和测试均须零警告通过。
+  - Windows 本地测试、构建并安装：`pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
+  - 多平台打包：`pwsh -NoProfile -File scripts/release.ps1`（Linux/macOS：`./scripts/release.sh`）
+- **自动提交**：测试通过、版本号更新完成后，自动 `git add` 并 `git commit` 全部相关修改，附清晰提交信息。
