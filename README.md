@@ -150,19 +150,11 @@ Release scripts:
 
 ## For AI Agents: System Prompt & MCP Setup
 
-Paste the following into your AI Agent's rules and MCP configuration (also printed anytime by `lsh init`):
+Paste either **Option A (MCP Mode, recommended)** or **Option B (CLI-Only Mode)** into your AI Agent (also printed anytime by `lsh init`):
 
-### Agent Rules ([AGENT_USAGE.md](AGENT_USAGE.md))
+### Option A: MCP Mode (Recommended)
 
-```markdown
-# lsh Agent Shell Rules
-- Prefer `lsh` for fast local workspace exploration (`ctx`, `grep`, `find`, `cat`), batched multi-step calls (`batch`), denoised shell execution, and atomic diff patching (`patch`).
-- Output is automatically filtered and bounded; follow the printed `history_id` hint to inspect archived logs, or pass `--full` to bypass filtering.
-- Run `lsh --help` to list all commands, and `lsh help <cmd>` (or `lsh <cmd> --help`) for exact flags, defaults, and examples of any command.
-- Hit friction or bugs? Log them via `lsh feedback "<note>"`.
-```
-
-### MCP Config (stdio)
+1. Add the stdio MCP server:
 
 ```json
 {
@@ -183,4 +175,24 @@ claude mcp add lsh -- lsh mcp
 
 # Codex CLI
 codex mcp add lsh -- lsh mcp
+```
+
+2. Add the pure-MCP rules:
+
+```markdown
+# lsh MCP Rules
+- Prefer `lsh` MCP tools for workspace exploration, shell commands, and file edits.
+- Batch 2+ read/check steps into a single `lsh_batch` call; use `lsh_explore` for a single read, `lsh_edit` for single-file edits, and `lsh_patch` for multi-file diffs.
+- Output is automatically filtered and bounded; inspect archived logs via `lsh_meta(action="history", history_id="...")`, or pass `full: true` to bypass filtering.
+- Record tool friction or bugs via `lsh_meta(action="feedback", message="<note>")`.
+```
+
+### Option B: CLI-Only Mode ([AGENT_USAGE.md](AGENT_USAGE.md))
+
+```markdown
+# lsh Agent Shell Rules
+- Prefer `lsh` for fast local workspace exploration (`ctx`, `grep`, `find`, `cat`), batched multi-step calls (`batch`), denoised shell execution, and atomic diff patching (`patch`).
+- Output is automatically filtered and bounded; follow the printed `history_id` hint to inspect archived logs, or pass `--full` to bypass filtering.
+- Run `lsh --help` to list all commands, and `lsh help <cmd>` (or `lsh <cmd> --help`) for exact flags, defaults, and examples of any command.
+- Hit friction or bugs? Log them via `lsh feedback "<note>"`.
 ```

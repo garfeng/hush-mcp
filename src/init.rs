@@ -4,8 +4,17 @@ use crate::types::{home_dir, ExecContext};
 use serde_json::{json, Value};
 use std::fs;
 
-/// Evergreen, version-invariant rule card embedded directly from `AGENT_USAGE.md` (strictly <= 25 lines).
+/// Evergreen CLI rule card embedded directly from `AGENT_USAGE.md` (strictly <= 25 lines).
 pub const AGENT_RULE_CARD: &str = include_str!("../AGENT_USAGE.md");
+
+/// Evergreen pure-MCP rule card (no CLI mixing) for MCP-capable Agents.
+pub const MCP_RULE_CARD: &str = "\
+# lsh MCP Rules
+- Prefer `lsh` MCP tools for workspace exploration, shell commands, and file edits.
+- Batch 2+ read/check steps into a single `lsh_batch` call; use `lsh_explore` for a single read, `lsh_edit` for single-file edits, and `lsh_patch` for multi-file diffs.
+- Output is automatically filtered and bounded; inspect archived logs via `lsh_meta(action=\"history\", history_id=\"...\")`, or pass `full: true` to bypass filtering.
+- Record tool friction or bugs via `lsh_meta(action=\"feedback\", message=\"<note>\")`.
+";
 
 const MCP_CLAUDE_CMD: &str = "claude mcp add lsh -- lsh mcp";
 const MCP_CODEX_CMD: &str = "codex mcp add lsh -- lsh mcp";
@@ -38,13 +47,10 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
 
     let mut out = String::new();
     out.push_str("=== lsh Agent Setup (copy & paste to your AI Agent) ===\n");
-    out.push_str("Print-only guide: paste the sections below to your Agent to add rules & MCP config.\n\n");
+    out.push_str("Print-only guide: choose Option A (MCP, recommended) if your Agent supports MCP, or Option B (CLI only).\n\n");
 
-    out.push_str("## 1. System Prompt / Agent Rules\n");
-    out.push_str(AGENT_RULE_CARD.trim_end());
-    out.push_str("\n\n");
-
-    out.push_str("## 2. MCP Server Setup (stdio MCP)\n");
+    out.push_str("## Option A: MCP Mode (Recommended)\n");
+    out.push_str("### 1. Add stdio MCP Server\n");
     out.push_str("Generic mcpServers JSON (Antigravity / Cursor / Claude Desktop / Cline / Windsurf):\n");
     out.push_str("```json\n");
     out.push_str("{\n");
@@ -56,19 +62,28 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
     out.push_str("  }\n");
     out.push_str("}\n");
     out.push_str("```\n");
-    out.push_str("Tip: `--root` is optional (defaults to cwd); if set to a parent folder (e.g. `C:/work`), pass `cwd` on tool calls.\n\n");
+    out.push_str("Tip: `--root` is optional (defaults to cwd); if set to a parent folder (e.g. `C:/work`), pass `cwd` on tool calls.\n");
     out.push_str("CLI one-liners:\n");
     out.push_str(&format!("  Claude Code:  {}\n", MCP_CLAUDE_CMD));
-    out.push_str(&format!("  Codex CLI:    {}\n", MCP_CODEX_CMD));
+    out.push_str(&format!("  Codex CLI:    {}\n\n", MCP_CODEX_CMD));
+
+    out.push_str("### 2. Add MCP Rules to Your Agent\n");
+    out.push_str(MCP_RULE_CARD.trim_end());
+    out.push_str("\n\n");
+
+    out.push_str("## Option B: CLI-Only Mode (for Agents without MCP)\n");
+    out.push_str(AGENT_RULE_CARD.trim_end());
+    out.push_str("\n");
 
     if !example_filter_str.is_empty() {
-        out.push_str(&format!("\n## 3. Custom Filter Template ({})\n  {}\n", filter_status, example_filter_str));
+        out.push_str(&format!("\n## Custom Filter Template ({})\n  {}\n", filter_status, example_filter_str));
     }
 
     Ok((
         out,
         json!({
             "dry_run": dry_run,
+            "mcp_rule_card": MCP_RULE_CARD,
             "rule_card": AGENT_RULE_CARD,
             "rule_card_lines": card_lines,
             "mcp_stdio": {

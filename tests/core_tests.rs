@@ -566,6 +566,7 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
         "init rule card exceeded 25 lines: {}",
         card_lines
     );
+    assert!(out.contains("# lsh MCP Rules"));
     assert!(out.contains("# lsh Agent Shell Rules"));
     assert!(out.contains("\"mcpServers\""));
     assert!(out.contains("claude mcp add lsh -- lsh mcp"));
