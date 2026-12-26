@@ -1,8 +1,10 @@
 use crate::error::ApiError;
+use crate::jsfilter::extract_command_heads;
 use crate::types::home_dir;
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -12,6 +14,15 @@ static STATS_LOCK: Mutex<()> = Mutex::new(());
 
 fn is_shell_stat(rec: &StatRecord) -> bool {
     rec.filter != "builtin.js" && rec.filter != "batch" && !rec.filter.starts_with("lsh_")
+}
+
+fn first_shell_cmd(command: &str) -> String {
+    extract_command_heads(command)
+        .into_iter()
+        .next()
+        .map(|h| h.program)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "other".into())
 }
 
 fn byte_row(label: &str, raw: u64, out: u64) -> (Vec<String>, i64, f64) {
@@ -92,6 +103,7 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     let cutoff = Utc::now() - Duration::days(window_days);
     let (mut total_runs, mut cli_runs, mut mcp_runs, mut batch_runs, mut batch_steps, mut calls_saved) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut shell_raw, mut shell_out, mut other_raw, mut other_out) = (0u64, 0u64, 0u64, 0u64);
+    let mut shell_cmds: HashMap<String, (u64, u64)> = HashMap::new();
 
     if let Some(content) = stats_file_path().and_then(|p| fs::read_to_string(p).ok()) {
         for line in content.lines() {
@@ -102,6 +114,9 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
             if is_shell_stat(&rec) {
                 shell_raw = shell_raw.saturating_add(rec.raw_bytes as u64);
                 shell_out = shell_out.saturating_add(rec.out_bytes as u64);
+                let e = shell_cmds.entry(first_shell_cmd(&rec.command)).or_insert((0, 0));
+                e.0 = e.0.saturating_add(rec.raw_bytes as u64);
+                e.1 = e.1.saturating_add(rec.out_bytes as u64);
             } else {
                 other_raw = other_raw.saturating_add(rec.raw_bytes as u64);
                 other_out = other_out.saturating_add(rec.out_bytes as u64);
@@ -122,12 +137,31 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
     let calls_pct = if total_calls > 0 { (calls_saved as f64 / total_calls as f64) * 100.0 } else { 0.0 };
     let (raw_h, out_h, saved_h) = (format_bytes(total_raw as usize), format_bytes(total_out as usize), format_bytes_signed(saved_bytes));
 
-    let rows = vec![
-        bytes_row,
-        shell_row,
-        other_row,
-        vec!["Tool Calls".into(), total_calls.to_string(), total_runs.to_string(), calls_saved.to_string(), format!("{:.1}%", calls_pct)],
-    ];
+    let fallback_other = shell_cmds.remove("other").unwrap_or((0, 0));
+    let mut ranked: Vec<(String, u64, u64)> = shell_cmds.into_iter().map(|(k, (r, o))| (k, r, o)).collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut rows = vec![bytes_row, shell_row];
+    let mut shell_cmds_json = Vec::new();
+    let (mut rest_raw, mut rest_out) = fallback_other;
+    for (idx, (cmd, r, o)) in ranked.into_iter().enumerate() {
+        if idx < 3 {
+            let (row, sv, pct) = byte_row(&format!("  - {}", cmd), r, o);
+            rows.push(row);
+            shell_cmds_json.push(json!({ "command": cmd, "raw_bytes": r, "out_bytes": o, "saved_bytes": sv, "saved_percent": pct }));
+        } else {
+            rest_raw = rest_raw.saturating_add(r);
+            rest_out = rest_out.saturating_add(o);
+        }
+    }
+    if rest_raw > 0 || rest_out > 0 {
+        let (row, sv, pct) = byte_row("  - other", rest_raw, rest_out);
+        rows.push(row);
+        shell_cmds_json.push(json!({ "command": "other", "raw_bytes": rest_raw, "out_bytes": rest_out, "saved_bytes": sv, "saved_percent": pct }));
+    }
+    rows.push(other_row);
+    rows.push(vec!["Tool Calls".into(), total_calls.to_string(), total_runs.to_string(), calls_saved.to_string(), format!("{:.1}%", calls_pct)]);
+
     let text = format!("lsh stats (last {} days) — runs: {} (cli: {}, batch: {}/{}, mcp: {})\n\n{}", window_days, total_runs, cli_runs, batch_runs, batch_steps, mcp_runs, format_md_table(&["Items", "Total", "Actual", "Saved", "Saved %"], &rows));
     Ok((text, json!({
         "days": window_days, "runs": total_runs, "cli_runs": cli_runs, "batch_runs": batch_runs, "mcp_runs": mcp_runs,
@@ -136,6 +170,7 @@ pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
         "raw_bytes": total_raw, "raw_bytes_human": raw_h, "out_bytes": total_out, "out_bytes_human": out_h,
         "saved_bytes": saved_bytes, "saved_bytes_human": saved_h, "saved_percent": bytes_pct,
         "shell_raw_bytes": shell_raw, "shell_out_bytes": shell_out, "shell_saved_bytes": shell_saved, "shell_saved_percent": shell_pct,
+        "shell_commands": shell_cmds_json,
         "other_raw_bytes": other_raw, "other_out_bytes": other_out, "other_saved_bytes": other_saved, "other_saved_percent": other_pct,
     })))
 }

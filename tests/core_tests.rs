@@ -573,6 +573,9 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(out.contains("codex mcp add lsh -- lsh mcp"));
 
     record_stat("cargo test", 10000, 500, "cargo.js", 0);
+    record_stat("dotnet build", 8000, 400, "dotnet.js", 0);
+    record_stat("pwsh -File build.ps1", 6000, 300, "powershell.js", 0);
+    record_stat("git status", 1000, 900, "default.js", 0);
     lsh::stats::record_stat_ext("batch (4 steps)", 12000, 1800, "batch", 0, "batch", 4);
     let (stats_txt, stats_json) = run_stats(7).unwrap();
     assert!(stats_json.is_object());
@@ -580,12 +583,17 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(stats_json["batch_steps"].as_u64().unwrap_or(0) >= 4);
     assert!(stats_json["tool_calls_saved"].as_u64().unwrap_or(0) >= 3);
     assert!(stats_json["tool_calls_saved_percent"].as_f64().unwrap_or(0.0) > 0.0);
-    assert!(stats_json["shell_raw_bytes"].as_u64().unwrap_or(0) >= 10000);
+    assert!(stats_json["shell_raw_bytes"].as_u64().unwrap_or(0) >= 25000);
     assert!(stats_json["other_raw_bytes"].as_u64().unwrap_or(0) >= 12000);
+    assert!(stats_json["shell_commands"].as_array().is_some_and(|a| a.len() == 4));
     assert!(stats_json.get("combined_saved_percent").is_none());
     assert!(stats_txt.contains("| Items"));
     assert!(stats_txt.contains("| Bytes"));
     assert!(stats_txt.contains("| - Shell"));
+    assert!(stats_txt.contains("|   - cargo"));
+    assert!(stats_txt.contains("|   - dotnet"));
+    assert!(stats_txt.contains("|   - pwsh"));
+    assert!(stats_txt.contains("|   - other"));
     assert!(stats_txt.contains("| - Other"));
     assert!(stats_txt.contains("| Tool Calls"));
     assert!(!stats_txt.contains("Summary (est. tokens)"));
