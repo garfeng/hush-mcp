@@ -2,7 +2,7 @@
 
 English | [简体中文](docs/README.zh-CN.md)
 
-`lsh` is a single-binary, zero-dependency local shell and MCP server designed to make AI coding agents **faster, cheaper, and safer** on your machine. It merges multi-step workspace reads into single calls, compresses noisy build/test logs without losing diagnostics, and archives every full output locally so nothing is ever lost.
+`lsh` is a single-binary, zero-dependency local shell and MCP server designed to make AI coding agents **faster, cheaper, and more predictable** on your machine. It merges multi-step workspace reads into single calls, compresses noisy build/test logs without losing diagnostics, and archives every full output locally so nothing is ever lost.
 
 ---
 
@@ -39,7 +39,7 @@ lsh stats (last 7 days) — runs: 1530 (cli: 140, batch: 1211/2655, mcp: 179)
 - **CLI + Built-in MCP Server in one binary**:
   - **`stdio` edition (~1.9 MB)**: Local CLI + stdio MCP server + embedded QuickJS filters.
   - **`http` edition (~3.8 MB, default)**: Adds remote Streamable HTTP MCP + OAuth 2.1 + TLS.
-- **Safe by default**: Hard workspace sandbox (`--root`), `--readonly` mode, atomic UTF-8 file edits & unified diff patching (`patch`), and bounded directory walks.
+- **Workspace guardrails**: Path-boundary sandbox (`--root`), `--readonly` mode, atomic UTF-8 file edits & unified diff patching (`patch`), and bounded directory walks. (Note: `lsh` is a local tool, not an OS-level container or interactive approval firewall—use `--readonly` or `--exec-allow`/`--exec-deny` when restricting shell execution.)
 
 ---
 
