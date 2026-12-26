@@ -1113,6 +1113,44 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         "标题：\u{201C}通过\u{201D}\n第二行\n"
     );
 
+    // 2b. lsh_edit canonical old_text/new_text and old_str/new_str alias both work
+    let e2 = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "file_path": "docs/note.md",
+                    "old_text": "通过",
+                    "new_text": "验证"
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(e2["result"]["isError"], json!(false));
+    let e3 = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "docs/note.md",
+                    "old_str": "验证",
+                    "new_str": "通过"
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(e3["result"]["isError"], json!(false));
+    assert_eq!(
+        fs::read_to_string(dir.join("docs/note.md")).unwrap(),
+        "标题：\u{201C}通过\u{201D}\n第二行\n"
+    );
+
     // 3. lsh_edit lines mode + dry_run
     let dry = handle_jsonrpc_request(
         &runtime,

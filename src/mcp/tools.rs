@@ -56,12 +56,14 @@ pub struct McpToolRuntime {
 #[serde(default)]
 struct ExploreArgs {
     action: Option<String>,
+    #[serde(alias = "file_path", alias = "file", alias = "dir")]
     path: Option<String>,
     cwd: Option<String>,
     pattern: Option<String>,
     query: Option<String>,
     glob: Option<String>,
     kind: Option<String>,
+    #[serde(alias = "max_depth")]
     depth: Option<usize>,
     max_entries: Option<usize>,
     limit: Option<usize>,
@@ -75,8 +77,11 @@ struct ExploreArgs {
     context: Option<usize>,
     before_context: usize,
     after_context: usize,
+    #[serde(alias = "start_line")]
     start: Option<usize>,
+    #[serde(alias = "end_line")]
     end: Option<usize>,
+    #[serde(alias = "n", alias = "count")]
     lines: Option<usize>,
     line_numbers: bool,
     max_files: Option<usize>,
@@ -91,10 +96,13 @@ struct MetaArgs {
     action: Option<String>,
     days: Option<i64>,
     history_action: Option<String>,
+    #[serde(alias = "id")]
     history_id: Option<String>,
     pattern: Option<String>,
     lines: Option<u64>,
+    #[serde(alias = "start_line")]
     start: Option<u64>,
+    #[serde(alias = "end_line")]
     end: Option<u64>,
     ignore_case: bool,
     is_regex: bool,
@@ -125,7 +133,9 @@ struct BatchArgs {
 struct RunArgs {
     #[serde(alias = "cmd")]
     command: String,
-    cwd: Option<String>, shell: Option<String>, timeout_sec: Option<i64>,
+    cwd: Option<String>, shell: Option<String>,
+    #[serde(alias = "timeout_sec", alias = "job_timeout")]
+    timeout: Option<i64>,
     full: bool, max_chars: usize, tail: Option<usize>, head: Option<usize>, grep: Option<String>,
 }
 
@@ -141,9 +151,12 @@ struct PatchArgs {
 #[serde(default)]
 struct FsArgs {
     action: String,
+    #[serde(alias = "file_path", alias = "file")]
     path: Option<String>,
     paths: Vec<String>,
+    #[serde(alias = "source", alias = "from")]
     src: Option<String>,
+    #[serde(alias = "dest", alias = "destination", alias = "target", alias = "to")]
     dst: Option<String>,
     cwd: Option<String>,
 }
@@ -151,18 +164,20 @@ struct FsArgs {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct EditArgs {
+    #[serde(alias = "file_path", alias = "file")]
     path: String,
     mode: Option<String>,
-    #[serde(alias = "old_string")]
-    old: Option<String>,
-    #[serde(alias = "new_string")]
-    new: Option<String>,
+    #[serde(alias = "old", alias = "old_str", alias = "old_string")]
+    old_text: Option<String>,
+    #[serde(alias = "new", alias = "new_str", alias = "new_string")]
+    new_text: Option<String>,
     #[serde(alias = "all")]
     replace_all: bool,
     #[serde(alias = "start_line")]
     start: Option<usize>,
     #[serde(alias = "end_line")]
     end: Option<usize>,
+    #[serde(alias = "text")]
     content: Option<String>,
     eol: Option<String>,
     cwd: Option<String>,
@@ -317,9 +332,9 @@ impl McpToolRuntime {
         if writable {
             tools.push(tool_def("lsh_edit", "Create, overwrite, or edit a single UTF-8 file inside the workspace sandbox (preserves CRLF/LF; mode auto-inferred from args if omitted).", json!({
                 "path": { "type": "string", "description": "Target file path within workspace root" },
-                "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old->replace, start->lines, content->write)" },
-                "old": { "type": "string", "description": "Text to find (replace mode)" },
-                "new": { "type": "string", "description": "Replacement text (replace mode)" },
+                "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old_text->replace, start->lines, content->write)" },
+                "old_text": { "type": "string", "description": "Text to find (replace mode)" },
+                "new_text": { "type": "string", "description": "Replacement text (replace mode)" },
                 "replace_all": { "type": "boolean", "description": "Replace all occurrences (replace mode)" },
                 "start": { "type": "integer", "description": "1-based start line (lines mode)" },
                 "end": { "type": "integer", "description": "1-based inclusive end line (lines mode)" },
@@ -352,7 +367,7 @@ impl McpToolRuntime {
                 "command": { "type": "string", "description": "Command line to execute" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "shell": { "type": "string", "enum": ["auto", "pwsh", "powershell", "cmd", "bash", "sh"], "description": "Shell override" },
-                "timeout_sec": { "type": "integer", "description": "Command timeout in seconds" },
+                "timeout": { "type": "integer", "description": "Command timeout in seconds" },
                 "full": { "type": "boolean", "description": "Bypass filters and 16K truncation" },
                 "max_chars": { "type": "integer", "description": "Override inline character budget" },
                 "tail": { "type": "integer", "description": "First-call tail N lines" },
@@ -542,7 +557,7 @@ impl McpToolRuntime {
             command: command.to_string(),
             shell: Some(resolve_shell(a.shell.as_deref().unwrap_or("auto"))),
             cwd: None, // already validated & set in ctx.opts.cwd (no double-join!)
-            env: HashMap::new(), timeout_sec: a.timeout_sec,
+            env: HashMap::new(), timeout_sec: a.timeout,
         };
         let mut raw_map = exec_shell_raw(&ctx, &req, cancel)?;
         let exit_code = raw_map.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -567,7 +582,7 @@ impl McpToolRuntime {
         ctx.resolve_cwd()?;
         let inferred = if let Some(m) = a.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             m.to_ascii_lowercase()
-        } else if a.old.is_some() {
+        } else if a.old_text.is_some() {
             "replace".into()
         } else if a.start.is_some() || a.end.is_some() {
             "lines".into()
@@ -591,7 +606,7 @@ impl McpToolRuntime {
         }
         let val = match inferred.as_str() {
             "replace" => edit_file_replace(
-                &ctx, &a.path, a.old.as_deref().unwrap_or(""), a.new.as_deref().unwrap_or(""),
+                &ctx, &a.path, a.old_text.as_deref().unwrap_or(""), a.new_text.as_deref().unwrap_or(""),
                 a.replace_all, a.sha256.as_deref(), a.dry_run, a.backup,
             )?,
             "lines" => edit_file_lines(

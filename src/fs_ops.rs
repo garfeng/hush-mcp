@@ -452,7 +452,7 @@ pub fn edit_file_replace(
     ctx: &ExecContext, raw_path: &str, old_str: &str, new_str: &str,
     replace_all: bool, expected_sha256: Option<&str>, dry_run: bool, backup: bool,
 ) -> Result<Value, ApiError> {
-    if old_str.is_empty() { return Err(ApiError::usage("edit --old cannot be empty")); }
+    if old_str.is_empty() { return Err(ApiError::usage("edit --old-text cannot be empty")); }
     edit_file_with(ctx, raw_path, expected_sha256, dry_run, backup, |orig| {
         let eol = detect_line_ending(orig);
         let norm_new = if eol == "\r\n" { new_str.replace("\r\n", "\n").replace('\n', "\r\n") } else { new_str.to_string() };

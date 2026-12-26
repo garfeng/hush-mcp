@@ -262,7 +262,7 @@ pub fn parse_global_options(args: &[String]) -> Result<(GlobalOptions, Vec<Strin
                 let (k, v) = kv.split_once('=').ok_or_else(|| ApiError::usage("--env requires KEY=VAL"))?;
                 opts.env.insert(k.into(), v.into());
             }
-            "--job-timeout" | "--timeout" => opts.job_timeout = parse_num_flag(flag, &next_val(flag)?)?,
+            "--job-timeout" | "--timeout" | "--timeout-sec" => opts.job_timeout = parse_num_flag(flag, &next_val(flag)?)?,
             "--history-dir" => opts.history_dir = next_val("--history-dir")?,
             "--tail" | "--head" => { opts.view.lines = parse_num_flag(flag, &next_val(flag)?)?; opts.view.mode = flag.trim_start_matches('-').into(); }
             "--grep" | "--fuzzy" => {
@@ -436,7 +436,7 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     let local_unesc = p.has("--unescape") && !ctx.opts.unescape;
     let dec = |s: &str| if local_unesc { args::unescape_unicode(s) } else { s.to_string() };
     let val = match p.str_or("--mode", "replace").to_ascii_lowercase().as_str() {
-        "replace" => edit_file_replace(ctx, &pos[0], &dec(p.str_or("--old", "")), &dec(p.str_or("--new", "")), p.has("--all"), sha, dry_run, backup)?,
+        "replace" => edit_file_replace(ctx, &pos[0], &dec(p.str_or("--old-text", "")), &dec(p.str_or("--new-text", "")), p.has("--all"), sha, dry_run, backup)?,
         "lines" => edit_file_lines(ctx, &pos[0], p.num_or("--start", 0)?, p.num_or("--end", 0)?, &dec(p.str_or("--content", "")), sha, dry_run, backup)?,
         _ => return Err(ApiError::usage("edit --mode must be replace or lines")),
     };

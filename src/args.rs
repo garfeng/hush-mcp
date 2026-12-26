@@ -234,7 +234,7 @@ pub const GLOBAL_FLAGS: &[FlagDef] = &[
     sw!(&["--from-json"], "Read structured JSON invocation {\"argv\":[...],\"stdin\"?:...} from stdin"),
     vl!(&["--shell"], "<name>", Some("auto"), "Shell (auto|pwsh|powershell|cmd|bash|sh)"),
     vl!(&["--env"], "<KEY=VAL>", None, "Extra environment variable"),
-    vl!(&["--timeout"], "<sec>", None, "Command timeout in seconds", &["--job-timeout"]),
+    vl!(&["--timeout"], "<sec>", None, "Command timeout in seconds", &["--job-timeout", "--timeout-sec"]),
     vl!(&["--history-dir"], "<dir>", None, "Override offline history directory"),
     vl!(&["--tail"], "<N>", None, "First-call tail N lines view"),
     vl!(&["--head"], "<N>", None, "First-call head N lines view"),
@@ -254,7 +254,7 @@ const HEAD_TAIL_FLAGS: &[FlagDef] = &[
 ];
 
 cmd!(CMD_CTX, "ctx", "Read", "Workspace snapshot (directory tree and optional symbol map)", "lsh ctx [options] [path]",
-    flags: &[vl!(&["-d", "--depth"], "<N>", Some("2"), "Directory tree depth"), vl!(&["-n", "--max-entries"], "<N>", Some("120"), "Max tree entries"), sw!(&["--no-map"], "Omit code symbol skeleton map")],
+    flags: &[vl!(&["-d", "--depth"], "<N>", Some("2"), "Directory tree depth", &["--max-depth"]), vl!(&["-n", "--max-entries"], "<N>", Some("120"), "Max tree entries"), sw!(&["--no-map"], "Omit code symbol skeleton map")],
     examples: &["lsh ctx", "lsh ctx -d 3 src", "lsh ctx --no-map ."]);
 
 cmd!(CMD_MAP, "map", "Read", "Multi-language code symbol skeleton with line ranges", "lsh map [options] [path]",
@@ -262,11 +262,11 @@ cmd!(CMD_MAP, "map", "Read", "Multi-language code symbol skeleton with line rang
     examples: &["lsh map", "lsh map src --max-files 40"]);
 
 cmd!(CMD_TREE, "tree", "Read", "Compact indented directory tree with file sizes", "lsh tree [options] [path]",
-    flags: &[vl!(&["-d", "--depth", "-L"], "<N>", Some("3"), "Max traversal depth"), vl!(&["-n", "--limit"], "<N>", Some("200"), "Max entries to display"), sw!(&["-a", "--all"], "Include hidden files and directories"), sw!(&["-D", "--dirs-only"], "Show directories only")],
+    flags: &[vl!(&["-d", "--depth", "-L"], "<N>", Some("3"), "Max traversal depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("200"), "Max entries to display"), sw!(&["-a", "--all"], "Include hidden files and directories"), sw!(&["-D", "--dirs-only"], "Show directories only")],
     examples: &["lsh tree -d 2", "lsh tree --dirs-only src"]);
 
 cmd!(CMD_LS, "ls", "Read", "List directory entries with type, size, and mtime", "lsh ls [options] [path]",
-    flags: &[vl!(&["-d", "--depth"], "<N>", Some("1"), "Listing depth"), vl!(&["-n", "--limit"], "<N>", Some("500"), "Max entries"), sw!(&["-a", "--all"], "Include hidden entries", &["-la", "-al"]), sw!(&["-l"], "Long listing compatibility switch")],
+    flags: &[vl!(&["-d", "--depth"], "<N>", Some("1"), "Listing depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("500"), "Max entries"), sw!(&["-a", "--all"], "Include hidden entries", &["-la", "-al"]), sw!(&["-l"], "Long listing compatibility switch")],
     examples: &["lsh ls", "lsh ls -d 2 src"]);
 
 cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "lsh find [options] [pattern] [path]",
@@ -274,7 +274,7 @@ cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy que
         vl!(&["--name"], "<PAT>", None, "Glob or case-insensitive substring pattern", &["-name"]),
         vl!(&["-q", "--fuzzy"], "<QUERY>", None, "Fuzzy filename query"),
         vl!(&["-t", "--type"], "<f|d>", None, "Filter by type: file (f) or dir (d)", &["-type"]),
-        vl!(&["-d", "--depth"], "<N>", Some("20"), "Max depth (default 20, hard cap 64)", &["-maxdepth"]),
+        vl!(&["-d", "--depth"], "<N>", Some("20"), "Max depth (default 20, hard cap 64)", &["-maxdepth", "--max-depth"]),
         vl!(&["-n", "--limit"], "<N>", Some("200"), "Max matches"),
     ],
     examples: &["lsh find \"*.rs\" src", "lsh find handler src", "lsh find -t d -d 2 ."]);
@@ -289,7 +289,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with default 1-line context
         vl!(&["-A", "--after-context"], "<N>", Some("0"), "Context lines after match"),
         vl!(&["-B", "--before-context"], "<N>", Some("0"), "Context lines before match"),
         vl!(&["-m", "--limit"], "<N>", Some("200"), "Max matching lines"),
-        vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)"),
+        vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)", &["--max-depth"]),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern"),
     ],
     examples: &["lsh grep \"fn main\" src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
@@ -297,7 +297,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with default 1-line context
 
 cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "lsh cat [options] <file[:start-end]> [...]",
     flags: &[
-        vl!(&["-s", "--start"], "<N>", None, "1-based start line"), vl!(&["-e", "--end"], "<N>", None, "1-based inclusive end line"),
+        vl!(&["-s", "--start"], "<N>", None, "1-based start line", &["--start-line"]), vl!(&["-e", "--end"], "<N>", None, "1-based inclusive end line", &["--end-line"]),
         sw!(&["-n", "--line-numbers"], "Prefix each line with line numbers", &["--line-number"]),
         sw!(&["--plain"], "Omit per-line numbers (default)", &["--no-line-numbers"]),
     ],
@@ -324,15 +324,19 @@ cmd!(CMD_WRITE, "write", "Edit", "Atomically create or overwrite a file (from --
 
 cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line range (preserves CRLF/LF)", "lsh edit [options] <path>",
     flags: &[
-        vl!(&["--mode"], "<replace|lines>", Some("replace"), "Edit mode"), vl!(&["--old"], "<TEXT>", None, "Text to find (replace mode)"),
-        vl!(&["--new"], "<TEXT>", None, "Replacement text (replace mode)"), sw!(&["--all", "--replace-all"], "Replace all occurrences (replace mode)"),
-        vl!(&["--start"], "<N>", None, "1-based start line (lines mode)"), vl!(&["--end"], "<N>", None, "1-based inclusive end line (lines mode)"),
-        vl!(&["--content"], "<TEXT>", None, "Replacement lines (lines mode)"), vl!(&["--sha256"], "<HASH>", None, "Optimistic lock against current file sha256"),
+        vl!(&["--mode"], "<replace|lines>", Some("replace"), "Edit mode"),
+        vl!(&["--old-text"], "<TEXT>", None, "Text to find (replace mode)", &["--old", "--old-str", "--old-string"]),
+        vl!(&["--new-text"], "<TEXT>", None, "Replacement text (replace mode)", &["--new", "--new-str", "--new-string"]),
+        sw!(&["--all", "--replace-all"], "Replace all occurrences (replace mode)"),
+        vl!(&["--start"], "<N>", None, "1-based start line (lines mode)", &["--start-line"]),
+        vl!(&["--end"], "<N>", None, "1-based inclusive end line (lines mode)", &["--end-line"]),
+        vl!(&["--content"], "<TEXT>", None, "Replacement lines (lines mode)", &["--text"]),
+        vl!(&["--sha256"], "<HASH>", None, "Optimistic lock against current file sha256"),
         sw!(&["--dry-run"], "Preview diff without modifying the file"), sw!(&["--stat"], "Print compact change summary instead of full hunks"),
         sw!(&["--quiet", "-q"], "Suppress diff output on success"), sw!(&["--backup"], "Save a `.bak` copy before writing"),
-        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in --old/--new/--content"),
+        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in --old-text/--new-text/--content"),
     ],
-    examples: &["lsh edit --old \"foo\" --new \"bar\" src/main.rs", "lsh edit --mode lines --start 10 --end 12 --content \"let x = 1;\" src/main.rs", "lsh --unescape edit --old '\\u201cold\\u201d' --new '\\u201cnew\\u201d' doc.md"],
+    examples: &["lsh edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "lsh edit --mode lines --start 10 --end 12 --content \"let x = 1;\" src/main.rs", "lsh --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
     notes: "Refuses to edit non-UTF-8 / binary files to avoid data corruption. Use --unescape with \\u201c/\\u201d or `lsh --from-json` for smart quotes & multi-line edits.");
 
 cmd!(CMD_RM, "rm", "Edit", "Delete file(s) or directories (unlinks symlinks safely; blocks roots)", "lsh rm <path> [path...]", flags: &[], examples: &["lsh rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore, notes: "Refuses to delete filesystem root, sandbox root, or current working directory.");

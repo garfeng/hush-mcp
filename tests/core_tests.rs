@@ -1146,8 +1146,8 @@ fn test_security_and_fragile_hardening() {
 #[test]
 fn test_unified_args_schema_and_auto_help() {
     use lsh::args::{
-        find_command, format_command_help, format_global_help, is_help_flag, CMD_CAT, CMD_GREP,
-        CMD_HEAD, CMD_INIT, CMD_PATCH, COMMANDS,
+        find_command, format_command_help, format_global_help, is_help_flag, CMD_CAT, CMD_EDIT,
+        CMD_GREP, CMD_HEAD, CMD_INIT, CMD_PATCH, COMMANDS,
     };
 
     // Every registered command must produce non-empty help with Usage:
@@ -1178,6 +1178,16 @@ fn test_unified_args_schema_and_auto_help() {
     // Unified parser: --flag=val, short/long aliases, attached numeric short flags, `--`, last_toggle
     let p_init = CMD_INIT.parse(&["--dry-run".into()]).unwrap();
     assert!(p_init.has("--dry-run"));
+
+    // Unified CLI edit flags: canonical --old-text/--new-text plus compat aliases --old/--new/--old-str/--new-str
+    let edit_help = format_command_help(&CMD_EDIT);
+    assert!(edit_help.contains("--old-text"));
+    assert!(edit_help.contains("--new-text"));
+    for (o, n) in [("--old-text", "--new-text"), ("--old", "--new"), ("--old-str", "--new-str")] {
+        let pe = CMD_EDIT.parse(&[o.into(), "a".into(), n.into(), "b".into(), "f.rs".into()]).unwrap();
+        assert_eq!(pe.str_opt("--old-text"), Some("a"));
+        assert_eq!(pe.str_opt("--new-text"), Some("b"));
+    }
 
     let p_head = CMD_HEAD.parse(&["-n35".into(), "--line-number".into(), "Cargo.toml".into()]).unwrap();
     assert_eq!(p_head.num_or("-n", 20usize).unwrap(), 35);
