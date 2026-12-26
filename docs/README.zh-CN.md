@@ -150,11 +150,11 @@ cargo build --release --no-default-features
 
 ## 给 AI Agent 的提示词与 MCP 配置
 
-根据你的 Agent 是否支持 MCP，二选一贴给它即可（也可随时运行 `lsh init` 打印）：
+运行 `lsh init` 即可打印最新的两套独立配置（无需手动维护多份副本）：
+- **方案 A — MCP 模式（推荐）**：stdio `mcpServers` JSON（以及 `claude mcp add` / `codex mcp add` 一行命令）+ 纯 MCP 规则。
+- **方案 B — 纯 CLI 模式**：纯命令行规则，见 [AGENT_USAGE.md](../AGENT_USAGE.md)。
 
-### 方案 A：MCP 模式（推荐，支持 MCP 的 Agent）
-
-1. 添加 stdio MCP 服务器：
+stdio MCP 快捷配置：
 
 ```json
 {
@@ -167,32 +167,10 @@ cargo build --release --no-default-features
 }
 ```
 
-CLI 一行添加命令：
-
 ```bash
 # Claude Code
 claude mcp add lsh -- lsh mcp
 
 # Codex CLI
 codex mcp add lsh -- lsh mcp
-```
-
-2. 添加纯 MCP 规则：
-
-```markdown
-# lsh MCP Rules
-- Prefer `lsh` MCP tools for workspace exploration, shell commands, and file edits.
-- Batch 2+ read/check steps into a single `lsh_batch` call; use `lsh_explore` for a single read, `lsh_edit` for single-file edits, and `lsh_patch` for multi-file diffs.
-- Output is automatically filtered and bounded; inspect archived logs via `lsh_meta(action="history", history_id="...")`, or pass `full: true` to bypass filtering.
-- Record tool friction or bugs via `lsh_meta(action="feedback", message="<note>")`.
-```
-
-### 方案 B：纯 CLI 模式（[AGENT_USAGE.md](../AGENT_USAGE.md)，不挂 MCP 的 Agent）
-
-```markdown
-# lsh Agent Shell Rules
-- Prefer `lsh` for fast local workspace exploration (`ctx`, `grep`, `find`, `cat`), batched multi-step calls (`batch`), denoised shell execution, and atomic diff patching (`patch`).
-- Output is automatically filtered and bounded; follow the printed `history_id` hint to inspect archived logs, or pass `--full` to bypass filtering.
-- Run `lsh --help` to list all commands, and `lsh help <cmd>` (or `lsh <cmd> --help`) for exact flags, defaults, and examples of any command.
-- Hit friction or bugs? Log them via `lsh feedback "<note>"`.
 ```
