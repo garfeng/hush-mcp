@@ -445,7 +445,9 @@ cmd!(CMD_FILTER, "filter", "Meta", "Test or install custom QuickJS output filter
 cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage OAuth clients",
     "lsh mcp [options]\n  lsh mcp --http <addr> [options]\n  lsh mcp clients <list|revoke <id|all>> [--store <path>]",
     flags: &[
-        vl!(&["--root"], "<dir>", None, "Hard workspace sandbox root (default: cwd)"), sw!(&["--readonly"], "Hide & reject write/exec tools (lsh_edit, lsh_patch, lsh_fs, lsh_run)"),
+        vl!(&["--root"], "<dir>", None, "Hard workspace sandbox root (default: cwd)"),
+        vl!(&["--default-cwd"], "<dir>", None, "Initial session working directory inside --root", &["--cwd"]),
+        sw!(&["--readonly"], "Hide & reject write/exec tools (lsh_edit, lsh_patch, lsh_fs, lsh_run)"),
         vl!(&["--exec-allow"], "<rules>", None, "Comma-separated allowed command prefixes/regexes"), vl!(&["--exec-deny"], "<rules>", None, "Comma-separated denied command prefixes/regexes"),
         vl!(&["--http"], "<addr>", None, "Bind Streamable HTTP on <addr>"), sw!(&["--oauth"], "Enable OAuth 2.1 Authorization Server"),
         vl!(&["--public-url"], "<url>", None, "Public base URL (https:// required for non-loopback)"), vl!(&["--tls-cert"], "<file>", None, "TLS certificate PEM"),

@@ -11,7 +11,7 @@ use crate::history::run_history_command;
 use crate::map::build_repo_map;
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::patch::{apply_patch, PatchOptions};
-use crate::sandbox::McpExecPolicy;
+use crate::sandbox::{validate_sandbox_path, McpExecPolicy};
 use crate::shell::{exec_shell_raw, resolve_shell, ShellExecRequest};
 use crate::stats::{record_stat_ext, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
@@ -19,9 +19,9 @@ use crate::view::apply_view;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -46,6 +46,8 @@ impl AuthPrincipal {
 #[derive(Clone)]
 pub struct McpToolRuntime {
     pub workspace_root: PathBuf,
+    pub default_cwd: Option<PathBuf>,
+    pub session_cwds: Arc<Mutex<HashMap<String, PathBuf>>>,
     pub readonly: bool,
     pub exec_policy: Arc<McpExecPolicy>,
     pub history_dir: String,
@@ -94,6 +96,8 @@ struct ExploreArgs {
 #[serde(default)]
 struct MetaArgs {
     action: Option<String>,
+    #[serde(alias = "path", alias = "dir")]
+    cwd: Option<String>,
     days: Option<i64>,
     #[serde(alias = "note", alias = "text")]
     message: Option<String>,
@@ -198,7 +202,79 @@ fn tool_def(name: &str, desc: &str, props: Value, req: &[&str], title: &str, ro:
 }
 
 impl McpToolRuntime {
+    pub fn new(
+        workspace_root: PathBuf,
+        default_cwd: Option<PathBuf>,
+        readonly: bool,
+        exec_policy: Arc<McpExecPolicy>,
+        history_dir: String,
+        audit: Arc<McpAuditLogger>,
+    ) -> Self {
+        Self {
+            workspace_root,
+            default_cwd,
+            session_cwds: Arc::new(Mutex::new(HashMap::new())),
+            readonly,
+            exec_policy,
+            history_dir,
+            audit,
+        }
+    }
+
+    pub fn effective_session_cwd(&self, session_id: Option<&str>) -> PathBuf {
+        if let Some(sid) = session_id {
+            if let Some(p) = self.session_cwds.lock().unwrap_or_else(|e| e.into_inner()).get(sid).cloned() {
+                return p;
+            }
+        }
+        self.default_cwd.clone().unwrap_or_else(|| self.workspace_root.clone())
+    }
+
+    /// Single source of truth for updating a session's default cwd (used by `lsh_meta(action="cd")`,
+    /// MCP `roots/list`, and HTTP `X-Lsh-Cwd`). Empty string resets to server default / `mcp_root`.
+    pub fn set_session_cwd(&self, session_id: &str, raw_cwd: &str) -> Result<PathBuf, ApiError> {
+        let trimmed = raw_cwd.trim();
+        if trimmed.is_empty() {
+            self.session_cwds.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+            return Ok(self.default_cwd.clone().unwrap_or_else(|| self.workspace_root.clone()));
+        }
+        let base = self.effective_session_cwd(Some(session_id));
+        let candidate = {
+            let p = Path::new(trimmed);
+            if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
+        };
+        let validated = validate_sandbox_path(&self.workspace_root, &candidate)?;
+        if !validated.is_dir() {
+            return Err(ApiError::not_found(format!("directory not found: {}", validated.display())));
+        }
+        let mut map = self.session_cwds.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= 4096 && !map.contains_key(session_id) { map.clear(); }
+        map.insert(session_id.to_string(), validated.clone());
+        Ok(validated)
+    }
+
+    /// Parse a standard MCP `file://` root URI and apply it via `set_session_cwd`.
+    pub fn set_session_cwd_from_file_uri(&self, session_id: &str, uri: &str) -> Option<PathBuf> {
+        let path = file_uri_to_path(uri)?;
+        self.set_session_cwd(session_id, &path.display().to_string()).ok()
+    }
+
+    pub fn clear_session(&self, session_id: &str) {
+        self.session_cwds.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+    }
+
     pub fn build_exec_context(&self, readonly_override: bool, cwd_opt: Option<&str>, max_chars: usize, full_output: bool) -> ExecContext {
+        self.build_exec_context_with_session(None, readonly_override, cwd_opt, max_chars, full_output)
+    }
+
+    pub fn build_exec_context_with_session(
+        &self,
+        session_id: Option<&str>,
+        readonly_override: bool,
+        cwd_opt: Option<&str>,
+        max_chars: usize,
+        full_output: bool,
+    ) -> ExecContext {
         let mut opts = GlobalOptions::default();
         opts.readonly = self.readonly || readonly_override;
         opts.full_output = full_output;
@@ -208,9 +284,15 @@ impl McpToolRuntime {
         } else {
             self.workspace_root.join(".lsh").join("history").display().to_string()
         };
-        if let Some(c) = cwd_opt.map(str::trim).filter(|s| !s.is_empty()) {
-            opts.cwd = c.to_string();
-        }
+        let base = self.effective_session_cwd(session_id);
+        let eff = match cwd_opt.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(c) => {
+                let p = Path::new(c);
+                if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
+            }
+            None => base,
+        };
+        opts.cwd = eff.display().to_string();
         let mut ctx = ExecContext::new(opts);
         ctx.sandbox_root = Some(self.workspace_root.clone());
         ctx.extra_clean_env = true;
@@ -250,7 +332,7 @@ impl McpToolRuntime {
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": CLI_NAME, "version": CLI_VERSION },
             "instructions": format!(
-                "MCP root: {}. Pass `cwd` (absolute or relative to MCP root) when working in a subproject.\n{}",
+                "MCP root: {}. Pass `cwd` on tool calls or call `lsh_meta(action=\"cd\", cwd=\"...\")` to set the session working directory.\n{}",
                 root_str,
                 crate::init::mcp_rules_from_agent_usage()
             )
@@ -317,8 +399,9 @@ impl McpToolRuntime {
                 "full": pf(CMD_BATCH.flags, "--full", None),
                 "max_chars": pf(CMD_BATCH.flags, "--max-chars", None)
             }), &[], "Run Batch DSL", !executable, executable, false, executable),
-            tool_def("lsh_meta", "Inspect lsh status, stats, archived history, or record feedback.", json!({
-                "action": { "type": "string", "enum": ["status", "stats", "history", "feedback"], "description": "Meta action (default 'status')" },
+            tool_def("lsh_meta", "Inspect lsh status, set session cwd ('cd'), view stats/archived history, or record feedback.", json!({
+                "action": { "type": "string", "enum": ["status", "cd", "stats", "history", "feedback"], "description": "Meta action (default 'status'; use 'cd' to set session working directory)" },
+                "cwd": { "type": "string", "description": &cwd_desc },
                 "days": pf(CMD_STATS.flags, "--days", Some("stats")),
                 "message": { "type": "string", "description": CMD_FEEDBACK.summary },
                 "history_action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action (when action='history', default 'list')" },
@@ -384,26 +467,30 @@ impl McpToolRuntime {
     }
 
     pub fn call_tool(&self, tool_name: &str, args: &Value, principal: Option<&AuthPrincipal>, client_ip: &str, cancel: Option<Arc<AtomicBool>>) -> Value {
+        self.call_tool_with_session(tool_name, args, principal, client_ip, None, cancel)
+    }
+
+    pub fn call_tool_with_session(&self, tool_name: &str, args: &Value, principal: Option<&AuthPrincipal>, client_ip: &str, session_id: Option<&str>, cancel: Option<Arc<AtomicBool>>) -> Value {
         let start = Instant::now();
         let client_id = principal.map(|p| p.client_id.clone()).unwrap_or_else(|| "stdio".into());
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
 
         let result: Result<(String, Option<i32>), ApiError> = match tool_name {
-            "lsh_explore" => self.exec_explore(args, !executable),
-            "lsh_ctx" => self.exec_explore(&merge_action(args, "ctx"), !executable), // hidden compat alias
-            "lsh_batch" => self.exec_batch(args, !executable, cancel),
-            "lsh_meta" => self.exec_meta(args, !executable),
-            "lsh_history" => self.exec_history(args, !executable), // hidden compat alias
+            "lsh_explore" => self.exec_explore(args, !executable, session_id),
+            "lsh_ctx" => self.exec_explore(&merge_action(args, "ctx"), !executable, session_id), // hidden compat alias
+            "lsh_batch" => self.exec_batch(args, !executable, session_id, cancel),
+            "lsh_meta" => self.exec_meta(args, !executable, session_id),
+            "lsh_history" => self.exec_history(args, !executable, session_id), // hidden compat alias
             "lsh_run" if !executable => Err(ApiError::new("EXEC_DENIED", "lsh_run requires exec permission (readonly mode or missing lsh:exec scope)")),
-            "lsh_run" => self.exec_run(args, cancel),
+            "lsh_run" => self.exec_run(args, session_id, cancel),
             "lsh_write" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_write requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_write" => self.exec_edit(&merge_mode(args, "write")), // hidden compat alias
+            "lsh_write" => self.exec_edit(&merge_mode(args, "write"), session_id), // hidden compat alias
             "lsh_edit" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_edit requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_edit" => self.exec_edit(args),
+            "lsh_edit" => self.exec_edit(args, session_id),
             "lsh_patch" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_patch requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_patch" => self.exec_patch(args),
+            "lsh_patch" => self.exec_patch(args, session_id),
             "lsh_fs" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_fs requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_fs" => self.exec_fs(args),
+            "lsh_fs" => self.exec_fs(args, session_id),
             other => Err(ApiError::new("UNKNOWN_TOOL", format!("unknown tool '{}'", other))),
         };
 
@@ -441,10 +528,10 @@ impl McpToolRuntime {
         }
     }
 
-    fn exec_explore(&self, args: &Value, ro: bool) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_explore(&self, args: &Value, ro: bool, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: ExploreArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let action = a.action.as_deref().unwrap_or("ctx").trim().to_ascii_lowercase();
-        let ctx = self.build_exec_context(ro, a.cwd.as_deref(), a.max_chars, a.full);
+        let ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
         ctx.resolve_cwd()?;
         let path = a.path.as_deref().unwrap_or(".");
         let text = match action.as_str() {
@@ -491,21 +578,26 @@ impl McpToolRuntime {
         Ok((format!("{}{}", header, res.text), Some(0)))
     }
 
-    fn exec_meta(&self, args: &Value, ro: bool) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_meta(&self, args: &Value, ro: bool, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: MetaArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let action = a.action.as_deref().unwrap_or("status").trim().to_ascii_lowercase();
-        let ctx = self.build_exec_context(ro, None, 0, false);
+        let ctx = self.build_exec_context_with_session(session_id, ro, None, 0, false);
         match action.as_str() {
             "" | "status" => {
                 let (t, _) = sysinfo(&ctx);
                 Ok((format!("@@ $ lsh status @@\nlsh {} OK\nmcp_root: {}\n{}", CLI_VERSION, self.workspace_root.display(), t), Some(0)))
+            }
+            "cd" => {
+                let sid = session_id.unwrap_or("default");
+                let new_cwd = self.set_session_cwd(sid, a.cwd.as_deref().unwrap_or(""))?;
+                Ok((format!("@@ $ lsh cd @@\ncwd: {}\nmcp_root: {}", new_cwd.display(), self.workspace_root.display()), Some(0)))
             }
             "stats" => {
                 let d = a.days.unwrap_or(7);
                 Ok((run_stats(d)?.0, Some(0)))
             }
             "feedback" => {
-                let mut fctx = self.build_exec_context(false, None, 0, false);
+                let mut fctx = self.build_exec_context_with_session(session_id, false, None, 0, false);
                 fctx.opts.readonly = false;
                 fctx.sandbox_root = None;
                 let msg = a.message.as_deref().unwrap_or("");
@@ -524,13 +616,13 @@ impl McpToolRuntime {
                 if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
                 Ok((format!("@@ $ lsh history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
             }
-            other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported meta action '{}' (expected status|stats|history)", other))),
+            other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported meta action '{}' (expected status|cd|stats|history|feedback)", other))),
         }
     }
 
-    fn exec_history(&self, args: &Value, ro: bool) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_history(&self, args: &Value, ro: bool, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: HistoryArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
-        let ctx = self.build_exec_context(ro, None, 0, false);
+        let ctx = self.build_exec_context_with_session(session_id, ro, None, 0, false);
         let mut cli = vec![a.action.unwrap_or_else(|| "list".into())];
         if let Some(p) = a.pattern.filter(|s| !s.is_empty()) { cli.push(p); }
         if let Some(id) = a.history_id.filter(|s| !s.is_empty()) { cli.push(id); }
@@ -544,10 +636,10 @@ impl McpToolRuntime {
         Ok((format!("@@ $ lsh history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
     }
 
-    fn exec_batch(&self, args: &Value, ro: bool, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_batch(&self, args: &Value, ro: bool, session_id: Option<&str>, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
         let script = extract_batch_script(args).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "script (or steps) is required"))?;
         let a: BatchArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
-        let ctx = self.build_exec_context(ro, a.cwd.as_deref(), a.max_chars, a.full);
+        let ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
         ctx.resolve_cwd()?; // Validate cwd inside sandbox before executing any step!
         let (formatted, _, all_ok) = execute_batch_opts(&ctx, &script, a.parallel, cancel)?;
         let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
@@ -555,11 +647,11 @@ impl McpToolRuntime {
         Ok((format!("@@ $ ({}) lsh batch{} @@\n{}", cwd_label, mode_flag, formatted), Some(if all_ok { 0 } else { 1 })))
     }
 
-    fn exec_run(&self, args: &Value, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_run(&self, args: &Value, session_id: Option<&str>, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
         let a: RunArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let command = a.command.trim();
         if command.is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "command (or cmd) is required")); }
-        let mut ctx = self.build_exec_context(false, a.cwd.as_deref(), a.max_chars, a.full);
+        let mut ctx = self.build_exec_context_with_session(session_id, false, a.cwd.as_deref(), a.max_chars, a.full);
         let eff_cwd = ctx.resolve_cwd()?; // Fixes relative cwd double-join AND enforces sandbox!
         if let Some(t) = a.tail { ctx.opts.view = ViewOptions { mode: "tail".into(), lines: t, ..Default::default() }; }
         else if let Some(h) = a.head { ctx.opts.view = ViewOptions { mode: "head".into(), lines: h, ..Default::default() }; }
@@ -587,10 +679,10 @@ impl McpToolRuntime {
         Ok((out, Some(exit_code)))
     }
 
-    fn exec_edit(&self, args: &Value) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_edit(&self, args: &Value, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: EditArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         if a.path.trim().is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "path is required")); }
-        let ctx = self.build_exec_context(false, a.cwd.as_deref(), 0, false);
+        let ctx = self.build_exec_context_with_session(session_id, false, a.cwd.as_deref(), 0, false);
         ctx.resolve_cwd()?;
         let inferred = if let Some(m) = a.mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             m.to_ascii_lowercase()
@@ -638,10 +730,10 @@ impl McpToolRuntime {
         Ok((out, Some(0)))
     }
 
-    fn exec_fs(&self, args: &Value) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_fs(&self, args: &Value, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: FsArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let action = a.action.trim().to_ascii_lowercase();
-        let ctx = self.build_exec_context(false, a.cwd.as_deref(), 0, false);
+        let ctx = self.build_exec_context_with_session(session_id, false, a.cwd.as_deref(), 0, false);
         ctx.resolve_cwd()?;
         match action.as_str() {
             "mkdir" | "rm" => {
@@ -667,10 +759,10 @@ impl McpToolRuntime {
         }
     }
 
-    fn exec_patch(&self, args: &Value) -> Result<(String, Option<i32>), ApiError> {
+    fn exec_patch(&self, args: &Value, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: PatchArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         if a.patch.trim().is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", "patch (or diff) is required")); }
-        let ctx = self.build_exec_context(false, a.cwd.as_deref(), 0, false);
+        let ctx = self.build_exec_context_with_session(session_id, false, a.cwd.as_deref(), 0, false);
         ctx.resolve_cwd()?;
         let opts = PatchOptions { patch: a.patch, dry_run: a.dry_run, reverse: a.reverse, three_way: a.three_way, strip: a.strip.unwrap_or(1), cwd: None };
         let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
@@ -713,4 +805,40 @@ fn extract_batch_script(args: &Value) -> Option<String> {
     } else {
         serde_json::to_string(arr).ok()
     }
+}
+
+/// Convert a standard RFC 8089 `file://` URI (used by MCP `roots/list`) to a local filesystem path.
+pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.trim().strip_prefix("file://")?;
+    let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path_part.starts_with('/') { return None; }
+    let decoded = percent_decode(path_part);
+    let bytes = decoded.as_bytes();
+    // Windows drive URI: `/C:/work/repo` -> `C:/work/repo`
+    let normalized = if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        &decoded[1..]
+    } else {
+        decoded.as_str()
+    };
+    Some(PathBuf::from(normalized))
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex_str, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

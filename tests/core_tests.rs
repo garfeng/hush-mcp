@@ -1615,13 +1615,14 @@ function filter(ctx) {
     assert!(!t_out.contains(".lsh"), ".lsh directory should be ignored by tree, got: {}", t_out);
 
     // 4. Stdio MCP works in BOTH stdio (--no-default-features) and http (default) editions
-    let rt = lsh::mcp::tools::McpToolRuntime {
-        workspace_root: dir.clone(),
-        readonly: false,
-        exec_policy: std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
-        history_dir: dir.join(".lsh_hist").display().to_string(),
-        audit: std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
-    };
+    let rt = lsh::mcp::tools::McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
+        dir.join(".lsh_hist").display().to_string(),
+        std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
+    );
     let list_resp = lsh::mcp::handle_jsonrpc_request(
         &rt,
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
@@ -1773,4 +1774,114 @@ fn test_batch_dsl_lsh_builtin_fast_path() {
     // Shell pipeline stays as op="run"
     let s3 = parse_dsl_line("lsh find src | grep foo").unwrap();
     assert_eq!(s3.op, "run");
+}
+
+#[test]
+fn test_mcp_session_cwd_cd_roots_and_sandbox() {
+    use lsh::mcp::handle_jsonrpc_request_with_session;
+    use lsh::mcp::tools::{file_uri_to_path, McpToolRuntime};
+
+    let dir = temp_dir("session_cwd");
+    let sub_a = dir.join("repo_a");
+    let sub_b = dir.join("repo_b");
+    fs::create_dir_all(&sub_a).unwrap();
+    fs::create_dir_all(&sub_b).unwrap();
+    fs::write(sub_a.join("a.txt"), "hello from repo_a\n").unwrap();
+    fs::write(sub_b.join("b.txt"), "hello from repo_b\n").unwrap();
+
+    let rt = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
+        dir.join(".lsh_hist").display().to_string(),
+        std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
+    );
+
+    // 1. Session A calls lsh_meta(action="cd", cwd="repo_a")
+    let cd_resp = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "lsh_meta", "arguments": { "action": "cd", "cwd": "repo_a" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-a"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cd_resp["result"]["isError"], false);
+    assert!(cd_resp["result"]["content"][0]["text"].as_str().unwrap().contains("repo_a"));
+
+    // 2. Session A can read "a.txt" directly without passing cwd
+    let cat_a = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "lsh_explore", "arguments": { "action": "cat", "path": "a.txt" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-a"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cat_a["result"]["isError"], false);
+    assert!(cat_a["result"]["content"][0]["text"].as_str().unwrap().contains("hello from repo_a"));
+
+    // 3. Session A can still access sibling repo_b via relative "../repo_b/b.txt" (still inside mcp_root)
+    let cat_b = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "lsh_explore", "arguments": { "action": "cat", "path": "../repo_b/b.txt" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-a"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(cat_b["result"]["isError"], false);
+    assert!(cat_b["result"]["content"][0]["text"].as_str().unwrap().contains("hello from repo_b"));
+
+    // 4. Session B is isolated and remains at mcp_root
+    let status_b = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "lsh_meta", "arguments": { "action": "status" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-b"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!status_b["result"]["content"][0]["text"].as_str().unwrap().contains("repo_a"));
+
+    // 5. Sandbox escape via cd is rejected
+    let esc = rt.set_session_cwd("sess-a", "../..");
+    assert!(esc.is_err(), "cd escaping mcp_root must fail");
+
+    // 6. Standard MCP file:// URI parsing + roots application
+    assert_eq!(file_uri_to_path("file:///C:/work/my%20repo"), Some(PathBuf::from("C:/work/my repo")));
+    assert_eq!(file_uri_to_path("file:///home/dev/proj"), Some(PathBuf::from("/home/dev/proj")));
+    let sub_b_uri = format!(
+        "file:///{}",
+        sub_b.display().to_string().replace('\\', "/").trim_start_matches('/')
+    );
+    assert!(rt.set_session_cwd_from_file_uri("sess-b", &sub_b_uri).is_some());
+    assert_eq!(rt.effective_session_cwd(Some("sess-b")).file_name().unwrap(), "repo_b");
+
+    // 7. Resetting session cwd with empty string restores mcp_root
+    rt.set_session_cwd("sess-a", "").unwrap();
+    assert_eq!(rt.effective_session_cwd(Some("sess-a")), dir);
+
+    let _ = fs::remove_dir_all(&dir);
 }

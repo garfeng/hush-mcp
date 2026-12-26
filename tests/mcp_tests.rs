@@ -99,13 +99,14 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     fs::write(dir.join("hello.txt"), "world\n").unwrap();
 
     let audit = Arc::new(McpAuditLogger::stderr());
-    let runtime = McpToolRuntime {
-        workspace_root: dir.clone(),
-        readonly: false,
-        exec_policy: Arc::new(McpExecPolicy::default()),
-        history_dir: dir.join(".hist").display().to_string(),
-        audit: audit.clone(),
-    };
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        audit.clone(),
+    );
 
     let init = handle_jsonrpc_request(
         &runtime,
@@ -1061,13 +1062,14 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
 fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     let dir = temp_dir("mcp_write_edit");
     let audit = Arc::new(McpAuditLogger::stderr());
-    let runtime = McpToolRuntime {
-        workspace_root: dir.clone(),
-        readonly: false,
-        exec_policy: Arc::new(McpExecPolicy::default()),
-        history_dir: dir.join(".hist").display().to_string(),
-        audit: audit.clone(),
-    };
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        audit.clone(),
+    );
 
     // 1. lsh_write with Chinese smart quotes (JSON-RPC bypasses shell completely)
     let w = handle_jsonrpc_request(

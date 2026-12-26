@@ -45,6 +45,7 @@ pub struct McpServerConfig {
     pub rate_limit_rpm: u32,
     pub max_concurrent: usize,
     pub store_path: Option<PathBuf>,
+    pub default_cwd: Option<PathBuf>,
     pub history_dir: String,
     pub no_repl: bool,
 }
@@ -58,6 +59,7 @@ impl Default for McpServerConfig {
             allowed_subs: Vec::new(), no_initial_handshake: false,
             handshake_ttl_secs: DEFAULT_HANDSHAKE_TTL_SECS,
             root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            default_cwd: None,
             readonly: false, exec_allow: Vec::new(), exec_deny: Vec::new(),
             allowed_origins: Vec::new(), rate_limit_rpm: 120, max_concurrent: 16,
             store_path: None, history_dir: String::new(), no_repl: false,
@@ -154,6 +156,10 @@ pub fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerCon
             "--no-initial-handshake" => { cfg.no_initial_handshake = true; i += 1; }
             "--handshake-ttl" => { let v = next(&mut i, "--handshake-ttl requires seconds")?; cfg.handshake_ttl_secs = parse_num_flag("--handshake-ttl", &v)?; }
             "--root" => { let v = next(&mut i, "--root requires a directory path")?; cfg.root = resolve_real_path(std::path::Path::new(&v)); }
+            "--default-cwd" | "--cwd" => {
+                let v = next(&mut i, "--default-cwd requires a directory path")?;
+                cfg.default_cwd = Some(PathBuf::from(v));
+            }
             "--readonly" => { cfg.readonly = true; i += 1; }
             "--exec-allow" => { let v = next(&mut i, "--exec-allow requires a rule")?; push_csv(&mut cfg.exec_allow, &v); }
             "--exec-deny" => { let v = next(&mut i, "--exec-deny requires a rule")?; push_csv(&mut cfg.exec_deny, &v); }
@@ -164,6 +170,14 @@ pub fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerCon
             "--no-repl" => { cfg.no_repl = true; i += 1; }
             other => return Err(ApiError::usage(format!("unknown mcp option '{}'", other))),
         }
+    }
+    if let Some(raw_dcwd) = cfg.default_cwd.take() {
+        let cand = if raw_dcwd.is_absolute() { raw_dcwd } else { cfg.root.join(&raw_dcwd) };
+        let validated = crate::sandbox::validate_sandbox_path(&cfg.root, &cand)?;
+        if !validated.is_dir() {
+            return Err(ApiError::not_found(format!("--default-cwd directory not found: {}", validated.display())));
+        }
+        cfg.default_cwd = Some(validated);
     }
     Ok(cfg)
 }
@@ -201,12 +215,17 @@ fn run_mcp_clients_cli(args: &[String]) -> i32 {
 }
 
 fn build_tool_runtime(cfg: &McpServerConfig, audit: Arc<McpAuditLogger>) -> Arc<McpToolRuntime> {
-    Arc::new(McpToolRuntime {
-        workspace_root: cfg.root.clone(), readonly: cfg.readonly,
-        exec_policy: Arc::new(McpExecPolicy::load_with_workspace(&cfg.root, cfg.exec_allow.clone(), cfg.exec_deny.clone())),
-        history_dir: cfg.history_dir.clone(), audit,
-    })
+    Arc::new(McpToolRuntime::new(
+        cfg.root.clone(),
+        cfg.default_cwd.clone(),
+        cfg.readonly,
+        Arc::new(McpExecPolicy::load_with_workspace(&cfg.root, cfg.exec_allow.clone(), cfg.exec_deny.clone())),
+        cfg.history_dir.clone(),
+        audit,
+    ))
 }
+
+const ROOTS_SYNC_ID: &str = "lsh-roots-sync";
 
 fn rpc_ok(id: Value, result: Value) -> Value { json!({ "jsonrpc": "2.0", "id": id, "result": result }) }
 fn rpc_err(id: Value, code: i32, msg: impl Into<String>) -> Value { json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg.into() } }) }
@@ -224,6 +243,7 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
     let runtime = build_tool_runtime(&cfg, Arc::new(McpAuditLogger::stderr()));
     let (stdin, stdout) = (io::stdin(), Arc::new(Mutex::new(io::stdout())));
     let inflight: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let mut client_supports_roots = false;
     let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
 
     for line_res in BufReader::new(stdin.lock()).lines() {
@@ -234,14 +254,28 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
             Ok(v) => v,
             Err(e) => { write_jsonrpc_line(&stdout, &rpc_err(Value::Null, -32700, format!("parse error: {}", e))); continue; }
         };
-        if req.get("method").and_then(|m| m.as_str()) == Some("notifications/cancelled") {
+        // Handle client response to our `roots/list` request (standard MCP roots protocol).
+        if req.get("method").is_none() && req.get("id").and_then(|v| v.as_str()) == Some(ROOTS_SYNC_ID) {
+            if let Some(uri) = req.pointer("/result/roots/0/uri").and_then(|v| v.as_str()) {
+                let _ = runtime.set_session_cwd_from_file_uri("stdio", uri);
+            }
+            continue;
+        }
+        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        if method == "initialize" {
+            client_supports_roots = req.pointer("/params/capabilities/roots").is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
+        } else if matches!(method, "notifications/initialized" | "notifications/roots/list_changed") && client_supports_roots {
+            write_jsonrpc_line(&stdout, &json!({ "jsonrpc": "2.0", "id": ROOTS_SYNC_ID, "method": "roots/list" }));
+            continue;
+        }
+        if method == "notifications/cancelled" {
             if let Some(k) = req.get("params").and_then(|p| p.get("requestId")).map(id_key) {
                 if let Some(f) = inflight.lock().unwrap_or_else(|e| e.into_inner()).get(&k) { f.store(true, Ordering::SeqCst); }
             }
             continue;
         }
         // Pre-register inflight cancel flag BEFORE spawning worker so rapid cancel notifications never race!
-        if req.get("method").and_then(|m| m.as_str()) == Some("tools/call") {
+        if method == "tools/call" {
             if let Some(id) = req.get("id") {
                 inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(id_key(id), Arc::new(AtomicBool::new(false)));
             }
@@ -249,7 +283,7 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
         workers.retain(|h| !h.is_finished());
         let (rt, inf, out) = (runtime.clone(), inflight.clone(), stdout.clone());
         workers.push(std::thread::spawn(move || {
-            if let Some(resp) = handle_jsonrpc_request(&rt, &req, None, "stdio", Some(&inf), Some(&out)) {
+            if let Some(resp) = handle_jsonrpc_request_with_session(&rt, &req, None, "stdio", Some("stdio"), Some(&inf), Some(&out)) {
                 write_jsonrpc_line(&out, &resp);
             }
         }));
@@ -269,13 +303,20 @@ pub fn handle_jsonrpc_request(
     runtime: &McpToolRuntime, req: &Value, principal: Option<&AuthPrincipal>, client_ip: &str,
     inflight: Option<&Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>>, stdio_out: Option<&Arc<Mutex<io::Stdout>>>,
 ) -> Option<Value> {
+    handle_jsonrpc_request_with_session(runtime, req, principal, client_ip, None, inflight, stdio_out)
+}
+
+pub fn handle_jsonrpc_request_with_session(
+    runtime: &McpToolRuntime, req: &Value, principal: Option<&AuthPrincipal>, client_ip: &str, session_id: Option<&str>,
+    inflight: Option<&Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>>, stdio_out: Option<&Arc<Mutex<io::Stdout>>>,
+) -> Option<Value> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let params = req.get("params");
 
     match method {
         "initialize" => id.map(|r| rpc_ok(r, runtime.server_info())),
-        "notifications/initialized" | "notifications/cancelled" => None,
+        "notifications/initialized" | "notifications/cancelled" | "notifications/roots/list_changed" => None,
         "ping" => id.map(|r| rpc_ok(r, json!({}))),
         "tools/list" => id.map(|r| rpc_ok(r, runtime.list_tools(principal))),
         "tools/call" => {
@@ -303,7 +344,7 @@ pub fn handle_jsonrpc_request(
                 })
             });
 
-            let result = runtime.call_tool(tool_name, tool_args, principal, client_ip, Some(cancel));
+            let result = runtime.call_tool_with_session(tool_name, tool_args, principal, client_ip, session_id, Some(cancel));
             { let (l, c) = &*stop_hb; *l.lock().unwrap_or_else(|e| e.into_inner()) = true; c.notify_all(); }
             if let Some(h) = hb_handle { let _ = h.join(); }
             if let Some(m) = inflight { m.lock().unwrap_or_else(|e| e.into_inner()).remove(&key); }
@@ -650,6 +691,9 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
         let mut sess = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if sess.len() >= 4096 { sess.clear(); }
         sess.insert(sid.clone(), owner_cid);
+        if let Some(init_cwd) = headers.get("x-lsh-cwd").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = state.runtime.set_session_cwd(&sid, init_cwd);
+        }
         session_id = Some(sid);
     } else if let Some(sid) = &session_id {
         let sess = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -671,8 +715,8 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
     }
 
     // Fast-path lightweight JSON-RPC methods without consuming concurrency permit or blocking thread!
-    if matches!(method, "initialize" | "ping" | "tools/list" | "notifications/initialized") {
-        let resp = match handle_jsonrpc_request(&state.runtime, &req, principal.as_ref(), &ip, None, None) {
+    if matches!(method, "initialize" | "ping" | "tools/list" | "notifications/initialized" | "notifications/roots/list_changed") {
+        let resp = match handle_jsonrpc_request_with_session(&state.runtime, &req, principal.as_ref(), &ip, session_id.as_deref(), None, None) {
             Some(v) => (StatusCode::OK, Json(v)).into_response(),
             None => StatusCode::ACCEPTED.into_response(),
         };
@@ -717,7 +761,7 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
             let guard = CancelOnDrop { key, flag: cancel.clone(), inflight: state.inflight.clone(), completed: false };
 
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(16);
-            let (runtime, p_clone, ip_clone) = (state.runtime.clone(), principal.clone(), ip.clone());
+            let (runtime, p_clone, ip_clone, sid_clone) = (state.runtime.clone(), principal.clone(), ip.clone(), session_id.clone());
             tokio::spawn(async move {
                 let _permit = permit;
                 let tx_hb = tx.clone();
@@ -731,7 +775,7 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
                         step += 1;
                     }
                 }));
-                let res = tokio::task::spawn_blocking(move || runtime.call_tool(&tool_name, &tool_args, p_clone.as_ref(), &ip_clone, Some(cancel))).await;
+                let res = tokio::task::spawn_blocking(move || runtime.call_tool_with_session(&tool_name, &tool_args, p_clone.as_ref(), &ip_clone, sid_clone.as_deref(), Some(cancel))).await;
                 if let Some(h) = hb { h.abort(); }
                 if let Ok(res_val) = res {
                     let _ = tx.send(Ok(Event::default().event("message").data(rpc_ok(req_id, res_val).to_string()))).await;
@@ -754,10 +798,10 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
         CancelOnDrop { key, flag: cancel, inflight: state.inflight.clone(), completed: false }
     })).flatten();
 
-    let (runtime, inflight) = (state.runtime.clone(), state.inflight.clone());
+    let (runtime, inflight, sid_clone) = (state.runtime.clone(), state.inflight.clone(), session_id.clone());
     let resp_opt = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        handle_jsonrpc_request(&runtime, &req, principal.as_ref(), &ip, Some(&inflight), None)
+        handle_jsonrpc_request_with_session(&runtime, &req, principal.as_ref(), &ip, sid_clone.as_deref(), Some(&inflight), None)
     }).await.ok().flatten();
     if let Some(ref mut g) = cancel_guard { g.completed = true; }
     let resp = match resp_opt { Some(v) => (StatusCode::OK, Json(v)).into_response(), None => StatusCode::ACCEPTED.into_response() };
@@ -781,6 +825,7 @@ async fn mcp_delete(State(s): State<Arc<HttpAppState>>, h: HeaderMap, ext: Exten
         let mut sess = s.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if sess.get(sid).is_some_and(|o| o.is_none() || *o == owner_cid) {
             sess.remove(sid);
+            s.runtime.clear_session(sid);
         }
     }
     StatusCode::NO_CONTENT.into_response()
