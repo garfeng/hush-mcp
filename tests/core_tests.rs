@@ -1885,3 +1885,112 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_mcp_background_jobs_run_poll_list_and_kill() {
+    use lsh::mcp::handle_jsonrpc_request_with_session;
+    use lsh::mcp::tools::McpToolRuntime;
+
+    let dir = temp_dir("bg_jobs");
+    let rt = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
+        dir.join(".lsh_hist").display().to_string(),
+        std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
+    );
+
+    // 1. Start a fast command with wait_sec=5 -> completes cleanly and returns filtered output
+    let r1 = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "lsh_run", "arguments": { "command": "echo BG_HELLO_42", "wait_sec": 5 } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(r1["result"]["isError"], false);
+    let t1 = r1["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(t1.contains("status: exited"), "got: {}", t1);
+    assert!(t1.contains("BG_HELLO_42"), "got: {}", t1);
+
+    // 2. Start a longer command in background -> returns immediately with job_id, then kill it
+    let sleep_cmd = if cfg!(windows) { "Start-Sleep -Seconds 30" } else { "sleep 30" };
+    let r2 = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "lsh_run", "arguments": { "command": sleep_cmd, "background": true } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(r2["result"]["isError"], false);
+    let t2 = r2["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(t2.contains("job_id: job_2"), "got: {}", t2);
+    assert!(t2.contains("status: running"), "got: {}", t2);
+
+    // 3. List jobs shows both job_1 and job_2
+    let list_r = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "lsh_meta", "arguments": { "action": "jobs" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    let list_t = list_r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(list_t.contains("job_1") && list_t.contains("job_2"), "got: {}", list_t);
+
+    // 4. Readonly runtime rejects jobs kill
+    let ro_rt = McpToolRuntime { readonly: true, ..rt.clone() };
+    let ro_kill = handle_jsonrpc_request_with_session(
+        &ro_rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "lsh_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(ro_kill["result"]["isError"], true);
+
+    // 5. Kill job_2 cleanly terminates it
+    let kill_r = handle_jsonrpc_request_with_session(
+        &rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "lsh_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
+        }),
+        None,
+        "stdio",
+        Some("sess-bg"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(kill_r["result"]["isError"], false);
+    let kill_t = kill_r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(kill_t.contains("status: killed"), "got: {}", kill_t);
+
+    let _ = fs::remove_dir_all(&dir);
+}

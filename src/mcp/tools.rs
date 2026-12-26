@@ -8,6 +8,7 @@ use crate::fs_ops::{
     sysinfo, tree_dir_opts, write_file_atomic, GrepOptions, DEFAULT_WALK_DEPTH,
 };
 use crate::history::run_history_command;
+use crate::jobs::{JobManager, JobSnapshot};
 use crate::map::build_repo_map;
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::patch::{apply_patch, PatchOptions};
@@ -48,6 +49,7 @@ pub struct McpToolRuntime {
     pub workspace_root: PathBuf,
     pub default_cwd: Option<PathBuf>,
     pub session_cwds: Arc<Mutex<HashMap<String, PathBuf>>>,
+    pub jobs: Arc<JobManager>,
     pub readonly: bool,
     pub exec_policy: Arc<McpExecPolicy>,
     pub history_dir: String,
@@ -114,6 +116,9 @@ struct MetaArgs {
     is_regex: bool,
     context: Option<u64>,
     limit: Option<u64>,
+    job_id: Option<String>,
+    job_action: Option<String>,
+    wait_sec: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -142,6 +147,8 @@ struct RunArgs {
     cwd: Option<String>, shell: Option<String>,
     #[serde(alias = "timeout_sec", alias = "job_timeout")]
     timeout: Option<i64>,
+    background: bool,
+    wait_sec: Option<u64>,
     full: bool, max_chars: usize, tail: Option<usize>, head: Option<usize>, grep: Option<String>,
 }
 
@@ -214,6 +221,7 @@ impl McpToolRuntime {
             workspace_root,
             default_cwd,
             session_cwds: Arc::new(Mutex::new(HashMap::new())),
+            jobs: Arc::new(JobManager::new()),
             readonly,
             exec_policy,
             history_dir,
@@ -261,6 +269,7 @@ impl McpToolRuntime {
 
     pub fn clear_session(&self, session_id: &str) {
         self.session_cwds.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+        self.jobs.kill_session_jobs(session_id);
     }
 
     pub fn build_exec_context(&self, readonly_override: bool, cwd_opt: Option<&str>, max_chars: usize, full_output: bool) -> ExecContext {
@@ -320,6 +329,11 @@ impl McpToolRuntime {
                     }
                 }
                 SCOPE_READ
+            }
+            "lsh_meta" => {
+                let is_jobs_kill = args.get("action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("jobs"))
+                    && args.get("job_action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("kill"));
+                if is_jobs_kill { SCOPE_EXEC } else { SCOPE_READ }
             }
             _ => SCOPE_READ,
         }
@@ -399,9 +413,12 @@ impl McpToolRuntime {
                 "full": pf(CMD_BATCH.flags, "--full", None),
                 "max_chars": pf(CMD_BATCH.flags, "--max-chars", None)
             }), &[], "Run Batch DSL", !executable, executable, false, executable),
-            tool_def("lsh_meta", "Inspect lsh status, set session cwd ('cd'), view stats/archived history, or record feedback.", json!({
-                "action": { "type": "string", "enum": ["status", "cd", "stats", "history", "feedback"], "description": "Meta action (default 'status'; use 'cd' to set session working directory)" },
+            tool_def("lsh_meta", "Inspect lsh status, set session cwd ('cd'), manage background jobs ('jobs'), view stats/archived history, or record feedback.", json!({
+                "action": { "type": "string", "enum": ["status", "cd", "jobs", "stats", "history", "feedback"], "description": "Meta action (default 'status'; use 'cd' for session cwd, 'jobs' for background jobs)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
+                "job_id": { "type": "string", "description": "Background job ID (when action='jobs')" },
+                "job_action": { "type": "string", "enum": ["list", "status", "kill"], "description": "Job operation (default 'status' when job_id is given, else 'list')" },
+                "wait_sec": { "type": "integer", "description": "Long-poll wait seconds for job completion (0-30)" },
                 "days": pf(CMD_STATS.flags, "--days", Some("stats")),
                 "message": { "type": "string", "description": CMD_FEEDBACK.summary },
                 "history_action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action (when action='history', default 'list')" },
@@ -456,6 +473,8 @@ impl McpToolRuntime {
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "shell": pf(GLOBAL_FLAGS, "--shell", None),
                 "timeout": pf(GLOBAL_FLAGS, "--timeout", None),
+                "background": { "type": "boolean", "description": "Run asynchronously in background and return a job_id immediately (poll via lsh_meta action='jobs')" },
+                "wait_sec": { "type": "integer", "description": "Wait up to N seconds (0-30); if still running, detach to background and return job_id" },
                 "full": pf(GLOBAL_FLAGS, "--full", None),
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None),
                 "tail": pf(GLOBAL_FLAGS, "--tail", None),
@@ -592,6 +611,41 @@ impl McpToolRuntime {
                 let new_cwd = self.set_session_cwd(sid, a.cwd.as_deref().unwrap_or(""))?;
                 Ok((format!("@@ $ lsh cd @@\ncwd: {}\nmcp_root: {}", new_cwd.display(), self.workspace_root.display()), Some(0)))
             }
+            "jobs" => {
+                let default_ja = if a.job_id.as_deref().is_some_and(|s| !s.trim().is_empty()) { "status" } else { "list" };
+                let ja = a.job_action.as_deref().unwrap_or(default_ja).trim().to_ascii_lowercase();
+                match ja.as_str() {
+                    "list" => {
+                        let snaps = self.jobs.list(session_id);
+                        if snaps.is_empty() {
+                            return Ok(("@@ $ lsh jobs list @@\n(no background jobs)".into(), Some(0)));
+                        }
+                        let mut out = String::from("@@ $ lsh jobs list @@\n");
+                        for s in &snaps {
+                            let exit = s.exit_code.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
+                            let cmd_short = if s.command.chars().count() > 60 { format!("{}...", s.command.chars().take(57).collect::<String>()) } else { s.command.clone() };
+                            out.push_str(&format!("{}  {:<9}  {}ms  exit={}  {}\n", s.id, s.status.as_str(), s.elapsed_ms, exit, cmd_short));
+                        }
+                        Ok((out, Some(0)))
+                    }
+                    "status" => {
+                        let jid = a.job_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                            .ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "job_id is required for jobs status"))?;
+                        let snap = self.jobs.status(jid, a.wait_sec.unwrap_or(0), a.lines.unwrap_or(40) as usize)?;
+                        Ok((format_job_snapshot(&snap), snap.exit_code.or(Some(0))))
+                    }
+                    "kill" => {
+                        if ro {
+                            return Err(ApiError::new("EXEC_DENIED", "killing background jobs requires exec permission"));
+                        }
+                        let jid = a.job_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                            .ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "job_id is required for jobs kill"))?;
+                        let snap = self.jobs.kill(jid)?;
+                        Ok((format_job_snapshot(&snap), snap.exit_code.or(Some(0))))
+                    }
+                    other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported job_action '{}' (expected list|status|kill)", other))),
+                }
+            }
             "stats" => {
                 let d = a.days.unwrap_or(7);
                 Ok((run_stats(d)?.0, Some(0)))
@@ -663,6 +717,10 @@ impl McpToolRuntime {
             cwd: None, // already validated & set in ctx.opts.cwd (no double-join!)
             env: HashMap::new(), timeout_sec: a.timeout,
         };
+        if a.background || a.wait_sec.is_some() {
+            let snap = self.jobs.start(session_id.unwrap_or("default"), &ctx, &req, a.wait_sec.unwrap_or(0))?;
+            return Ok((format_job_snapshot(&snap), snap.exit_code.or(Some(0))));
+        }
         let mut raw_map = exec_shell_raw(&ctx, &req, cancel)?;
         let exit_code = raw_map.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
         let duration_ms = raw_map.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
@@ -841,4 +899,24 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn format_job_snapshot(snap: &JobSnapshot) -> String {
+    let mut out = format!("@@ $ lsh job {} ({}) @@\n", snap.id, snap.status.as_str());
+    out.push_str(&format!("job_id: {}\nstatus: {}\nelapsed_ms: {}\ncwd: {}\ncmd: {}\n",
+        snap.id, snap.status.as_str(), snap.elapsed_ms, snap.cwd.display(), snap.command));
+    if let Some(ec) = snap.exit_code {
+        out.push_str(&format!("exit_code: {}\n", ec));
+    }
+    if !snap.history_id.is_empty() {
+        out.push_str(&format!("history_id: {}\n", snap.history_id));
+    }
+    if !snap.output.is_empty() {
+        out.push_str(&snap.output);
+        if !out.ends_with('\n') { out.push('\n'); }
+    }
+    if !snap.status.is_done() {
+        out.push_str(&format!("hint: poll via lsh_meta(action=\"jobs\", job_id=\"{}\", wait_sec=10) or stop with job_action=\"kill\"\n", snap.id));
+    }
+    out
 }

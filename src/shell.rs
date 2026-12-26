@@ -44,7 +44,7 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receive
     rx
 }
 
-fn kill_process_tree(child: &mut Child) {
+pub fn kill_process_tree(child: &mut Child) {
     let pid = child.id().to_string();
     #[cfg(windows)]
     let _ = Command::new("taskkill").args(["/PID", &pid, "/T", "/F"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
@@ -117,11 +117,14 @@ pub struct ShellExecRequest {
     pub timeout_sec: Option<i64>,
 }
 
-pub fn exec_shell_raw(
-    ctx: &ExecContext,
-    req: &ShellExecRequest,
-    cancel: Option<Arc<AtomicBool>>,
-) -> Result<Map<String, Value>, ApiError> {
+pub struct SpawnedShell {
+    pub child: Child,
+    pub shell: String,
+    pub cwd: PathBuf,
+}
+
+/// Single source of truth for validating & spawning a shell subprocess (used by both sync `exec_shell_raw` and async `JobManager`).
+pub fn spawn_shell_child(ctx: &ExecContext, req: &ShellExecRequest) -> Result<SpawnedShell, ApiError> {
     ctx.check_readonly("exec")?;
     ctx.check_exec_policy(&req.command)?;
 
@@ -176,6 +179,19 @@ pub fn exec_shell_raw(
         for (k, v) in &req.env { cmd.env(k, v); }
     }
 
+    let child = cmd
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("failed to spawn shell '{}': {}", shell, e)))?;
+    Ok(SpawnedShell { child, shell, cwd })
+}
+
+pub fn exec_shell_raw(
+    ctx: &ExecContext,
+    req: &ShellExecRequest,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<Map<String, Value>, ApiError> {
+    let SpawnedShell { mut child, shell, cwd } = spawn_shell_child(ctx, req)?;
+
     let timeout_sec = req
         .timeout_sec
         .filter(|&t| t >= 0)
@@ -183,9 +199,6 @@ pub fn exec_shell_raw(
         .unwrap_or(120);
 
     let start = Instant::now();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ApiError::internal(format!("failed to spawn shell '{}': {}", shell, e)))?;
 
     let out_rx = spawn_pipe_reader(child.stdout.take());
     let err_rx = spawn_pipe_reader(child.stderr.take());

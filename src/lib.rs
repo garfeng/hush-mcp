@@ -10,6 +10,7 @@ pub mod feedback;
 pub mod fs_ops;
 pub mod history;
 pub mod init;
+pub mod jobs;
 pub mod jsfilter;
 pub mod map;
 pub mod mcp;
