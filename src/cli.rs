@@ -5,8 +5,8 @@ use crate::fs_ops::{edit_file_lines, edit_file_replace, format_write_summary, no
 use crate::init::run_init;
 use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
 use crate::shell::{
-    build_command_string, exec_builtin_command, exec_direct_chain, exec_shell_raw,
-    render_direct_chain_output, resolve_shell, ShellExecRequest,
+    build_command_string, direct_chain_to_raw_map, exec_builtin_command, exec_direct_argv,
+    exec_direct_chain, exec_shell_raw, render_direct_chain_output, resolve_shell, ShellExecRequest,
 };
 use crate::stats::{record_stat_ext, record_stat_full};
 use crate::types::{ExecContext, GlobalOptions, CLI_NAME, CLI_VERSION};
@@ -363,18 +363,27 @@ pub fn run_wrapped_shell(ctx: &ExecContext, args: &[String]) -> i32 {
     let shell = resolve_shell(&ctx.opts.shell);
     let command_text = build_command_string(args, &shell);
     let req = ShellExecRequest { command: command_text.clone(), shell: Some(shell.clone()), cwd: None, env: HashMap::new(), timeout_sec: None };
-    if shell == "direct" && !ctx.opts.json_mode {
-        let chain = match exec_direct_chain(ctx, &req, None) { Ok(c) => c, Err(e) => return ctx.fail_error(&e) };
-        let (text, summary) = render_direct_chain_output(ctx, &chain, "cli", false);
-        if !text.is_empty() {
-            print!("{}", text);
-            if !text.ends_with('\n') { println!(); }
-        } else if chain.exit_code != 0 && !summary.is_empty() {
-            eprintln!("[exit={}] {}", chain.exit_code, summary);
+    let mut data = if shell == "direct" {
+        let chain_res = if args.len() > 1 {
+            exec_direct_argv(ctx, args, false, None, &HashMap::new(), None, None)
+        } else {
+            exec_direct_chain(ctx, &req, None)
+        };
+        let chain = match chain_res { Ok(c) => c, Err(e) => return ctx.fail_error(&e) };
+        if !ctx.opts.json_mode {
+            let (text, summary) = render_direct_chain_output(ctx, &chain, "cli", false);
+            if !text.is_empty() {
+                print!("{}", text);
+                if !text.ends_with('\n') { println!(); }
+            } else if chain.exit_code != 0 && !summary.is_empty() {
+                eprintln!("[exit={}] {}", chain.exit_code, summary);
+            }
+            return chain.exit_code;
         }
-        return chain.exit_code;
-    }
-    let mut data = match exec_shell_raw(ctx, &req, None) { Ok(d) => d, Err(e) => return ctx.fail_error(&e) };
+        direct_chain_to_raw_map(&chain)
+    } else {
+        match exec_shell_raw(ctx, &req, None) { Ok(d) => d, Err(e) => return ctx.fail_error(&e) }
+    };
     let exit_code = data.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
     let duration_ms = data.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
     let processed = process_output(OutputRequest {

@@ -399,23 +399,10 @@ pub fn build_command_string(args: &[String], shell: &str) -> String {
         return args[0].clone();
     }
     if shell == "direct" {
-        return args.iter().map(|a| quote_direct_arg(a)).collect::<Vec<_>>().join(" ");
+        return format_argv_display(args);
     }
     let is_ps = matches!(shell, "pwsh" | "powershell");
     args.iter().map(|a| quote_arg(a, is_ps)).collect::<Vec<_>>().join(" ")
-}
-
-fn quote_direct_arg(arg: &str) -> String {
-    if arg.is_empty() {
-        return "\"\"".to_string();
-    }
-    let needs_quote = arg.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '"' | '\'' | '&' | '|' | ';')
-    });
-    if !needs_quote {
-        return arg.to_string();
-    }
-    format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn quote_arg(arg: &str, is_ps: bool) -> String {
@@ -1298,6 +1285,27 @@ pub fn render_direct_chain_output(
     (text, processed.summary)
 }
 
+pub fn direct_chain_to_raw_map(chain: &DirectChainResult) -> Map<String, Value> {
+    let (mut stdout, mut stderr, mut timed_out, mut canceled) = (String::new(), String::new(), false, false);
+    for st in &chain.steps {
+        stdout.push_str(&st.stdout);
+        stderr.push_str(&st.stderr);
+        timed_out = timed_out || st.timed_out;
+        canceled = canceled || st.canceled;
+    }
+    let mut map = Map::new();
+    map.insert("state".into(), json!("exited"));
+    map.insert("exit_code".into(), json!(chain.exit_code));
+    map.insert("stdout".into(), json!(stdout));
+    map.insert("stderr".into(), json!(stderr));
+    map.insert("timed_out".into(), json!(timed_out));
+    map.insert("canceled".into(), json!(canceled));
+    map.insert("duration_ms".into(), json!(chain.duration_ms));
+    map.insert("shell".into(), json!("direct"));
+    map.insert("cwd".into(), json!(chain.cwd));
+    map
+}
+
 pub fn exec_shell_raw(
     ctx: &ExecContext,
     req: &ShellExecRequest,
@@ -1306,24 +1314,7 @@ pub fn exec_shell_raw(
     let shell = resolve_shell(req.shell.as_deref().filter(|s| !s.is_empty()).unwrap_or(&ctx.opts.shell));
     if shell == "direct" {
         let chain = exec_direct_chain(ctx, req, cancel)?;
-        let (mut stdout, mut stderr, mut timed_out, mut canceled) = (String::new(), String::new(), false, false);
-        for st in &chain.steps {
-            stdout.push_str(&st.stdout);
-            stderr.push_str(&st.stderr);
-            timed_out = timed_out || st.timed_out;
-            canceled = canceled || st.canceled;
-        }
-        let mut map = Map::new();
-        map.insert("state".into(), json!("exited"));
-        map.insert("exit_code".into(), json!(chain.exit_code));
-        map.insert("stdout".into(), json!(stdout));
-        map.insert("stderr".into(), json!(stderr));
-        map.insert("timed_out".into(), json!(timed_out));
-        map.insert("canceled".into(), json!(canceled));
-        map.insert("duration_ms".into(), json!(chain.duration_ms));
-        map.insert("shell".into(), json!("direct"));
-        map.insert("cwd".into(), json!(chain.cwd));
-        return Ok(map);
+        return Ok(direct_chain_to_raw_map(&chain));
     }
 
     let SpawnedShell { child, shell, cwd } = spawn_shell_child(ctx, req)?;
