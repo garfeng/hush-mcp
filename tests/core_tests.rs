@@ -2962,5 +2962,50 @@ fn test_direct_exec_posix_builtins_pipeline_and_chain_headers() {
     assert!(label.ends_with("..."));
     assert!(!label.contains('\n'));
 
+    // 4. Redirections (> / >> / /dev/null), touch, wc, sort, uniq, and inline KEY=VAL env
+    let redir_req = ShellExecRequest {
+        command: "touch fresh.txt && echo b > list.txt && echo a >> list.txt && echo b >> list.txt && cat list.txt | sort | uniq -c && cat list.txt | wc -l && echo ignored > /dev/null".into(),
+        shell: Some("direct".into()),
+        cwd: None,
+        env: HashMap::new(),
+        timeout_sec: None,
+    };
+    let rchain = exec_direct_chain(&ctx, &redir_req, None).unwrap();
+    assert_eq!(rchain.exit_code, 0);
+    assert!(dir.join("fresh.txt").exists(), "touch should create fresh.txt");
+    assert_eq!(rchain.steps[4].stdout.trim(), "1 a\n      2 b");
+    assert_eq!(rchain.steps[5].stdout.trim(), "3");
+    assert!(rchain.steps[6].stdout.is_empty(), ">/dev/null should discard stdout");
+
+    // 4b. Inline per-stage KEY=VAL env propagation
+    let env_cmd = if cfg!(windows) {
+        "HUSH_INLINE_TEST=hello_env cmd /c echo %HUSH_INLINE_TEST%"
+    } else {
+        "HUSH_INLINE_TEST=hello_env sh -c 'echo $HUSH_INLINE_TEST'"
+    };
+    let env_req = ShellExecRequest {
+        command: env_cmd.into(),
+        shell: Some("direct".into()),
+        cwd: None,
+        env: HashMap::new(),
+        timeout_sec: None,
+    };
+    let echain = exec_direct_chain(&ctx, &env_req, None).unwrap();
+    assert_eq!(echain.exit_code, 0);
+    assert_eq!(echain.steps[0].stdout.trim(), "hello_env");
+
+    // 5. Redirection respects sandbox root
+    let mut sb_ctx = ctx.clone();
+    sb_ctx.sandbox_root = Some(dir.clone());
+    let esc_req = ShellExecRequest {
+        command: "echo x > ../escape.txt".into(),
+        shell: Some("direct".into()),
+        cwd: None,
+        env: HashMap::new(),
+        timeout_sec: None,
+    };
+    let esc_err = exec_direct_chain(&sb_ctx, &esc_req, None).unwrap_err();
+    assert_eq!(esc_err.code, "SANDBOX_VIOLATION");
+
     let _ = fs::remove_dir_all(&dir);
 }

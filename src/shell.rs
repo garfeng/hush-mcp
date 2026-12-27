@@ -51,11 +51,67 @@ pub enum ChainOp {
     Seq,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct StageSpec {
+    pub env: Vec<(String, String)>,
+    pub argv: Vec<String>,
+    pub stdout_file: Option<(String, bool)>, // (path, append)
+    pub stderr_to_stdout: bool,
+    pub stderr_discard: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct PipelineSegment {
     pub op: ChainOp,
     pub raw: String,
-    pub stages: Vec<Vec<String>>,
+    pub stages: Vec<StageSpec>,
+}
+
+fn is_env_assignment(tok: &str) -> Option<(String, String)> {
+    let (k, v) = tok.split_once('=')?;
+    if k.is_empty() { return None; }
+    let mut chars = k.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') { return None; }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') { return None; }
+    Some((k.to_string(), v.to_string()))
+}
+
+fn build_stage_spec(raw_tokens: Vec<String>) -> Result<StageSpec, ApiError> {
+    let mut spec = StageSpec::default();
+    let mut i = 0usize;
+    while i < raw_tokens.len() {
+        let tok = &raw_tokens[i];
+        if tok == "2>&1" {
+            spec.stderr_to_stdout = true;
+            i += 1;
+            continue;
+        }
+        if tok == "2>" {
+            let target = raw_tokens.get(i + 1).ok_or_else(|| ApiError::usage("redirection '2>' requires a target path"))?;
+            if target == "/dev/null" || target.eq_ignore_ascii_case("nul") {
+                spec.stderr_discard = true;
+            }
+            i += 2;
+            continue;
+        }
+        if tok == ">" || tok == ">>" {
+            let target = raw_tokens.get(i + 1).ok_or_else(|| ApiError::usage(format!("redirection '{}' requires a target path", tok)))?;
+            spec.stdout_file = Some((target.clone(), tok == ">>"));
+            i += 2;
+            continue;
+        }
+        if spec.argv.is_empty() {
+            if let Some((k, v)) = is_env_assignment(tok) {
+                spec.env.push((k, v));
+                i += 1;
+                continue;
+            }
+        }
+        spec.argv.push(tok.clone());
+        i += 1;
+    }
+    Ok(spec)
 }
 
 pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> {
@@ -66,7 +122,7 @@ pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> 
     let mut segments: Vec<PipelineSegment> = Vec::new();
     let mut cur_op = ChainOp::None;
     let mut seg_start = 0usize;
-    let mut cur_stages: Vec<Vec<String>> = Vec::new();
+    let mut cur_stages: Vec<StageSpec> = Vec::new();
     let mut cur_tokens: Vec<String> = Vec::new();
     let mut cur_tok = String::new();
     let mut in_tok = false;
@@ -77,16 +133,17 @@ pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> 
             *in_tok = false;
         }
     };
-    let flush_stage = |cur_tokens: &mut Vec<String>, cur_stages: &mut Vec<Vec<String>>| {
+    let flush_stage = |cur_tokens: &mut Vec<String>, cur_stages: &mut Vec<StageSpec>| -> Result<(), ApiError> {
         if !cur_tokens.is_empty() {
-            cur_stages.push(std::mem::take(cur_tokens));
+            cur_stages.push(build_stage_spec(std::mem::take(cur_tokens))?);
         }
+        Ok(())
     };
     let flush_seg = |seg_end: usize,
                      seg_start: &mut usize,
                      cur_op: &mut ChainOp,
                      next_op: ChainOp,
-                     cur_stages: &mut Vec<Vec<String>>,
+                     cur_stages: &mut Vec<StageSpec>,
                      segments: &mut Vec<PipelineSegment>| {
         if !cur_stages.is_empty() {
             let raw: String = chars[*seg_start..seg_end].iter().collect::<String>().trim().to_string();
@@ -141,7 +198,7 @@ pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> 
                     return Err(ApiError::usage("unclosed double quote in command"));
                 }
             }
-            '\\' if i + 1 < n && (chars[i + 1].is_whitespace() || matches!(chars[i + 1], '"' | '\'' | '&' | '|' | ';')) => {
+            '\\' if i + 1 < n && (chars[i + 1].is_whitespace() || matches!(chars[i + 1], '"' | '\'' | '&' | '|' | ';' | '>')) => {
                 in_tok = true;
                 cur_tok.push(chars[i + 1]);
                 i += 2;
@@ -150,28 +207,46 @@ pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> 
                 flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
                 i += 1;
             }
+            '2' if !in_tok && i + 3 < n && chars[i + 1] == '>' && chars[i + 2] == '&' && chars[i + 3] == '1' => {
+                cur_tokens.push("2>&1".into());
+                i += 4;
+            }
+            '2' if !in_tok && i + 1 < n && chars[i + 1] == '>' => {
+                cur_tokens.push("2>".into());
+                i += 2;
+            }
+            '>' => {
+                flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
+                if i + 1 < n && chars[i + 1] == '>' {
+                    cur_tokens.push(">>".into());
+                    i += 2;
+                } else {
+                    cur_tokens.push(">".into());
+                    i += 1;
+                }
+            }
             '&' if i + 1 < n && chars[i + 1] == '&' => {
                 flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages);
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
                 flush_seg(i, &mut seg_start, &mut cur_op, ChainOp::And, &mut cur_stages, &mut segments);
                 i += 2;
                 seg_start = i;
             }
             '|' if i + 1 < n && chars[i + 1] == '|' => {
                 flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages);
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
                 flush_seg(i, &mut seg_start, &mut cur_op, ChainOp::Or, &mut cur_stages, &mut segments);
                 i += 2;
                 seg_start = i;
             }
             '|' => {
                 flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages);
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
                 i += 1;
             }
             ';' => {
                 flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages);
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
                 flush_seg(i, &mut seg_start, &mut cur_op, ChainOp::Seq, &mut cur_stages, &mut segments);
                 i += 1;
                 seg_start = i;
@@ -184,7 +259,7 @@ pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> 
         }
     }
     flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-    flush_stage(&mut cur_tokens, &mut cur_stages);
+    flush_stage(&mut cur_tokens, &mut cur_stages)?;
     flush_seg(n, &mut seg_start, &mut cur_op, ChainOp::None, &mut cur_stages, &mut segments);
     Ok(segments)
 }
@@ -353,7 +428,7 @@ fn is_posix_builtin(prog: &str) -> bool {
     matches!(
         prog.to_ascii_lowercase().as_str(),
         "ls" | "rm" | "cp" | "mv" | "mkdir" | "cat" | "head" | "tail" | "grep" | "find"
-            | "tree" | "stat" | "which" | "echo" | "pwd"
+            | "tree" | "stat" | "which" | "echo" | "pwd" | "touch" | "wc" | "sort" | "uniq"
     )
 }
 
@@ -363,6 +438,7 @@ fn try_run_posix_builtin(
     prog: &str,
     args: &[String],
     stdin_bytes: &[u8],
+    piped_out: bool,
 ) -> Option<Result<(Vec<u8>, Vec<u8>, i32), ApiError>> {
     let lower = prog.to_ascii_lowercase();
     if !is_posix_builtin(&lower) {
@@ -404,9 +480,31 @@ fn try_run_posix_builtin(
             let paths = merge_split_path_slices(p.pos());
             let mut out = String::new();
             for path in &paths {
-                let (t, _) = read_file_lines(&bctx, path, start, end, ln)?;
-                if paths.len() > 1 { out.push_str(&format!("=== {} ===\n", path)); }
-                out.push_str(&t);
+                if piped_out {
+                    let bytes = read_text_file_bounded(&bctx.resolve_existing(path)?)?;
+                    let raw = String::from_utf8_lossy(&bytes);
+                    if start.is_none() && end.is_none() && !ln {
+                        out.push_str(&raw);
+                    } else {
+                        let s = start.unwrap_or(1).max(1);
+                        let e = end.unwrap_or(usize::MAX);
+                        for (idx, line) in raw.lines().enumerate() {
+                            let n = idx + 1;
+                            if n >= s && n <= e {
+                                if ln {
+                                    out.push_str(&format!("{}:{}\n", n, line));
+                                } else {
+                                    out.push_str(line);
+                                    out.push('\n');
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let (t, _) = read_file_lines(&bctx, path, start, end, ln)?;
+                    if paths.len() > 1 { out.push_str(&format!("=== {} ===\n", path)); }
+                    out.push_str(&t);
+                }
             }
             Ok(out)
         })(),
@@ -535,6 +633,133 @@ fn try_run_posix_builtin(
             move_path(&bctx, targets[0], targets[1])?;
             Ok(format!("moved: {} -> {}\n", targets[0], targets[1]))
         })(),
+        "touch" => (|| {
+            bctx.check_readonly("write")?;
+            let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+            if targets.is_empty() { return Err(ApiError::usage("touch requires at least one path")); }
+            for t in targets {
+                let p = bctx.resolve_path(t)?;
+                if p.exists() {
+                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) {
+                        let _ = f.set_modified(std::time::SystemTime::now());
+                    }
+                } else {
+                    std::fs::OpenOptions::new().create(true).write(true).open(&p)?;
+                }
+            }
+            Ok(String::new())
+        })(),
+        "wc" => (|| {
+            let (mut fl, mut fw, mut fc) = (false, false, false);
+            let mut files = Vec::new();
+            for a in args {
+                if a.starts_with('-') && a.len() > 1 {
+                    for ch in a[1..].chars() {
+                        match ch { 'l' => fl = true, 'w' => fw = true, 'c' => fc = true, _ => {} }
+                    }
+                } else {
+                    files.push(a.as_str());
+                }
+            }
+            let fmt_counts = |bytes: &[u8], label: Option<&str>| -> String {
+                let s = String::from_utf8_lossy(bytes);
+                let l = bytes.iter().filter(|&&b| b == b'\n').count();
+                let w = s.split_whitespace().count();
+                let c = bytes.len();
+                let mut parts = Vec::new();
+                if !fl && !fw && !fc {
+                    parts.push(l.to_string()); parts.push(w.to_string()); parts.push(c.to_string());
+                } else {
+                    if fl { parts.push(l.to_string()); }
+                    if fw { parts.push(w.to_string()); }
+                    if fc { parts.push(c.to_string()); }
+                }
+                if let Some(name) = label {
+                    format!("{} {}\n", parts.join(" "), name)
+                } else {
+                    format!("{}\n", parts.join(" "))
+                }
+            };
+            if files.is_empty() {
+                Ok(fmt_counts(stdin_bytes, None))
+            } else {
+                let mut out = String::new();
+                for f in files {
+                    let bytes = read_text_file_bounded(&bctx.resolve_existing(f)?)?;
+                    out.push_str(&fmt_counts(&bytes, Some(f)));
+                }
+                Ok(out)
+            }
+        })(),
+        "sort" => (|| {
+            let (mut rev, mut uniq, mut ci) = (false, false, false);
+            let mut files = Vec::new();
+            for a in args {
+                if a.starts_with('-') && a.len() > 1 {
+                    for ch in a[1..].chars() {
+                        match ch { 'r' => rev = true, 'u' => uniq = true, 'f' => ci = true, _ => {} }
+                    }
+                } else {
+                    files.push(a.as_str());
+                }
+            }
+            let raw = if files.is_empty() {
+                String::from_utf8_lossy(stdin_bytes).into_owned()
+            } else {
+                let mut buf = String::new();
+                for f in files {
+                    let bytes = read_text_file_bounded(&bctx.resolve_existing(f)?)?;
+                    buf.push_str(&String::from_utf8_lossy(&bytes));
+                    if !buf.ends_with('\n') && !buf.is_empty() { buf.push('\n'); }
+                }
+                buf
+            };
+            let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+            lines.sort_by(|a, b| {
+                let ord = if ci { a.to_lowercase().cmp(&b.to_lowercase()) } else { a.cmp(b) };
+                if rev { ord.reverse() } else { ord }
+            });
+            if uniq {
+                if ci { lines.dedup_by(|a, b| a.eq_ignore_ascii_case(b)); } else { lines.dedup(); }
+            }
+            if lines.is_empty() { Ok(String::new()) } else { Ok(format!("{}\n", lines.join("\n"))) }
+        })(),
+        "uniq" => (|| {
+            let (mut count, mut ci) = (false, false);
+            let mut files = Vec::new();
+            for a in args {
+                if a.starts_with('-') && a.len() > 1 {
+                    for ch in a[1..].chars() {
+                        match ch { 'c' => count = true, 'i' => ci = true, _ => {} }
+                    }
+                } else {
+                    files.push(a.as_str());
+                }
+            }
+            let raw = if files.is_empty() {
+                String::from_utf8_lossy(stdin_bytes).into_owned()
+            } else {
+                let bytes = read_text_file_bounded(&bctx.resolve_existing(files[0])?)?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            let mut out = String::new();
+            let mut prev: Option<(String, usize)> = None;
+            let emit = |out: &mut String, item: (String, usize)| {
+                if count { out.push_str(&format!("{:>7} {}\n", item.1, item.0)); }
+                else { out.push_str(&format!("{}\n", item.0)); }
+            };
+            for line in raw.lines() {
+                let same = prev.as_ref().is_some_and(|(p, _)| if ci { p.eq_ignore_ascii_case(line) } else { p == line });
+                if same {
+                    if let Some(p) = prev.as_mut() { p.1 += 1; }
+                } else {
+                    if let Some(p) = prev.take() { emit(&mut out, p); }
+                    prev = Some((line.to_string(), 1));
+                }
+            }
+            if let Some(p) = prev { emit(&mut out, p); }
+            Ok(out)
+        })(),
         _ => unreachable!(),
     };
     Some(res.map(|s| (s.into_bytes(), Vec::new(), 0)))
@@ -563,9 +788,16 @@ pub fn spawn_shell_child(ctx: &ExecContext, req: &ShellExecRequest) -> Result<Sp
 
     let (effective_shell, mut cmd) = if shell == "direct" {
         let segs = parse_command_chain(&req.command)?;
-        if segs.len() == 1 && segs[0].stages.len() == 1 && !segs[0].stages[0].is_empty() && !is_posix_builtin(&segs[0].stages[0][0]) {
+        if segs.len() == 1
+            && segs[0].stages.len() == 1
+            && !segs[0].stages[0].argv.is_empty()
+            && segs[0].stages[0].stdout_file.is_none()
+            && !is_posix_builtin(&segs[0].stages[0].argv[0])
+        {
             let stage = &segs[0].stages[0];
-            ("direct".to_string(), build_direct_command(&stage[0], &stage[1..]))
+            let mut c = build_direct_command(&stage.argv[0], &stage.argv[1..]);
+            for (k, v) in &stage.env { c.env(k, v); }
+            ("direct".to_string(), c)
         } else {
             let os_sh = resolve_os_shell();
             let c = build_shell_command(&os_sh, &req.command);
@@ -724,20 +956,12 @@ pub fn exec_direct_chain(
         let mut seg_canceled = false;
         let mut all_builtin = true;
 
-        for stage in &seg.stages {
-            if stage.is_empty() { continue; }
-            let (prog, args) = (&stage[0], &stage[1..]);
-            if let Some(res) = try_run_posix_builtin(ctx, &cwd, prog, args, &cur_stdin) {
-                match res {
-                    Ok((out_b, err_b, code)) => {
-                        cur_stdin = out_b;
-                        combined_err.extend_from_slice(&err_b);
-                        seg_exit = code;
-                    }
-                    Err(e) => {
-                        return Err(e);
-                    }
-                }
+        for (stage_idx, stage) in seg.stages.iter().enumerate() {
+            if stage.argv.is_empty() { continue; }
+            let (prog, args) = (&stage.argv[0], &stage.argv[1..]);
+            let piped_out = stage_idx + 1 < seg.stages.len() || stage.stdout_file.is_some();
+            let (mut out_b, mut err_b, code) = if let Some(res) = try_run_posix_builtin(ctx, &cwd, prog, args, &cur_stdin, piped_out) {
+                res?
             } else {
                 all_builtin = false;
                 let mut cmd = build_direct_command(prog, args);
@@ -745,17 +969,46 @@ pub fn exec_direct_chain(
                     .stdin(if cur_stdin.is_empty() { Stdio::null() } else { Stdio::piped() })
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
-                apply_env(&mut cmd, ctx, &req.env);
+                let mut merged_env = req.env.clone();
+                for (k, v) in &stage.env {
+                    merged_env.insert(k.clone(), v.clone());
+                }
+                apply_env(&mut cmd, ctx, &merged_env);
                 let child = cmd
                     .spawn()
                     .map_err(|e| ApiError::not_found(format!("failed to spawn '{}': {}", prog, e)))?;
-                let (out_b, err_b, code, to, can) = wait_child_with_limits(child, &cur_stdin, timeout_sec, cancel.clone());
-                cur_stdin = out_b;
-                combined_err.extend_from_slice(&err_b);
-                seg_exit = code;
+                let (ob, eb, c, to, can) = wait_child_with_limits(child, &cur_stdin, timeout_sec, cancel.clone());
                 seg_timed_out = seg_timed_out || to;
                 seg_canceled = seg_canceled || can;
+                (ob, eb, c)
+            };
+            if stage.stderr_discard {
+                err_b.clear();
+            } else if stage.stderr_to_stdout {
+                out_b.extend_from_slice(&err_b);
+                err_b.clear();
             }
+            if let Some((ref target, append)) = stage.stdout_file {
+                if target == "/dev/null" || target.eq_ignore_ascii_case("nul") {
+                    out_b.clear();
+                } else {
+                    ctx.check_readonly("write")?;
+                    let mut rctx = ctx.clone();
+                    rctx.opts.cwd = cwd.display().to_string();
+                    let resolved = rctx.resolve_path(target)?;
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .append(append)
+                        .truncate(!append)
+                        .open(&resolved)?;
+                    f.write_all(&out_b)?;
+                    out_b.clear();
+                }
+            }
+            cur_stdin = out_b;
+            combined_err.extend_from_slice(&err_b);
+            seg_exit = code;
             if seg_timed_out || seg_canceled {
                 break;
             }
