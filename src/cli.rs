@@ -371,14 +371,15 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     let p = CMD_GREP.parse(args)?;
     check_misplaced_global(p.pre_sep_pos(), "grep")?;
     let pos = p.pos();
-    if pos.is_empty() { return Err(ApiError::usage("usage: lsh grep [flags] <pattern> [path]")); }
+    if pos.is_empty() { return Err(ApiError::usage("usage: lsh grep [flags] <pattern> [path...]")); }
     let (explicit_c, explicit_b, explicit_a) = (p.num_opt("-C")?, p.num_opt("-B")?, p.num_opt("-A")?);
     let (before, after) = (explicit_b.unwrap_or(0), explicit_a.unwrap_or(0));
     let explicit_context = explicit_c.is_some() || explicit_b.is_some() || explicit_a.is_some();
     let local_unesc = p.has("--unescape") && !ctx.opts.unescape;
     let pattern = if local_unesc { args::unescape_unicode(&pos[0]) } else { pos[0].clone() };
+    let paths: Vec<String> = if pos.len() > 1 { pos[1..].to_vec() } else { Vec::new() };
     let gopts = GrepOptions {
-        pattern, path: pos.get(1).cloned().unwrap_or_else(|| ".".into()), glob: p.str_or("-g", "").into(),
+        pattern, path: pos.get(1).cloned().unwrap_or_else(|| ".".into()), paths, glob: p.str_or("-g", "").into(),
         kind: p.str_or("--kind", "all").into(),
         ignore_case: p.has("-i"), fixed: p.has("-F"), files_only: p.has("-l"), count_only: p.has("-c"),
         context: GrepOptions::resolve_context(explicit_c, before, after), before_context: before, after_context: after,

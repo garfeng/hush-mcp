@@ -346,7 +346,7 @@ cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy que
     ],
     examples: &["lsh find \"*.rs\" src", "lsh find handler src", "lsh find -t d -d 2 ."]);
 
-cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "lsh grep [options] <pattern> [path]",
+cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "lsh grep [flags] <pattern> [path...]",
     flags: &[
         sw!(&["-i", "--ignore-case"], "Case-insensitive search"), sw!(&["-F", "--fixed-strings"], "Literal substring search (disable regex)"),
         sw!(&["-l", "--files-with-matches"], "Print matching file paths only"), sw!(&["-c", "--count"], "Print match count per matching file"),
@@ -360,7 +360,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)", &["--max-depth"]),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern").surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh grep \"fn main\" src", "lsh grep --kind fn compute src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
+    examples: &["lsh grep \"fn main\" src tests", "lsh grep --kind fn compute src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
     notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
 
 cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "lsh cat [options] <file[:start-end]> [...]",

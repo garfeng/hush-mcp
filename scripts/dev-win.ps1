@@ -62,17 +62,21 @@ try {
         try {
             Write-Host "Running Windows tests (http full)..."
             $bins = Invoke-CargoTestBuild @()
+            $failedExit = 0
             foreach ($b in $bins) {
                 & $b
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0 -and $failedExit -eq 0) { $failedExit = $LASTEXITCODE }
             }
+            if ($failedExit -ne 0) { exit $failedExit }
 
             Write-Host "Running Windows tests (stdio local)..."
             $bins2 = Invoke-CargoTestBuild @("--no-default-features")
+            $failedExit = 0
             foreach ($b in $bins2) {
                 & $b
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                if ($LASTEXITCODE -ne 0 -and $failedExit -eq 0) { $failedExit = $LASTEXITCODE }
             }
+            if ($failedExit -ne 0) { exit $failedExit }
         } finally {
             if ($null -eq $prevStatsFile) { Remove-Item Env:LSH_STATS_FILE -ErrorAction SilentlyContinue }
             else { $env:LSH_STATS_FILE = $prevStatsFile }

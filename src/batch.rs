@@ -257,7 +257,7 @@ fn run_single_step(ctx: &ExecContext, idx: usize, op: &str, s: BatchStep, cancel
         "find" => find_files(ctx, &s.path, &s.pattern, &s.query, &s.kind, s.depth, s.limit).map(|(t, _)| (format!("find {} {}", s.pattern, s.query).trim().into(), t)),
         "grep" => {
             let gopts = GrepOptions {
-                pattern: s.pattern.clone(), path: disp_path.into(), glob: s.glob.clone(),
+                pattern: s.pattern.clone(), path: disp_path.into(), paths: s.paths.clone(), glob: s.glob.clone(),
                 kind: if s.kind.is_empty() { "all".into() } else { s.kind.clone() },
                 ignore_case: s.ignore_case, fixed: s.fixed,
                 context: GrepOptions::resolve_context(s.context, s.before_context, s.after_context),

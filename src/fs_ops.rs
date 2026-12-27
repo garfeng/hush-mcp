@@ -243,7 +243,7 @@ fn fuzzy_path_score(rel: &str, name: &str, q: &str, q_chars: &[char], tokens: &[
 }
 
 pub struct GrepOptions {
-    pub pattern: String, pub path: String, pub glob: String,
+    pub pattern: String, pub path: String, pub paths: Vec<String>, pub glob: String,
     pub kind: String,
     pub ignore_case: bool, pub fixed: bool,
     pub context: usize, pub before_context: usize, pub after_context: usize,
@@ -253,7 +253,7 @@ pub struct GrepOptions {
 impl Default for GrepOptions {
     fn default() -> Self {
         Self {
-            pattern: String::new(), path: ".".into(), glob: String::new(),
+            pattern: String::new(), path: ".".into(), paths: Vec::new(), glob: String::new(),
             kind: "all".into(),
             ignore_case: false, fixed: false,
             context: 1, before_context: 0, after_context: 0,
@@ -505,7 +505,21 @@ fn classify_file_chunks(
 
 pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Value), ApiError> {
     if opts.pattern.is_empty() { return Err(ApiError::usage("grep requires a search pattern")); }
-    let root = ctx.resolve_existing(&opts.path)?;
+    let raw_paths: Vec<&str> = if !opts.paths.is_empty() {
+        opts.paths.iter().map(|s| s.as_str()).filter(|s| !s.trim().is_empty()).collect()
+    } else {
+        vec![opts.path.as_str()]
+    };
+    let raw_paths = if raw_paths.is_empty() { vec!["."] } else { raw_paths };
+    let mut roots = Vec::with_capacity(raw_paths.len());
+    let mut seen_roots = HashSet::new();
+    for raw in raw_paths {
+        let resolved = ctx.resolve_existing(raw)?;
+        let key = resolve_real_path(&resolved);
+        if seen_roots.insert(key) {
+            roots.push(resolved);
+        }
+    }
     let (before_ctx, after_ctx) = (opts.before_context.max(opts.context), opts.after_context.max(opts.context));
     let (base_cwd, canon_sb) = (ctx.effective_cwd(), ctx.sandbox_root.as_deref().map(resolve_real_path));
     let matcher = LineMatcher::new(&opts.pattern, opts.ignore_case, opts.fixed);
@@ -518,9 +532,12 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
 
     let (mut text, mut results, mut matched_files_set, mut truncated) = (String::new(), Vec::new(), HashSet::new(), false);
     let mut matched_files: Vec<MatchedGrepFile> = Vec::new();
+    let mut seen_files = HashSet::new();
 
     let mut scan_file = |file: &Path, is_symlink: bool| -> bool {
         if !entry_within_sandbox(canon_sb.as_deref(), file, is_symlink) { return false; }
+        let file_key = resolve_real_path(file);
+        if !seen_files.insert(file_key) { return false; }
         let rel = rel_display(&base_cwd, file);
         if let Some(g) = &compiled_glob {
             let fname = file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
@@ -564,14 +581,20 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
 
     let effective_depth = clamp_walk_depth(opts.max_depth, DEFAULT_WALK_DEPTH);
     let (mut scanned_files, mut scan_capped) = (0usize, false);
-    if root.is_file() { scan_file(&root, false); } else {
-        for e in WalkDir::new(&root).max_depth(effective_depth).sort_by_file_name().into_iter()
-            .filter_entry(|e| !(e.depth() > 0 && e.file_type().is_dir() && is_ignored_dir_name(&e.file_name().to_string_lossy())))
-            .flatten().filter(|e| e.file_type().is_file())
-        {
+    'root_loop: for root in &roots {
+        if root.is_file() {
             scanned_files += 1;
-            if scanned_files > MAX_GREP_FILES_SCANNED { scan_capped = true; break; }
-            if scan_file(e.path(), e.file_type().is_symlink()) { break; }
+            if scanned_files > MAX_GREP_FILES_SCANNED { scan_capped = true; break 'root_loop; }
+            if scan_file(root, false) { break 'root_loop; }
+        } else {
+            for e in WalkDir::new(root).max_depth(effective_depth).sort_by_file_name().into_iter()
+                .filter_entry(|e| !(e.depth() > 0 && e.file_type().is_dir() && is_ignored_dir_name(&e.file_name().to_string_lossy())))
+                .flatten().filter(|e| e.file_type().is_file())
+            {
+                scanned_files += 1;
+                if scanned_files > MAX_GREP_FILES_SCANNED { scan_capped = true; break 'root_loop; }
+                if scan_file(e.path(), e.file_type().is_symlink()) { break 'root_loop; }
+            }
         }
     }
 
@@ -643,6 +666,13 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                     display_kind, avail_desc
                 ));
             }
+        }
+    }
+
+    if results.is_empty() {
+        text.push_str("(0 matches)\n");
+        if !opts.fixed && opts.pattern.contains("\\|") {
+            text.push_str("[hint: lsh grep uses ERE regex — use '|' instead of '\\|' for alternation]\n");
         }
     }
 
@@ -982,12 +1012,114 @@ fn contains_smart_quotes(s: &str) -> bool {
     s.chars().any(|c| matches!(c, '\u{201C}' | '\u{201D}' | '\u{2018}' | '\u{2019}' | '\u{201E}' | '\u{201A}'))
 }
 
+fn is_low_signal_anchor(trimmed_lower: &str) -> bool {
+    if !trimmed_lower.chars().any(|c| c.is_alphanumeric()) {
+        return true;
+    }
+    if trimmed_lower.len() <= 3 {
+        return true;
+    }
+    matches!(
+        trimmed_lower,
+        "#[test]" | "#[cfg(test)]" | "else {" | "} else {" | "return;" | "break;" | "continue;" | "ok(())"
+    )
+}
+
 fn find_nearby_context(orig: &str, needle: &str) -> Vec<Value> {
-    let first_tok = needle.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_lowercase();
-    if first_tok.is_empty() { return Vec::new(); }
-    let (lines, probe): (Vec<&str>, String) = (orig.lines().collect(), first_tok.chars().take(24).collect());
-    let Some(c) = lines.iter().position(|l| l.to_lowercase().contains(&probe)) else { return Vec::new() };
-    (c.saturating_sub(3)..(c + 4).min(lines.len())).map(|i| json!({ "line_number": i + 1, "text": lines[i] })).collect()
+    let orig_lines: Vec<&str> = orig.lines().collect();
+    if orig_lines.is_empty() { return Vec::new(); }
+    let orig_norm: Vec<String> = orig_lines.iter().map(|l| l.trim().to_lowercase()).collect();
+    let orig_keys: Vec<String> = orig_norm.iter().map(|l| l.chars().take(64).collect()).collect();
+
+    struct Cand {
+        offset: usize,
+        key: String,
+        probe: String,
+        low_signal: bool,
+        hits: Vec<usize>,
+    }
+
+    let mut cands: Vec<Cand> = Vec::new();
+    for (offset, raw) in needle.lines().enumerate() {
+        let trimmed = raw.trim().to_lowercase();
+        if trimmed.is_empty() { continue; }
+        let key: String = trimmed.chars().take(64).collect();
+        let probe: String = trimmed.chars().take(24).collect();
+        let low_signal = is_low_signal_anchor(&trimmed);
+        let hits: Vec<usize> = orig_keys.iter().enumerate()
+            .filter_map(|(idx, k)| (k == &key).then_some(idx))
+            .collect();
+        cands.push(Cand { offset, key, probe, low_signal, hits });
+    }
+    if cands.is_empty() { return Vec::new(); }
+
+    let score_window = |anchor_line: usize, anchor_offset: usize| -> usize {
+        let base = anchor_line as isize - anchor_offset as isize;
+        let mut score = 0usize;
+        for c in &cands {
+            let target = base + c.offset as isize;
+            if target >= 0 && (target as usize) < orig_keys.len() {
+                let ti = target as usize;
+                if orig_keys[ti] == c.key {
+                    score += 3;
+                    continue;
+                }
+                if !c.probe.is_empty() && orig_norm[ti].contains(&c.probe) {
+                    score += 2;
+                    continue;
+                }
+            }
+            for delta in [-1isize, 1isize] {
+                let nb = target + delta;
+                if nb >= 0 && (nb as usize) < orig_keys.len() && orig_keys[nb as usize] == c.key {
+                    score += 1;
+                    break;
+                }
+            }
+        }
+        score
+    };
+
+    let pick_best_hit = |hits: &[usize], offset: usize| -> Option<usize> {
+        hits.iter().take(20)
+            .copied()
+            .max_by(|&a, &b| score_window(a, offset).cmp(&score_window(b, offset)).then_with(|| b.cmp(&a)))
+    };
+
+    // Tier 1: exact trimmed match on non-low-signal lines (rarest first, tie-break longest)
+    let best_strong_exact = cands.iter()
+        .filter(|c| !c.low_signal && !c.hits.is_empty())
+        .min_by(|a, b| a.hits.len().cmp(&b.hits.len()).then_with(|| b.key.len().cmp(&a.key.len())));
+
+    let best_center = if let Some(anchor) = best_strong_exact {
+        pick_best_hit(&anchor.hits, anchor.offset)
+    } else {
+        // Tier 2: substring (first 24 chars) match on non-low-signal lines (rarest first, tie-break longest)
+        let strong_sub = cands.iter()
+            .filter(|c| !c.low_signal && !c.probe.is_empty())
+            .filter_map(|c| {
+                let sub_hits: Vec<usize> = orig_norm.iter().enumerate()
+                    .filter_map(|(idx, l)| l.contains(&c.probe).then_some(idx))
+                    .collect();
+                (!sub_hits.is_empty()).then_some((c, sub_hits))
+            })
+            .min_by(|(a, ha), (b, hb)| ha.len().cmp(&hb.len()).then_with(|| b.key.len().cmp(&a.key.len())));
+
+        if let Some((anchor, sub_hits)) = strong_sub {
+            pick_best_hit(&sub_hits, anchor.offset)
+        } else {
+            // Tier 3: fallback to low-signal exact matches (e.g. needle only has boilerplate lines)
+            let best_low = cands.iter()
+                .filter(|c| !c.hits.is_empty())
+                .min_by(|a, b| a.hits.len().cmp(&b.hits.len()).then_with(|| b.key.len().cmp(&a.key.len())));
+            best_low.and_then(|anchor| pick_best_hit(&anchor.hits, anchor.offset))
+        }
+    };
+
+    let Some(c) = best_center else { return Vec::new() };
+    (c.saturating_sub(3)..(c + 4).min(orig_lines.len()))
+        .map(|i| json!({ "line_number": i + 1, "text": orig_lines[i] }))
+        .collect()
 }
 
 pub fn edit_file_lines(

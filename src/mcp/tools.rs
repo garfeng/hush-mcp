@@ -66,6 +66,7 @@ struct ExploreArgs {
     action: Option<String>,
     #[serde(alias = "file_path", alias = "file", alias = "dir")]
     path: Option<String>,
+    paths: Option<Vec<String>>,
     cwd: Option<String>,
     pattern: Option<String>,
     query: Option<String>,
@@ -414,6 +415,7 @@ impl McpToolRuntime {
             tool_def("lsh_explore", &explore_desc, json!({
                 "action": { "type": "string", "enum": ["ctx", "grep", "find", "cat", "head", "tail", "ls", "tree", "map", "stat"], "description": "Explore action (default 'ctx')" },
                 "path": { "type": "string", "description": "File or directory path within workspace root (default '.')" },
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Multiple file or directory paths to search (overrides 'path' when non-empty) [grep]" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "pattern": { "type": "string", "description": "Search regex/literal (grep) or filename glob/substring (find)" },
                 "query": pf(CMD_FIND.flags, "--fuzzy", Some("find")),
@@ -610,8 +612,9 @@ impl McpToolRuntime {
                 let pat = a.pattern.as_deref().unwrap_or("");
                 let (before, after) = (a.before_context.unwrap_or(0), a.after_context.unwrap_or(0));
                 let explicit_context = a.context.is_some() || a.before_context.is_some() || a.after_context.is_some();
+                let paths: Vec<String> = a.paths.unwrap_or_default().into_iter().filter(|s| !s.trim().is_empty()).collect();
                 let gopts = GrepOptions {
-                    pattern: pat.into(), path: path.into(), glob: a.glob.unwrap_or_default(),
+                    pattern: pat.into(), path: path.into(), paths, glob: a.glob.unwrap_or_default(),
                     kind: a.kind.unwrap_or_else(|| "all".into()),
                     ignore_case: a.ignore_case, fixed: a.fixed,
                     context: GrepOptions::resolve_context(a.context, before, after),

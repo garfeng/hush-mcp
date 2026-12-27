@@ -10,6 +10,7 @@ use std::collections::HashMap;
 pub struct BatchStep {
     pub op: String,
     pub path: String,
+    pub paths: Vec<String>,
     pub pattern: String,
     pub query: String,
     pub glob: String,
@@ -183,7 +184,10 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
             let pos = p.pos();
             if pos.is_empty() { return Err(ApiError::usage("@grep requires a pattern")); }
             s.pattern = pos[0].clone();
-            if pos.len() >= 2 { s.path = pos[1].clone(); }
+            if pos.len() >= 2 {
+                s.path = pos[1].clone();
+                s.paths = pos[1..].to_vec();
+            }
         }
         "cat" => {
             let p = CMD_CAT.parse(&tokens)?;

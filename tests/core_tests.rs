@@ -2639,3 +2639,91 @@ fn test_powershell_filter_preserves_cargo_compile_diagnostics() {
     assert!(res.text.contains("--> src/main.rs:12:5"), "missing --> location:\n{}", res.text);
     assert!(res.text.contains("FAILED"), "missing FAILED:\n{}", res.text);
 }
+
+#[test]
+fn test_grep_multi_path_dedup_and_zero_match_hints() {
+    let dir = temp_dir("grep_multi_zero");
+    fs::create_dir_all(dir.join("dir1")).unwrap();
+    fs::create_dir_all(dir.join("dir2")).unwrap();
+    fs::create_dir_all(dir.join("dir3")).unwrap();
+    fs::write(dir.join("dir1/a.rs"), "pub fn multi_needle() -> i32 { 1 }\n").unwrap();
+    fs::write(dir.join("dir2/b.rs"), "fn call_it() { let _ = multi_needle(); }\n").unwrap();
+    fs::write(dir.join("dir3/c.rs"), "fn other() { let _ = multi_needle(); }\n").unwrap();
+
+    let ctx = ctx_for(&dir);
+
+    // 1. Multi-path grep with duplicate dir & overlapping file path -> hits dir1 & dir2 once each, skips dir3
+    let mut gopts = GrepOptions::default();
+    gopts.pattern = "multi_needle".into();
+    gopts.paths = vec!["dir1".into(), "dir2".into(), "dir1/a.rs".into(), "dir1".into()];
+    gopts.explicit_context = true;
+    gopts.context = 0;
+    let (out, val) = grep_search(&ctx, &gopts).unwrap();
+    assert_eq!(val["count"], 2, "expected 2 deduplicated matches, got:\n{}", out);
+    assert!(out.contains("dir1/a.rs") || out.contains("dir1\\a.rs"), "missing dir1/a.rs:\n{}", out);
+    assert!(out.contains("dir2/b.rs") || out.contains("dir2\\b.rs"), "missing dir2/b.rs:\n{}", out);
+    assert!(!out.contains("c.rs"), "must not scan dir3:\n{}", out);
+
+    // 2. Zero match without \| -> explicit (0 matches), no ERE hint
+    let mut zopts = GrepOptions::default();
+    zopts.pattern = "definitely_absent_token".into();
+    zopts.paths = vec!["dir1".into(), "dir2".into()];
+    let (zout, zval) = grep_search(&ctx, &zopts).unwrap();
+    assert_eq!(zval["count"], 0);
+    assert!(zout.contains("(0 matches)"), "expected (0 matches), got: {:?}", zout);
+    assert!(!zout.contains("ERE regex"), "unexpected ERE hint: {:?}", zout);
+
+    // 3. Zero match with BRE \| in regex mode -> (0 matches) + ERE hint
+    let mut bre_opts = GrepOptions::default();
+    bre_opts.pattern = "foo\\|bar".into();
+    bre_opts.paths = vec!["dir1".into()];
+    let (bre_out, bre_val) = grep_search(&ctx, &bre_opts).unwrap();
+    assert_eq!(bre_val["count"], 0);
+    assert!(bre_out.contains("(0 matches)"), "got: {:?}", bre_out);
+    assert!(
+        bre_out.contains("[hint: lsh grep uses ERE regex — use '|' instead of '\\|' for alternation]"),
+        "expected BRE \\| hint, got: {:?}",
+        bre_out
+    );
+
+    // 4. Zero match with \| in fixed literal mode (-F) -> no ERE hint
+    let mut fixed_opts = GrepOptions::default();
+    fixed_opts.pattern = "foo\\|bar".into();
+    fixed_opts.fixed = true;
+    fixed_opts.paths = vec!["dir1".into()];
+    let (fixed_out, fixed_val) = grep_search(&ctx, &fixed_opts).unwrap();
+    assert_eq!(fixed_val["count"], 0);
+    assert!(fixed_out.contains("(0 matches)"), "got: {:?}", fixed_out);
+    assert!(!fixed_out.contains("ERE regex"), "fixed mode must not emit ERE hint: {:?}", fixed_out);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_edit_nearby_context_smart_anchor_skips_frequent_header() {
+    use lsh::error::format_edit_nearby_context;
+
+    let dir = temp_dir("edit_smart_anchor");
+    let mut src = String::new();
+    for i in 0..12 {
+        src.push_str(&format!("#[test]\nfn test_early_{}() {{\n    assert_eq!({}, {});\n}}\n\n", i, i, i));
+    }
+    src.push_str("#[test]\nfn test_target_func() {\n    let actual = compute(42);\n    assert_eq!(actual, 42);\n}\n");
+    fs::write(dir.join("suite.rs"), &src).unwrap();
+
+    let ctx = ctx_for(&dir);
+    let old_text = "#[test]\nfn test_target_func() {\n    let actual = compute(999);\n    assert_eq!(actual, 999);\n}";
+    let err = edit_file_replace(&ctx, "suite.rs", old_text, "// replaced", false, None, false, false).unwrap_err();
+    assert_eq!(err.code, "NOT_FOUND");
+    let formatted = format_edit_nearby_context(&err);
+    assert!(formatted.contains("test_target_func"), "expected anchor near test_target_func, got:\n{}", formatted);
+    assert!(!formatted.contains("test_early_0"), "must not anchor to first #[test], got:\n{}", formatted);
+
+    // Fallback: no exact trimmed line match, but longest line shares 24-char prefix
+    let old_fuzzy = "#[test]\nfn test_target_func_with_typo() {\n    let actual = compute(42); // extra comment\n}";
+    let err2 = edit_file_replace(&ctx, "suite.rs", old_fuzzy, "// replaced", false, None, false, false).unwrap_err();
+    let formatted2 = format_edit_nearby_context(&err2);
+    assert!(formatted2.contains("compute(42)"), "expected fallback anchor near compute(42), got:\n{}", formatted2);
+
+    let _ = fs::remove_dir_all(&dir);
+}

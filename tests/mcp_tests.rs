@@ -1555,3 +1555,142 @@ fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
+    let dir = temp_dir("mcp_grep_edit_ux");
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("tests")).unwrap();
+    fs::create_dir_all(dir.join("ignored")).unwrap();
+    fs::write(dir.join("src/lib.rs"), "pub fn shared_sym() -> usize { 1 }\n").unwrap();
+    fs::write(dir.join("tests/t.rs"), "fn check() { assert_eq!(shared_sym(), 1); }\n").unwrap();
+    fs::write(dir.join("ignored/z.rs"), "fn skip() { let _ = shared_sym(); }\n").unwrap();
+
+    let mut suite = String::new();
+    for i in 0..10 {
+        suite.push_str(&format!("#[test]\nfn test_first_{}() {{\n    assert!(true);\n}}\n\n", i));
+    }
+    suite.push_str("#[test]\nfn test_target_mcp() {\n    let v = 123;\n    assert_eq!(v, 123);\n}\n");
+    fs::write(dir.join("tests/suite.rs"), &suite).unwrap();
+
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
+    );
+
+    // 1. lsh_batch @grep with multiple paths hits both src and tests, skips ignored
+    let batch_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 301, "method": "tools/call",
+            "params": {
+                "name": "lsh_batch",
+                "arguments": { "steps": ["@grep -C 0 \"shared_sym\" src tests"] }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(batch_res["result"]["isError"], json!(false));
+    let batch_txt = batch_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(batch_txt.contains("lib.rs"), "missing src/lib.rs:\n{}", batch_txt);
+    assert!(batch_txt.contains("t.rs"), "missing tests/t.rs:\n{}", batch_txt);
+    assert!(!batch_txt.contains("z.rs"), "must not scan ignored/z.rs:\n{}", batch_txt);
+
+    // 2. lsh_explore(action="grep", paths=[...]) hits both and deduplicates
+    let exp_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 302, "method": "tools/call",
+            "params": {
+                "name": "lsh_explore",
+                "arguments": {
+                    "action": "grep",
+                    "pattern": "shared_sym",
+                    "paths": ["src", "tests", "src"],
+                    "context": 0
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(exp_res["result"]["isError"], json!(false));
+    let exp_txt = exp_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(exp_txt.contains("lib.rs"), "missing lib.rs:\n{}", exp_txt);
+    assert!(exp_txt.contains("t.rs"), "missing t.rs:\n{}", exp_txt);
+    assert_eq!(exp_txt.matches("pub fn shared_sym").count(), 1, "duplicate match:\n{}", exp_txt);
+
+    // 3. lsh_explore(action="grep") zero match with \| emits (0 matches) + ERE hint
+    let hint_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 303, "method": "tools/call",
+            "params": {
+                "name": "lsh_explore",
+                "arguments": {
+                    "action": "grep",
+                    "pattern": "foo\\|bar",
+                    "paths": ["src", "tests"]
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(hint_res["result"]["isError"], json!(false));
+    let hint_txt = hint_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(hint_txt.contains("(0 matches)"), "got: {:?}", hint_txt);
+    assert!(hint_txt.contains("use '|' instead of '\\|'"), "got: {:?}", hint_txt);
+
+    // 4. lsh_explore(action="grep", fixed=true) zero match with \| does not emit ERE hint
+    let fixed_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 304, "method": "tools/call",
+            "params": {
+                "name": "lsh_explore",
+                "arguments": {
+                    "action": "grep",
+                    "pattern": "foo\\|bar",
+                    "fixed": true,
+                    "paths": ["src", "tests"]
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(fixed_res["result"]["isError"], json!(false));
+    let fixed_txt = fixed_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(fixed_txt.contains("(0 matches)"), "got: {:?}", fixed_txt);
+    assert!(!fixed_txt.contains("ERE regex"), "fixed mode must not emit ERE hint: {:?}", fixed_txt);
+
+    // 5. lsh_edit mismatch with frequent #[test] header anchors to test_target_mcp
+    let edit_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 305, "method": "tools/call",
+            "params": {
+                "name": "lsh_edit",
+                "arguments": {
+                    "path": "tests/suite.rs",
+                    "old_text": "#[test]\nfn test_target_mcp() {\n    let v = 999;\n}",
+                    "new_text": "// noop"
+                }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(edit_res["result"]["isError"], json!(true));
+    let edit_txt = edit_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(edit_txt.contains("test_target_mcp"), "expected smart anchor near test_target_mcp:\n{}", edit_txt);
+    assert!(!edit_txt.contains("test_first_0"), "must not anchor to test_first_0:\n{}", edit_txt);
+
+    let _ = fs::remove_dir_all(&dir);
+}
