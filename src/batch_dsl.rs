@@ -98,12 +98,12 @@ fn has_unquoted_shell_meta(s: &str) -> bool {
     false
 }
 
-/// If a bare line is a simple `lsh <builtin> ...` (no shell metacharacters or global flags),
+/// If a bare line is a simple `hush <builtin> ...` (no shell metacharacters or global flags),
 /// normalize it into `@<builtin> ...` so it runs on the in-process fast-path instead of spawning a shell.
-fn try_rewrite_lsh_builtin(trimmed: &str) -> Option<String> {
+fn try_rewrite_hush_builtin(trimmed: &str) -> Option<String> {
     if has_unquoted_shell_meta(trimmed) { return None; }
     let (first, rest) = trimmed.find(char::is_whitespace).map(|i| (&trimmed[..i], trimmed[i..].trim_start()))?;
-    if !first.eq_ignore_ascii_case("lsh") && !first.eq_ignore_ascii_case("lsh.exe") { return None; }
+    if !first.eq_ignore_ascii_case("hush") && !first.eq_ignore_ascii_case("hush.exe") { return None; }
     let (sub, tail) = rest.find(char::is_whitespace).map(|i| (&rest[..i], rest[i..].trim())).unwrap_or((rest, ""));
     let sub_l = sub.to_ascii_lowercase();
     if matches!(sub_l.as_str(), "ctx" | "map" | "tree" | "ls" | "find" | "grep" | "cat" | "head" | "tail" | "stat" | "which" | "sysinfo" | "history") {
@@ -116,7 +116,7 @@ fn try_rewrite_lsh_builtin(trimmed: &str) -> Option<String> {
 pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
     let trimmed = line.trim();
     if !trimmed.starts_with('@') {
-        if let Some(rewritten) = try_rewrite_lsh_builtin(trimmed) {
+        if let Some(rewritten) = try_rewrite_hush_builtin(trimmed) {
             return parse_dsl_line(&rewritten);
         }
         return Ok(BatchStep { op: "run".into(), cmd: Some(serde_json::Value::String(trimmed.into())), ..Default::default() });

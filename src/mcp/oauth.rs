@@ -175,7 +175,7 @@ impl McpOAuthServer {
         }
         if !self.handshake.is_open() {
             self.audit.log(McpAuditEvent { event: "oauth_register_denied_window_closed".into(), denied_reason: "pairing window is closed".into(), ..Default::default() });
-            return Err(oauth_err(403, "access_denied", "pairing window is closed; run 'wait handshake' in the lsh mcp terminal first"));
+            return Err(oauth_err(403, "access_denied", "pairing window is closed; run 'wait handshake' in the hush mcp terminal first"));
         }
         let redirect_uris: Vec<String> = req.get("redirect_uris").and_then(|v| v.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
@@ -201,7 +201,7 @@ impl McpOAuthServer {
         if self.is_external_oidc() { return Err((400, "external OIDC mode does not serve /oauth/authorize".into())); }
         if !self.handshake.is_open() {
             self.audit.log(McpAuditEvent { event: "oauth_authorize_denied_window_closed".into(), denied_reason: "pairing window is closed".into(), ..Default::default() });
-            return Err((403, "Pairing window is closed. Run 'wait handshake' in the lsh mcp terminal first.".into()));
+            return Err((403, "Pairing window is closed. Run 'wait handshake' in the hush mcp terminal first.".into()));
         }
         let (client_id, redirect_uri, response_type, code_challenge, method) = (
             get_trimmed(params, "client_id"), get_trimmed(params, "redirect_uri"), get_trimmed(params, "response_type"),
@@ -228,9 +228,9 @@ impl McpOAuthServer {
 
     fn render_consent_html(&self, client_name: &str, client_id: &str, redirect_uri: &str, requested_scopes: &[String], csrf: &str, error_msg: Option<&str>) -> String {
         let banner = if self.handshake.is_open() {
-            "<p class=\"open\">Pairing window is OPEN. Enter the one-time Handshake Key shown in your lsh terminal.</p>"
+            "<p class=\"open\">Pairing window is OPEN. Enter the one-time Handshake Key shown in your hush terminal.</p>"
         } else {
-            "<p class=\"closed\">Pairing window is CLOSED. Run <code>wait handshake</code> in the lsh mcp terminal first.</p>"
+            "<p class=\"closed\">Pairing window is CLOSED. Run <code>wait handshake</code> in the hush mcp terminal first.</p>"
         };
         let error_html = error_msg.map(|m| format!("<p class=\"error\"><strong>Error:</strong> {}</p>", html_escape(m))).unwrap_or_default();
         const SCOPE_META: &[(&str, &str, &str)] = &[
@@ -245,7 +245,7 @@ impl McpOAuthServer {
             }
         }
         format!(
-            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Authorize lsh MCP Client</title><style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:40px auto;padding:0 16px}}.open{{color:#137333}}.closed,.error{{color:#b3261e}}.cb{{display:block;margin:6px 0}}input[type=text]{{width:100%;padding:8px;font-size:16px;margin:8px 0;box-sizing:border-box}}button{{padding:10px 18px;font-size:15px;margin-right:8px}}fieldset{{border:1px solid #ccc;padding:10px 14px;margin:12px 0}}</style></head><body><h1>Authorize MCP Client</h1><p>Client: <strong>{name}</strong> (<code>{cid}</code>)</p><p>Redirect URI: <code>{redir}</code></p><p>Workspace root: <code>{root}</code></p><p>Requested scopes: <code>{scope}</code></p>{banner}{error_html}<form method="POST" action="/oauth/authorize"><input type="hidden" name="csrf_token" value="{csrf}"><input type="hidden" name="scope_form" value="1"><fieldset><legend>Granted scopes (uncheck to restrict)</legend>{scope_boxes}</fieldset><label>Handshake Key:<input type="text" name="handshake_key" placeholder="XXXX-XXXX-XXXX" required autocomplete="off"></label><button type="submit" name="decision" value="approve">Approve</button><button type="submit" name="decision" value="deny">Deny</button></form></body></html>"#,
+            r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Authorize hush MCP Client</title><style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:40px auto;padding:0 16px}}.open{{color:#137333}}.closed,.error{{color:#b3261e}}.cb{{display:block;margin:6px 0}}input[type=text]{{width:100%;padding:8px;font-size:16px;margin:8px 0;box-sizing:border-box}}button{{padding:10px 18px;font-size:15px;margin-right:8px}}fieldset{{border:1px solid #ccc;padding:10px 14px;margin:12px 0}}</style></head><body><h1>Authorize MCP Client</h1><p>Client: <strong>{name}</strong> (<code>{cid}</code>)</p><p>Redirect URI: <code>{redir}</code></p><p>Workspace root: <code>{root}</code></p><p>Requested scopes: <code>{scope}</code></p>{banner}{error_html}<form method="POST" action="/oauth/authorize"><input type="hidden" name="csrf_token" value="{csrf}"><input type="hidden" name="scope_form" value="1"><fieldset><legend>Granted scopes (uncheck to restrict)</legend>{scope_boxes}</fieldset><label>Handshake Key:<input type="text" name="handshake_key" placeholder="XXXX-XXXX-XXXX" required autocomplete="off"></label><button type="submit" name="decision" value="approve">Approve</button><button type="submit" name="decision" value="deny">Deny</button></form></body></html>"#,
             name = html_escape(client_name), cid = html_escape(client_id), redir = html_escape(redirect_uri),
             root = html_escape(&self.workspace_root), scope = html_escape(&requested_scopes.join(" ")),
             csrf = html_escape(csrf),
@@ -348,7 +348,7 @@ impl McpOAuthServer {
             return Err(oauth_err(400, "invalid_grant", "PKCE S256 verification failed"));
         }
         if self.store.is_revoked(client_id) { return Err(oauth_err(401, "invalid_client", "client is revoked")); }
-        let refresh = format!("lsh_rt_{}", random_token_hex(32));
+        let refresh = format!("hush_rt_{}", random_token_hex(32));
         self.audit.register_secret(&refresh);
         self.store.add_refresh_token(client_id, &refresh).map_err(|e| oauth_err(500, "server_error", e.message))?;
         self.issue_token_response(client_id, &pending.scopes, &pending.resource, refresh, "oauth_token_issued", "grant=authorization_code", client_ip)
@@ -361,7 +361,7 @@ impl McpOAuthServer {
         }
         if self.store.is_revoked(client_id) { return Err(oauth_err(401, "invalid_grant", "client has been revoked")); }
         let cli = self.store.get_client(client_id).ok_or_else(|| oauth_err(401, "invalid_grant", "unknown client"))?;
-        let new_refresh = format!("lsh_rt_{}", random_token_hex(32));
+        let new_refresh = format!("hush_rt_{}", random_token_hex(32));
         self.audit.register_secret(&new_refresh);
         let rotated = self.store.rotate_refresh_token(client_id, refresh_token, &new_refresh).map_err(|e| oauth_err(500, "server_error", e.message))?;
         if !rotated {

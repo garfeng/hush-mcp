@@ -37,7 +37,7 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
 
     if ctx.sandbox_root.is_none() {
         if let Some(home) = home_dir() {
-            let fdir = home.join(".lsh").join("filters");
+            let fdir = home.join(".hush").join("filters");
             let example_path = fdir.join("example.js");
             filters_dir_str = fdir.display().to_string();
             example_filter_str = example_path.display().to_string();

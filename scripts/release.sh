@@ -39,7 +39,7 @@ for t in "${TARGETS[@]}"; do
       suffix="-stdio"
     fi
 
-    name="lsh-v${VERSION}-${os}-${arch}${suffix}"
+    name="hush-v${VERSION}-${os}-${arch}${suffix}"
     stage="$OUT_DIR/$name"
     zip_path="$OUT_DIR/${name}.zip"
     mkdir -p "$stage"
@@ -50,7 +50,7 @@ for t in "${TARGETS[@]}"; do
       cargo zigbuild --release --target "$zig_target"
     fi
 
-    cp "target/${rust_target}/release/lsh${ext}" "$stage/lsh${ext}"
+    cp "target/${rust_target}/release/hush${ext}" "$stage/hush${ext}"
     cp README.md AGENT_USAGE.md "$stage/"
     cp -r filters "$stage/filters"
 

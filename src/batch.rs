@@ -195,9 +195,9 @@ fn batch_framing_overhead(results: &[BatchStepResult], total_steps: usize) -> us
 }
 
 const MULTI_STEP_TRUNC_TIP: &str =
-    "[tip: multiple steps hit shared batch budget; use parallel lsh_explore calls for large multi-file reads]\n";
+    "[tip: multiple steps hit shared batch budget; use parallel hush_explore calls for large multi-file reads]\n";
 const DEBUG_BATCH_TRUNC_TIP: &str =
-    "[LSH-DEBUG: TRUNCATED] Batch step output was truncated by shared budget. If this forced a follow-up history lookup, full=true, or extra read turn, you MUST record it via lsh_meta(action=\"feedback\"), propose a budget/algorithm fix, and report it to the user in your final reply.\n";
+    "[HUSH-DEBUG: TRUNCATED] Batch step output was truncated by shared budget. If this forced a follow-up history lookup, full=true, or extra read turn, you MUST record it via hush_meta(action=\"feedback\"), propose a budget/algorithm fix, and report it to the user in your final reply.\n";
 
 fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], total_steps: usize, max_total_chars: usize) -> (bool, bool) {
     let overhead = batch_framing_overhead(results, total_steps);
@@ -231,14 +231,14 @@ fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], 
         let hint = if ctx.opts.mcp_mode {
             if !r.history_id.is_empty() {
                 format!(
-                    "\n[budget truncated -> lsh_meta(action=\"history\", history_id=\"{}\", history_action=\"full\") or full=true]",
+                    "\n[budget truncated -> hush_meta(action=\"history\", history_id=\"{}\", history_action=\"full\") or full=true]",
                     r.history_id
                 )
             } else {
                 "\n[budget truncated -> pass full=true]".to_string()
             }
         } else if !r.history_id.is_empty() {
-            format!("\n[budget truncated -> lsh history full {} (or --full)]", r.history_id)
+            format!("\n[budget truncated -> hush history full {} (or --full)]", r.history_id)
         } else {
             "\n[budget truncated -> pass --full for complete output]".to_string()
         };

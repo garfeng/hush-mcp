@@ -40,8 +40,8 @@ pub fn is_valid_history_id(s: &str) -> bool {
 
 pub fn resolve_history_dir(opts: &GlobalOptions) -> Result<PathBuf, ApiError> {
     if !opts.history_dir.trim().is_empty() { return Ok(PathBuf::from(opts.history_dir.trim())); }
-    if let Ok(d) = std::env::var("LSH_HISTORY_DIR") { if !d.trim().is_empty() { return Ok(PathBuf::from(d.trim())); } }
-    Ok(home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?.join(".lsh").join("history"))
+    if let Ok(d) = std::env::var("HUSH_HISTORY_DIR") { if !d.trim().is_empty() { return Ok(PathBuf::from(d.trim())); } }
+    Ok(home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?.join(".hush").join("history"))
 }
 
 pub fn save_history_with_id(dir: &Path, content: &str, request_id: &str) -> Result<(String, PathBuf), ApiError> {
@@ -132,7 +132,7 @@ pub fn combine_client_output(stdout: &str, stderr: &str) -> String {
 pub fn format_truncation_hint(history_id: &str) -> String {
     let mut parts = Vec::new();
     if !history_id.is_empty() {
-        parts.push(format!("full: lsh history tail -n 80 {} | lsh history grep -C 2 <pat> {} | lsh history full {}", history_id, history_id, history_id));
+        parts.push(format!("full: hush history tail -n 80 {} | hush history grep -C 2 <pat> {} | hush history full {}", history_id, history_id, history_id));
     }
     parts.push("pass --full to return complete output without denoising/truncation (or --max-chars N)".into());
     parts.join("; ")
@@ -234,7 +234,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
         "grep" | "g" => {
             let p = CMD_HISTORY.parse(rest)?;
             if p.pos().len() < 2 {
-                return Err(history_missing_arg_err(opts, "grep", "usage: lsh history grep [-i] [-F] [-C N] <pattern> <history_id>", "requires 'pattern' and 'history_id'"));
+                return Err(history_missing_arg_err(opts, "grep", "usage: hush history grep [-i] [-F] [-C N] <pattern> <history_id>", "requires 'pattern' and 'history_id'"));
             }
             let v = ViewOptions { mode: "grep".into(), pattern: p.pos()[0].clone(), ignore_case: p.has("-i"), fixed: p.has("-F"), is_regex: false, context: p.num_or("-C", 1)?, limit: p.num_or("-m", 100)?, ..Default::default() };
             let (out, meta) = apply_view(&load_history(&dir, &p.pos()[1])?, &v)?;
@@ -252,7 +252,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                     s => { pos.push(s.to_string()); i += 1; }
                 }
             }
-            let id = pos.first().ok_or_else(|| history_missing_arg_err(opts, "cat", "usage: lsh history cat [--start N] [--end N] [-n] <history_id>", "requires 'history_id'"))?;
+            let id = pos.first().ok_or_else(|| history_missing_arg_err(opts, "cat", "usage: hush history cat [--start N] [--end N] [-n] <history_id>", "requires 'history_id'"))?;
             let content = load_history(&dir, id)?;
             let norm = normalize_lines(&content);
             let lines = split_normalized_lines(&norm);
@@ -265,7 +265,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             let (mut ln, mut verbatim, mut id) = (false, opts.full_output, String::new());
             for a in rest { match a.as_str() { "-n" | "--line-number" | "--line-numbers" => ln = true, "--full" => verbatim = true, s if id.is_empty() => id = s.into(), _ => {} } }
             if id.is_empty() {
-                return Err(history_missing_arg_err(opts, "full", "usage: lsh history full [-n] [--full] <history_id>", "requires 'history_id'"));
+                return Err(history_missing_arg_err(opts, "full", "usage: hush history full [-n] [--full] <history_id>", "requires 'history_id'"));
             }
             let content = load_history(&dir, &id)?;
             let norm = normalize_lines(&content);

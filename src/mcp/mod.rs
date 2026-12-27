@@ -105,8 +105,8 @@ pub fn run_mcp_cli(ctx: &ExecContext, args: &[String]) -> i32 {
         print!("{}", crate::args::format_command_help(&crate::args::CMD_MCP));
         return 0;
     }
-    if std::env::var("LSH_IN_MCP").is_ok_and(|v| v.trim() == "1") {
-        eprintln!("error: [POLICY_DENIED] refusing to start nested 'lsh mcp' inside an active MCP session (LSH_IN_MCP=1)");
+    if std::env::var("HUSH_IN_MCP").is_ok_and(|v| v.trim() == "1") {
+        eprintln!("error: [POLICY_DENIED] refusing to start nested 'hush mcp' inside an active MCP session (HUSH_IN_MCP=1)");
         return 3;
     }
     let cfg = match parse_mcp_args(ctx, args) {
@@ -124,7 +124,7 @@ pub fn run_mcp_cli(ctx: &ExecContext, args: &[String]) -> i32 {
         }
         #[cfg(not(feature = "mcp-http"))]
         {
-            Err(ApiError::usage("Streamable HTTP MCP (--http) requires the full HTTP edition (built with --features mcp-http); stdio mode (`lsh mcp`) is available in this stdio edition"))
+            Err(ApiError::usage("Streamable HTTP MCP (--http) requires the full HTTP edition (built with --features mcp-http); stdio mode (`hush mcp`) is available in this stdio edition"))
         }
     } else {
         run_stdio_server(cfg)
@@ -195,7 +195,7 @@ pub fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerCon
 
 #[cfg(not(feature = "mcp-http"))]
 fn run_mcp_clients_cli(_args: &[String]) -> i32 {
-    eprintln!("error: [USAGE_ERROR] `lsh mcp clients` requires the full HTTP edition (built with --features mcp-http)");
+    eprintln!("error: [USAGE_ERROR] `hush mcp clients` requires the full HTTP edition (built with --features mcp-http)");
     2
 }
 
@@ -215,7 +215,7 @@ fn run_mcp_clients_cli(args: &[String]) -> i32 {
     match pos.first().copied().unwrap_or("list") {
         "list" => { println!("{}", http_impl::format_client_list(&store, true)); 0 }
         "revoke" | "delete" => match pos.get(1).copied() {
-            None => { eprintln!("usage: lsh mcp clients revoke <client_id|all>"); 2 }
+            None => { eprintln!("usage: hush mcp clients revoke <client_id|all>"); 2 }
             Some(target) => match http_impl::revoke_client_target(&store, target) {
                 Ok(m) => { println!("{}", m); 0 }
                 Err(m) => { eprintln!("{}", m); 1 }
@@ -240,7 +240,7 @@ fn build_tool_runtime(cfg: &McpServerConfig, audit: Arc<McpAuditLogger>) -> Arc<
     )
 }
 
-const ROOTS_SYNC_ID: &str = "lsh-roots-sync";
+const ROOTS_SYNC_ID: &str = "hush-roots-sync";
 
 fn rpc_ok(id: Value, result: Value) -> Value { json!({ "jsonrpc": "2.0", "id": id, "result": result }) }
 fn rpc_err(id: Value, code: i32, msg: impl Into<String>) -> Value { json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg.into() } }) }
@@ -453,7 +453,7 @@ pub fn create_http_state(cfg: &McpServerConfig, audit: Arc<McpAuditLogger>) -> R
     });
     if cfg.oauth_enabled && !cfg.no_initial_handshake {
         let (key, ttl) = handshake.open_window();
-        eprintln!("[lsh mcp] Pairing window OPEN ({}s). One-time Handshake Key: {}", ttl.as_secs(), key);
+        eprintln!("[hush mcp] Pairing window OPEN ({}s). One-time Handshake Key: {}", ttl.as_secs(), key);
     }
     Ok(Arc::new(HttpAppState {
         runtime, oauth, handshake, store, audit,
@@ -482,7 +482,7 @@ pub async fn run_http_server(cfg: McpServerConfig) -> Result<(), ApiError> {
     let sock_addr: SocketAddr = addr_str.parse().ok()
         .or_else(|| addr_str.to_socket_addrs().ok().and_then(|mut it| it.next()))
         .ok_or_else(|| ApiError::usage(format!("invalid --http address '{}'", addr_str)))?;
-    eprintln!("[lsh mcp] Streamable HTTP listening on {}", sock_addr);
+    eprintln!("[hush mcp] Streamable HTTP listening on {}", sock_addr);
     if let (Some(cert), Some(key)) = (&cfg.tls_cert, &cfg.tls_key) {
         serve_tls(sock_addr, cert, key, app).await
     } else {
@@ -706,7 +706,7 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
         let mut sess = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if sess.len() >= 4096 { sess.clear(); }
         sess.insert(sid.clone(), owner_cid);
-        if let Some(init_cwd) = headers.get("x-lsh-cwd").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(init_cwd) = headers.get("x-hush-cwd").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()) {
             let _ = state.runtime.set_session_cwd(&sid, init_cwd);
         }
         session_id = Some(sid);

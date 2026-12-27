@@ -25,7 +25,7 @@ pub struct GlobalOptions {
 
 impl Default for GlobalOptions {
     fn default() -> Self {
-        let readonly = std::env::var("LSH_READONLY").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        let readonly = std::env::var("HUSH_READONLY").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
         Self { cwd: String::new(), full_output: false, readonly, debug: false, max_chars: 0, json_mode: false, unescape: false, from_json: false, mcp_mode: false, shell: String::new(), env: HashMap::new(), job_timeout: -1, history_dir: String::new(), view: ViewOptions::default() }
     }
 }
@@ -103,7 +103,7 @@ impl ExecContext {
             eprintln!("error: {}", err);
             let nb = format_edit_nearby_context(err);
             if !nb.is_empty() { eprintln!("{}", nb); }
-            eprintln!("tip: if this error is caused by lsh itself, record feedback via: lsh feedback \"<note>\"");
+            eprintln!("tip: if this error is caused by hush itself, record feedback via: hush feedback \"<note>\"");
         }
         err.exit_code()
     }

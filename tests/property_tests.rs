@@ -2,30 +2,30 @@
 //! newly discovered counterexample into randomized, deterministic invariants.
 //!
 //! Zero external crate dependencies: self-contained SplitMix64 PRNG + generators +
-//! deterministic seed reporting (`LSH_PROP_SEED=<u64>` to replay any seed).
+//! deterministic seed reporting (`HUSH_PROP_SEED=<u64>` to replay any seed).
 
-use lsh::args::{CMD_CAT, CMD_EDIT, CMD_FIND, CMD_GREP, CMD_WRITE};
-use lsh::batch_dsl::{parse_batch_input, parse_dsl_line, split_dsl_words};
-use lsh::chunks::{clamp_chars_head_tail, format_grep_hunks, format_hunks};
-use lsh::cli::parse_global_options;
-use lsh::denoise::{normalize_cr_overwrites, strip_ansi};
-use lsh::fs_ops::{
+use hush::args::{CMD_CAT, CMD_EDIT, CMD_FIND, CMD_GREP, CMD_WRITE};
+use hush::batch_dsl::{parse_batch_input, parse_dsl_line, split_dsl_words};
+use hush::chunks::{clamp_chars_head_tail, format_grep_hunks, format_hunks};
+use hush::cli::parse_global_options;
+use hush::denoise::{normalize_cr_overwrites, strip_ansi};
+use hush::fs_ops::{
     delete_path, edit_file_lines, edit_file_replace, glob_match, parse_path_line_slice,
     unified_line_diff, write_file_atomic,
 };
-use lsh::history::{
+use hush::history::{
     cleanup_old_history_now, is_valid_history_id, new_random_history_id, save_history_full,
     truncate_head_tail,
 };
-use lsh::init::run_init;
-use lsh::jsfilter::{run_js_filters, JsFilterInput};
-use lsh::sandbox::{
+use hush::init::run_init;
+use hush::jsfilter::{run_js_filters, JsFilterInput};
+use hush::sandbox::{
     clean_path, is_path_within_root, validate_sandbox_path, McpExecPolicy,
 };
-use lsh::shell::{build_command_string, exec_shell_raw, ShellExecRequest};
-use lsh::stats::{format_bytes_signed, format_tokens_signed};
-use lsh::types::{ExecContext, GlobalOptions};
-use lsh::view::LineMatcher;
+use hush::shell::{build_command_string, exec_shell_raw, ShellExecRequest};
+use hush::stats::{format_bytes_signed, format_tokens_signed};
+use hush::types::{ExecContext, GlobalOptions};
+use hush::view::LineMatcher;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -38,7 +38,7 @@ struct Rng(u64);
 
 impl Rng {
     fn from_env(salt: u64) -> Self {
-        let base = std::env::var("LSH_PROP_SEED")
+        let base = std::env::var("HUSH_PROP_SEED")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0x517C_C1B7_2722_0A95);
@@ -79,7 +79,7 @@ impl Rng {
 
 fn make_temp_dir(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("lsh_prop_{}_{}_{}", prefix, std::process::id(), nanos));
+    let dir = std::env::temp_dir().join(format!("hush_prop_{}_{}_{}", prefix, std::process::id(), nanos));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -358,10 +358,10 @@ fn prop_init_print_only_never_modifies_workspace_files() {
             .collect();
         fs::write(&target, &raw).unwrap();
         let (out, val) = run_init(&ctx, true).unwrap();
-        assert!(out.contains("# lsh Agent Setup"));
+        assert!(out.contains("# hush Agent Setup"));
         assert!(out.contains("mcpServers"));
         assert_eq!(val["dry_run"].as_bool(), Some(true));
-        assert_eq!(fs::read(&target).unwrap(), raw, "lsh init modified workspace AGENTS.md!");
+        assert_eq!(fs::read(&target).unwrap(), raw, "hush init modified workspace AGENTS.md!");
     }
     let _ = fs::remove_dir_all(&dir);
 }
@@ -483,10 +483,10 @@ mod mcp_props {
     use super::*;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
     use base64::Engine;
-    use lsh::mcp::audit::{McpAuditEvent, McpAuditLogger};
-    use lsh::mcp::handshake::McpHandshakeManager;
-    use lsh::mcp::oauth::{extract_url_host, is_valid_redirect_uri, verify_pkce_s256, McpOAuthServer};
-    use lsh::mcp::store::McpClientStore;
+    use hush::mcp::audit::{McpAuditEvent, McpAuditLogger};
+    use hush::mcp::handshake::McpHandshakeManager;
+    use hush::mcp::oauth::{extract_url_host, is_valid_redirect_uri, verify_pkce_s256, McpOAuthServer};
+    use hush::mcp::store::McpClientStore;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
     use std::io::{self, Write};
@@ -608,7 +608,7 @@ mod mcp_props {
         q.insert("redirect_uri".into(), "http://127.0.0.1:9999/cb".into());
         q.insert("code_challenge".into(), challenge);
         q.insert("code_challenge_method".into(), "S256".into());
-        q.insert("scope".into(), "lsh:read lsh:write".into());
+        q.insert("scope".into(), "hush:read hush:write".into());
         let html = oauth.render_authorize_page(&q).unwrap();
         let csrf = html
             .split("name=\"csrf_token\" value=\"")

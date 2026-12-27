@@ -24,7 +24,7 @@ fn stats_writer_tx() -> &'static SyncSender<StatsMsg> {
     STATS_TX.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel::<StatsMsg>(512);
         let _ = std::thread::Builder::new()
-            .name("lsh-stats-writer".into())
+            .name("hush-stats-writer".into())
             .spawn(move || {
                 while let Ok(msg) = rx.recv() {
                     match msg {
@@ -55,7 +55,7 @@ fn flush_stats_queue() {
 }
 
 fn is_shell_stat(rec: &StatRecord) -> bool {
-    rec.filter != "builtin.js" && rec.filter != "batch" && !rec.filter.starts_with("lsh_")
+    rec.filter != "builtin.js" && rec.filter != "batch" && !rec.filter.starts_with("hush_")
 }
 
 fn first_shell_cmd(command: &str) -> String {
@@ -97,18 +97,18 @@ pub fn normalize_stat_file_key(raw: &str) -> String {
 }
 
 fn stats_disabled() -> bool {
-    std::env::var("LSH_DISABLE_STATS")
+    std::env::var("HUSH_DISABLE_STATS")
         .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
 fn stats_file_path() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("LSH_STATS_FILE") {
+    if let Ok(custom) = std::env::var("HUSH_STATS_FILE") {
         let t = custom.trim();
         if !t.is_empty() {
             return Some(PathBuf::from(t));
         }
     }
-    Some(home_dir()?.join(".lsh").join("stats.jsonl"))
+    Some(home_dir()?.join(".hush").join("stats.jsonl"))
 }
 
 pub fn record_stat(command: &str, raw_bytes: usize, out_bytes: usize, filter: &str, exit_code: i32) {
@@ -279,7 +279,7 @@ pub fn run_stats_from_content(content: &str, days: i64) -> Result<(String, Value
     rows.push(other_row);
     rows.push(vec!["Tool Calls".into(), total_calls.to_string(), total_runs.to_string(), calls_saved.to_string(), format!("{:.1}%", calls_pct)]);
 
-    let text = format!("lsh stats (last {} days) — runs: {} (cli: {}, batch: {}/{}, mcp: {})\n\n{}", window_days, total_runs, cli_runs, batch_runs, batch_steps, mcp_runs, format_md_table(&["Items", "Total", "Actual", "Saved", "Saved %"], &rows));
+    let text = format!("hush stats (last {} days) — runs: {} (cli: {}, batch: {}/{}, mcp: {})\n\n{}", window_days, total_runs, cli_runs, batch_runs, batch_steps, mcp_runs, format_md_table(&["Items", "Total", "Actual", "Saved", "Saved %"], &rows));
     Ok((text, json!({
         "days": window_days, "runs": total_runs, "cli_runs": cli_runs, "batch_runs": batch_runs, "mcp_runs": mcp_runs,
         "batch_steps": batch_steps, "tool_calls_total": total_calls, "tool_calls_actual": total_runs, "tool_calls_saved": calls_saved,

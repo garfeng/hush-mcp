@@ -13,7 +13,7 @@ function match(ctx) {
 function filter(ctx) {
   const total = ctx.lines.length;
   const entries = ctx.lines
-    .map((l, i) => [i + 1, lsh.relpath(l)])
+    .map((l, i) => [i + 1, hush.relpath(l)])
     .filter(([, l]) => !/^go: downloading /.test(l));
 
   if (ctx.exit_code === 0) {
@@ -21,10 +21,10 @@ function filter(ctx) {
     if (kept.length === 0) {
       const nonEmpty = entries.filter(([, l]) => l.trim() !== "");
       if (nonEmpty.length === 0) return { text: "OK", summary: "go OK" };
-      const r = lsh.formatChunks(nonEmpty.slice(-6), total, ctx.max_chars || 0);
+      const r = hush.formatChunks(nonEmpty.slice(-6), total, ctx.max_chars || 0);
       return { text: r.text, summary: `go OK (${nonEmpty.length}L)`, truncated: Boolean(r.truncated) };
     }
-    const r = lsh.formatChunks(kept, total, ctx.max_chars || 0);
+    const r = hush.formatChunks(kept, total, ctx.max_chars || 0);
     return { text: r.text, summary: `${kept.length} pkg(s) OK`, truncated: Boolean(r.truncated) };
   }
 
@@ -47,6 +47,6 @@ function filter(ctx) {
     }
   }
   const finalEntries = kept.length === 0 ? entries.slice(-25) : kept.slice(0, 60);
-  const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+  const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `go failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

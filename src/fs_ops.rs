@@ -21,7 +21,7 @@ const MAX_GREP_FILES_SCANNED: usize = 10_000;
 const MAX_TEXT_READ_BYTES: u64 = 32 * 1024 * 1024;
 
 const IGNORED_DIRS: &[&str] = &[
-    ".git", ".lsh", "node_modules", "target", "bin", "obj", ".vs", ".idea",
+    ".git", ".hush", "node_modules", "target", "bin", "obj", ".vs", ".idea",
     "__pycache__", ".venv", "venv", "dist", "build", ".next", ".nuxt", ".cache",
     ".turbo", ".svelte-kit", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".gradle",
 ];
@@ -692,7 +692,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 }
             }
             if ctx.opts.debug && !results.is_empty() {
-                text.push_str("[LSH-DEBUG: GREP] If this grep should have let you locate/edit the target in one step but forced an extra cat or re-grep turn, you MUST record the cause via lsh_meta(action=\"feedback\"), propose a fix, and report it to the user in your final reply.\n");
+                text.push_str("[HUSH-DEBUG: GREP] If this grep should have let you locate/edit the target in one step but forced an extra cat or re-grep turn, you MUST record the cause via hush_meta(action=\"feedback\"), propose a fix, and report it to the user in your final reply.\n");
             }
 
             if kind_fallback {
@@ -721,7 +721,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     if results.is_empty() {
         text.push_str("(0 matches)\n");
         if !opts.fixed && opts.pattern.contains("\\|") {
-            text.push_str("[hint: lsh grep uses ERE regex — use '|' instead of '\\|' for alternation]\n");
+            text.push_str("[hint: hush grep uses ERE regex — use '|' instead of '\\|' for alternation]\n");
         }
     }
 
@@ -767,9 +767,9 @@ pub fn read_file_lines(ctx: &ExecContext, raw_spec: &str, start_override: Option
     };
     if !is_sliced && total > 120 {
         if ctx.opts.mcp_mode {
-            out.push_str(&format!("[tip: full read of {}L file; prefer lsh_explore(action=\"grep\"|\"map\") to read targeted chunks]\n", total));
+            out.push_str(&format!("[tip: full read of {}L file; prefer hush_explore(action=\"grep\"|\"map\") to read targeted chunks]\n", total));
         } else {
-            out.push_str(&format!("[tip: full read of {}L file; prefer 'lsh grep' or 'lsh map' to read targeted chunks]\n", total));
+            out.push_str(&format!("[tip: full read of {}L file; prefer 'hush grep' or 'hush map' to read targeted chunks]\n", total));
         }
     }
     let val = json!({ "path": path.display().to_string(), "sha256": sha, "total_lines": total, "start_line": j_start, "end_line": j_end, "content": &out });
@@ -780,7 +780,7 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8], #[allow(unused_variables)] 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) { fs::create_dir_all(parent)?; }
     let mut nonce = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut nonce);
-    let tmp = PathBuf::from(format!("{}.lsh.tmp.{}.{:016x}", path.display(), std::process::id(), u64::from_le_bytes(nonce)));
+    let tmp = PathBuf::from(format!("{}.hush.tmp.{}.{:016x}", path.display(), std::process::id(), u64::from_le_bytes(nonce)));
     let write_tmp = || -> std::io::Result<()> {
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -959,7 +959,7 @@ pub fn edit_file_batch_replace(
                 details["edit_index"] = json!(idx);
             }
             if smart {
-                details["hint"] = json!("target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `lsh --unescape edit ...` with \\u201c / \\u201d or `lsh --from-json` to avoid host shell scanner blocks");
+                details["hint"] = json!("target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `hush --unescape edit ...` with \\u201c / \\u201d or `hush --from-json` to avoid host shell scanner blocks");
             }
             let msg = if is_batch {
                 format!("edits[{}]: old_string not found in file (no changes written)", idx)

@@ -219,7 +219,7 @@ impl CommandSpec {
                         let key = tok.split('=').next().unwrap_or(tok);
                         if (GLOBAL_FLAGS.iter().any(|f| f.surface.supports_shell() && f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
                             return Err(ApiError::usage(format!(
-                                "global option '{}' must precede the subcommand (e.g. `lsh {} ... {} ...`)",
+                                "global option '{}' must precede the subcommand (e.g. `hush {} ... {} ...`)",
                                 tok, key, self.name
                             )));
                         }
@@ -227,7 +227,7 @@ impl CommandSpec {
                             .map(|s| format!("; did you mean '{}'?", s))
                             .unwrap_or_default();
                         return Err(ApiError::usage(format!(
-                            "unknown flag '{}' for 'lsh {}'{} (use '--' before paths/patterns starting with '-'; run 'lsh {} --help')",
+                            "unknown flag '{}' for 'hush {}'{} (use '--' before paths/patterns starting with '-'; run 'hush {} --help')",
                             flag_part, self.name, hint, self.name
                         )));
                     }
@@ -320,23 +320,23 @@ const HEAD_TAIL_FLAGS: &[FlagDef] = &[
     sw!(&["--line-numbers"], "Prefix each line with 1-based line numbers", &["--line-number"]),
 ];
 
-cmd!(CMD_CTX, "ctx", "Read", "Workspace snapshot (directory tree and optional symbol map)", "lsh ctx [options] [path]",
+cmd!(CMD_CTX, "ctx", "Read", "Workspace snapshot (directory tree and optional symbol map)", "hush ctx [options] [path]",
     flags: &[vl!(&["-d", "--depth"], "<N>", Some("2"), "Directory tree depth", &["--max-depth"]), vl!(&["-n", "--max-entries"], "<N>", Some("120"), "Max tree entries"), sw!(&["--no-map"], "Omit code symbol skeleton map")],
-    examples: &["lsh ctx", "lsh ctx -d 3 src", "lsh ctx --no-map ."]);
+    examples: &["hush ctx", "hush ctx -d 3 src", "hush ctx --no-map ."]);
 
-cmd!(CMD_MAP, "map", "Read", "Multi-language code symbol skeleton with line ranges", "lsh map [options] [path]",
+cmd!(CMD_MAP, "map", "Read", "Multi-language code symbol skeleton with line ranges", "hush map [options] [path]",
     flags: &[vl!(&["--max-files"], "<N>", Some("80"), "Max source files to scan"), vl!(&["--max-symbols"], "<N>", Some("40"), "Max symbols per file")],
-    examples: &["lsh map", "lsh map src --max-files 40"]);
+    examples: &["hush map", "hush map src --max-files 40"]);
 
-cmd!(CMD_TREE, "tree", "Read", "Compact indented directory tree with file sizes", "lsh tree [options] [path]",
+cmd!(CMD_TREE, "tree", "Read", "Compact indented directory tree with file sizes", "hush tree [options] [path]",
     flags: &[vl!(&["-d", "--depth", "-L"], "<N>", Some("3"), "Max traversal depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("200"), "Max entries to display"), sw!(&["-a", "--all"], "Include hidden files and directories"), sw!(&["-D", "--dirs-only"], "Show directories only")],
-    examples: &["lsh tree -d 2", "lsh tree --dirs-only src"]);
+    examples: &["hush tree -d 2", "hush tree --dirs-only src"]);
 
-cmd!(CMD_LS, "ls", "Read", "List directory entries with type, size, and mtime", "lsh ls [options] [path]",
+cmd!(CMD_LS, "ls", "Read", "List directory entries with type, size, and mtime", "hush ls [options] [path]",
     flags: &[vl!(&["-d", "--depth"], "<N>", Some("1"), "Listing depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("500"), "Max entries"), sw!(&["-a", "--all"], "Include hidden entries", &["-la", "-al"]), sw!(&["-l"], "Long listing compatibility switch").surface(SurfaceMode::Shell)],
-    examples: &["lsh ls", "lsh ls -d 2 src"]);
+    examples: &["hush ls", "hush ls -d 2 src"]);
 
-cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "lsh find [options] [pattern] [path]",
+cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "hush find [options] [pattern] [path]",
     flags: &[
         vl!(&["--name"], "<PAT>", None, "Glob or case-insensitive substring pattern", &["-name"]),
         vl!(&["-q", "--fuzzy"], "<QUERY>", None, "Fuzzy filename query"),
@@ -344,9 +344,9 @@ cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy que
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max depth (default 20, hard cap 64)", &["-maxdepth", "--max-depth"]),
         vl!(&["-n", "--limit"], "<N>", Some("200"), "Max matches"),
     ],
-    examples: &["lsh find \"*.rs\" src", "lsh find handler src", "lsh find -t d -d 2 ."]);
+    examples: &["hush find \"*.rs\" src", "hush find handler src", "hush find -t d -d 2 ."]);
 
-cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "lsh grep [flags] <pattern> [path...]",
+cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "hush grep [flags] <pattern> [path...]",
     flags: &[
         sw!(&["-i", "--ignore-case"], "Case-insensitive search"), sw!(&["-F", "--literal"], "Literal substring search (disable regex)", &["--fixed-strings"]),
         sw!(&["-l", "--files-with-matches"], "Print matching file paths only"), sw!(&["-c", "--count"], "Print match count per matching file"),
@@ -360,25 +360,25 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)", &["--max-depth"]),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern").surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh grep \"fn main\" src tests", "lsh grep --symbol-kind fn compute src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
+    examples: &["hush grep \"fn main\" src tests", "hush grep --symbol-kind fn compute src", "hush grep -i -C 0 TODO .", "hush grep -g \"*.rs\" -A 3 \"pub struct\" src"],
     notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
 
-cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "lsh cat [options] <file[:start-end]> [...]",
+cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "hush cat [options] <file[:start-end]> [...]",
     flags: &[
         vl!(&["-s", "--start-line"], "<N>", None, "1-based start line", &["--start"]), vl!(&["-e", "--end-line"], "<N>", None, "1-based inclusive end line", &["--end"]),
         sw!(&["-n", "--line-numbers"], "Prefix each line with line numbers", &["--line-number"]),
         sw!(&["--plain"], "Omit per-line numbers (default)", &["--no-line-numbers"]).surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh cat src/main.rs:1-80", "lsh cat -n src/cli.rs:100-140", "lsh cat Cargo.toml src/lib.rs"],
+    examples: &["hush cat src/main.rs:1-80", "hush cat -n src/cli.rs:100-140", "hush cat Cargo.toml src/lib.rs"],
     notes: "Supports multiple files and inline `:start-end` slices in a single call.");
 
-cmd!(CMD_HEAD, "head", "Read", "Show the first N lines of file(s)", "lsh head [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["lsh head -n 40 Cargo.toml", "lsh head -40 a.rs b.rs"]);
-cmd!(CMD_TAIL, "tail", "Read", "Show the last N lines of file(s)", "lsh tail [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["lsh tail -n 50 app.log", "lsh tail -40 a.rs b.rs"]);
-cmd!(CMD_STAT, "stat", "Read", "Show file/directory metadata (type, size, mtime, sha256)", "lsh stat <path>", flags: &[], examples: &["lsh stat Cargo.toml"]);
-cmd!(CMD_WHICH, "which", "Read", "Locate executable(s) on PATH", "lsh which <cmd> [cmd...]", flags: &[], examples: &["lsh which git cargo pwsh"]);
-cmd!(CMD_SYSINFO, "sysinfo", "Read", "Show host OS, arch, shell, cwd, and lsh version", "lsh sysinfo", flags: &[], examples: &["lsh sysinfo", "lsh --json sysinfo"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_HEAD, "head", "Read", "Show the first N lines of file(s)", "hush head [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush head -n 40 Cargo.toml", "hush head -40 a.rs b.rs"]);
+cmd!(CMD_TAIL, "tail", "Read", "Show the last N lines of file(s)", "hush tail [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush tail -n 50 app.log", "hush tail -40 a.rs b.rs"]);
+cmd!(CMD_STAT, "stat", "Read", "Show file/directory metadata (type, size, mtime, sha256)", "hush stat <path>", flags: &[], examples: &["hush stat Cargo.toml"]);
+cmd!(CMD_WHICH, "which", "Read", "Locate executable(s) on PATH", "hush which <cmd> [cmd...]", flags: &[], examples: &["hush which git cargo pwsh"]);
+cmd!(CMD_SYSINFO, "sysinfo", "Read", "Show host OS, arch, shell, cwd, and hush version", "hush sysinfo", flags: &[], examples: &["hush sysinfo", "hush --json sysinfo"], unknown: UnknownFlagMode::Ignore);
 
-cmd!(CMD_WRITE, "write", "Edit", "Atomically create or overwrite a file (from --content or stdin)", "lsh write [options] <path>",
+cmd!(CMD_WRITE, "write", "Edit", "Atomically create or overwrite a file (from --content or stdin)", "hush write [options] <path>",
     flags: &[
         vl!(&["--content"], "<TEXT>", None, "Inline file content (reads stdin if omitted)"),
         vl!(&["--eol"], "<keep|crlf|lf>", Some("keep"), "Line ending mode (keep preserves existing file EOL)"),
@@ -387,10 +387,10 @@ cmd!(CMD_WRITE, "write", "Edit", "Atomically create or overwrite a file (from --
         sw!(&["--backup"], "Save a `.bak` copy before overwriting"),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in content/stdin").surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh write --content \"hello\\n\" notes.txt", "echo \"hi\" | lsh write notes.txt", "lsh --unescape write --content '\\u201chi\\u201d' notes.txt"],
-    notes: "Reads UTF-8 from --content or stdin (pass --allow-empty for 0-byte stdin); use --unescape or `lsh --from-json` for ASCII-safe Unicode transport.");
+    examples: &["hush write --content \"hello\\n\" notes.txt", "echo \"hi\" | hush write notes.txt", "hush --unescape write --content '\\u201chi\\u201d' notes.txt"],
+    notes: "Reads UTF-8 from --content or stdin (pass --allow-empty for 0-byte stdin); use --unescape or `hush --from-json` for ASCII-safe Unicode transport.");
 
-cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line range (preserves CRLF/LF)", "lsh edit [options] <path>",
+cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line range (preserves CRLF/LF)", "hush edit [options] <path>",
     flags: &[
         vl!(&["--mode"], "<replace|lines>", Some("replace"), "Edit mode"),
         vl!(&["--old-text"], "<TEXT>", None, "Text to find (replace mode)", &["--old", "--old-str", "--old-string"]),
@@ -408,15 +408,15 @@ cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line rang
         sw!(&["--backup"], "Save a `.bak` copy before writing"),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in --old-text/--new-text/--content").surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "lsh edit --mode lines --start-line 10 --end-line 12 --content \"let x = 1;\" src/main.rs", "lsh --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
-    notes: "Supports UTF-8 text files; use --unescape or `lsh --from-json` for Unicode escapes & multi-line edits.");
+    examples: &["hush edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "hush edit --mode lines --start-line 10 --end-line 12 --content \"let x = 1;\" src/main.rs", "hush --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
+    notes: "Supports UTF-8 text files; use --unescape or `hush --from-json` for Unicode escapes & multi-line edits.");
 
-cmd!(CMD_RM, "rm", "Edit", "Delete files, directories, or symlinks safely", "lsh rm <path> [path...]", flags: &[], examples: &["lsh rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "lsh cp <src> <dst>", flags: &[], examples: &["lsh cp config.example.toml config.toml"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "lsh mv <src> <dst>", flags: &[], examples: &["lsh mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "lsh mkdir <path> [path...]", flags: &[], examples: &["lsh mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_RM, "rm", "Edit", "Delete files, directories, or symlinks safely", "hush rm <path> [path...]", flags: &[], examples: &["hush rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "hush cp <src> <dst>", flags: &[], examples: &["hush cp config.example.toml config.toml"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "hush mv <src> <dst>", flags: &[], examples: &["hush mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "hush mkdir <path> [path...]", flags: &[], examples: &["hush mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore);
 
-cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --parallel)", "lsh batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
+cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --parallel)", "hush batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
     flags: &[
         sw!(&["--full"], "Bypass per-step JS filters and 16K cap"),
         vl!(&["--max-chars"], "<N>", None, "Override per-step inline character budget"),
@@ -424,17 +424,17 @@ cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (ser
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in batch steps").surface(SurfaceMode::Shell),
         sw!(&["--parallel"], "Run steps concurrently", &["--async"]),
     ],
-    examples: &["lsh batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "lsh batch --parallel \"@run cargo fmt --check\" \"@run cargo test\""],
+    examples: &["hush batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "hush batch --parallel \"@run cargo fmt --check\" \"@run cargo test\""],
     notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run.");
 
-cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "lsh [global-options] run <command...>\n  lsh [global-options] <any-shell-command...>",
+cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "hush [global-options] run <command...>\n  hush [global-options] <any-shell-command...>",
     flags: &[
-        sw!(&["--background"], "Run asynchronously in background and return a job_id immediately (poll via lsh_meta action='jobs')").surface(SurfaceMode::Mcp),
+        sw!(&["--background"], "Run asynchronously in background and return a job_id immediately (poll via hush_meta action='jobs')").surface(SurfaceMode::Mcp),
         vl!(&["--wait-sec"], "<sec>", None, "Wait up to N seconds (0-30); if still running, detach to background and return job_id").surface(SurfaceMode::Mcp),
     ],
-    examples: &["lsh cargo test", "lsh --grep error cargo build", "lsh --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");
+    examples: &["hush cargo test", "hush --grep error cargo build", "hush --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");
 
-cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by history_id", "lsh history <list|tail|head|grep|cat|full> [options] [history_id]",
+cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by history_id", "hush history <list|tail|head|grep|cat|full> [options] [history_id]",
     flags: &[
         vl!(&["-n", "--lines"], "<N>", None, "Line count (tail/head default 80)"),
         vl!(&["-s", "--start-line"], "<N>", Some("1"), "1-based start line (cat)", &["--start"]), vl!(&["-e", "--end-line"], "<N>", None, "1-based inclusive end line (cat)", &["--end"]),
@@ -443,19 +443,19 @@ cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by his
         sw!(&["--line-numbers"], "Prefix each line with line numbers (tail/head/cat/full)").surface(SurfaceMode::Shell),
         sw!(&["--full"], "Verbatim output without chunk headers (full)").surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh history list -n 10", "lsh history grep -i error <history_id>", "lsh history cat -s 100 -e 160 <history_id>"],
+    examples: &["hush history list -n 10", "hush history grep -i error <history_id>", "hush history cat -s 100 -e 160 <history_id>"],
     notes: "Passing a bare `<history_id>` defaults to `tail 80`.");
 
-cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over recent days", "lsh stats [options]",
+cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over recent days", "hush stats [options]",
     flags: &[vl!(&["-d", "--days"], "<N>", Some("7"), "Lookback window in days"), sw!(&["--json"], "Emit JSON statistics").surface(SurfaceMode::Shell)],
-    examples: &["lsh stats", "lsh stats -d 30", "lsh stats --json"], unknown: UnknownFlagMode::Ignore);
+    examples: &["hush stats", "hush stats -d 30", "hush stats --json"], unknown: UnknownFlagMode::Ignore);
 
-cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.lsh/feedback.jsonl", "lsh feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["lsh feedback \"cargo.js hid panic backtrace\""], unknown: UnknownFlagMode::Positional);
+cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.hush/feedback.jsonl", "hush feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["hush feedback \"cargo.js hid panic backtrace\""], unknown: UnknownFlagMode::Positional);
 
-cmd!(CMD_CD, "cd", "Meta", "Set session working directory (MCP lsh_meta action='cd')", "lsh_meta(action=\"cd\", cwd=\"...\")",
+cmd!(CMD_CD, "cd", "Meta", "Set session working directory (MCP hush_meta action='cd')", "hush_meta(action=\"cd\", cwd=\"...\")",
     flags: &[], examples: &[], surface: SurfaceMode::Mcp);
 
-cmd!(CMD_JOBS, "jobs", "Meta", "Manage background jobs (MCP lsh_meta action='jobs')", "lsh_meta(action=\"jobs\", job_action=\"list|status|kill\", job_id=\"...\", wait_sec=N)",
+cmd!(CMD_JOBS, "jobs", "Meta", "Manage background jobs (MCP hush_meta action='jobs')", "hush_meta(action=\"jobs\", job_action=\"list|status|kill\", job_id=\"...\", wait_sec=N)",
     flags: &[
         vl!(&["--job-id"], "<ID>", None, "Background job ID (when action='jobs')").surface(SurfaceMode::Mcp),
         vl!(&["--job-action"], "<list|status|kill>", None, "Job operation (default 'status' when job_id is given, else 'list')").surface(SurfaceMode::Mcp),
@@ -463,30 +463,30 @@ cmd!(CMD_JOBS, "jobs", "Meta", "Manage background jobs (MCP lsh_meta action='job
     ],
     examples: &[], surface: SurfaceMode::Mcp);
 
-cmd!(CMD_INIT, "init", "Meta", "Print agent rules & MCP setup commands (and install example.js filter)", "lsh init [--dry-run]",
+cmd!(CMD_INIT, "init", "Meta", "Print agent rules & MCP setup commands (and install example.js filter)", "hush init [--dry-run]",
     flags: &[sw!(&["--dry-run"], "Print setup guide only")],
-    examples: &["lsh init", "lsh init --dry-run", "lsh --json init"],
+    examples: &["hush init", "hush init --dry-run", "hush --json init"],
     unknown: UnknownFlagMode::Ignore,
     notes: "Print-only setup guide: copy & paste the rules and MCP snippet to your Agent.",
     surface: SurfaceMode::Shell);
 
-cmd!(CMD_FILTER, "filter", "Meta", "Test or install custom QuickJS output filter scripts", "lsh filter test <script.js> [options]\n  lsh filter install <script.js> [--local]",
+cmd!(CMD_FILTER, "filter", "Meta", "Test or install custom QuickJS output filter scripts", "hush filter test <script.js> [options]\n  hush filter install <script.js> [--local]",
     flags: &[
         vl!(&["--cmd"], "<CMD>", None, "Simulated command string (filter test)"), vl!(&["--exit"], "<N>", Some("0"), "Simulated exit code (filter test)"),
         vl!(&["-i", "--input"], "<FILE>", None, "Read raw output from file instead of stdin (filter test)"),
-        sw!(&["--local"], "Install into ./.lsh/filters/ instead of ~/.lsh/filters/ (filter install)"),
+        sw!(&["--local"], "Install into ./.hush/filters/ instead of ~/.hush/filters/ (filter install)"),
     ],
-    examples: &["lsh filter test mytool.js --cmd \"mytool build\" -i sample.log", "lsh filter install mytool.js --local"],
-    unknown: UnknownFlagMode::Ignore, notes: "Filter priority: .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded.",
+    examples: &["hush filter test mytool.js --cmd \"mytool build\" -i sample.log", "hush filter install mytool.js --local"],
+    unknown: UnknownFlagMode::Ignore, notes: "Filter priority: .hush/filters/*.js > ~/.hush/filters/*.js > embedded.",
     surface: SurfaceMode::Shell);
 
 cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage OAuth clients",
-    "lsh mcp [options]\n  lsh mcp --http <addr> [options]\n  lsh mcp clients <list|revoke <id|all>> [--store <path>]",
+    "hush mcp [options]\n  hush mcp --http <addr> [options]\n  hush mcp clients <list|revoke <id|all>> [--store <path>]",
     flags: &[
         vl!(&["--root"], "<dir>", None, "Hard workspace sandbox root (default: cwd)"),
         vl!(&["--default-cwd"], "<dir>", None, "Initial session working directory inside --root", &["--cwd"]),
-        sw!(&["--readonly"], "Hide & reject write/exec tools (lsh_edit, lsh_fs, lsh_run)"),
-        sw!(&["--debug"], "Enable strict [LSH-DEBUG] self-diagnostic directives on errors, filtering, truncation, and grep/batch friction"),
+        sw!(&["--readonly"], "Hide & reject write/exec tools (hush_edit, hush_fs, hush_run)"),
+        sw!(&["--debug"], "Enable strict [HUSH-DEBUG] self-diagnostic directives on errors, filtering, truncation, and grep/batch friction"),
         vl!(&["--max-chars"], "<N>", Some("16384"), "Default per-tool / per-step inline character budget"),
         vl!(&["--max-total-chars"], "<N>", Some("0"), "Max total chars per MCP tool call (0 = unlimited)"),
         vl!(&["--exec-allow"], "<rules>", None, "Comma-separated allowed command prefixes/regexes"), vl!(&["--exec-deny"], "<rules>", None, "Comma-separated denied command prefixes/regexes"),
@@ -500,14 +500,14 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
         vl!(&["--max-concurrent"], "<N>", Some("16"), "Max concurrent tool executions"), vl!(&["--store"], "<path>", None, "Custom authorized clients store path"),
         sw!(&["--no-repl"], "Disable interactive stdin REPL in HTTP mode"),
     ],
-    examples: &["lsh mcp --root C:\\work\\repo", "lsh mcp --http 127.0.0.1:8787 --oauth", "lsh mcp clients list"], unknown: UnknownFlagMode::Ignore,
+    examples: &["hush mcp --root C:\\work\\repo", "hush mcp --http 127.0.0.1:8787 --oauth", "hush mcp clients list"], unknown: UnknownFlagMode::Ignore,
     notes: "Pass `cwd` (absolute or relative to --root) on tool calls when working in a subdirectory of --root.",
     surface: SurfaceMode::Shell);
 
-cmd!(CMD_AGENT_GUIDE, "agent-guide", "Meta", "Print the embedded evergreen AGENT_USAGE.md guide", "lsh agent-guide", flags: &[], examples: &["lsh agent-guide"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
-cmd!(CMD_STATUS, "status", "Meta", "Show lsh health status and host environment info", "lsh status", flags: &[], examples: &["lsh status", "lsh --json health"], aliases: &["health"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_VERSION, "version", "Meta", "Print lsh version and edition (http / stdio)", "lsh version | lsh --version", flags: &[], examples: &["lsh --version", "lsh --json version"], aliases: &["-v", "--version"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
-cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "lsh help [command]\n  lsh <command> --help", flags: &[], examples: &["lsh --help", "lsh help init", "lsh grep --help"], aliases: &["-h", "--help"], unknown: UnknownFlagMode::Positional, surface: SurfaceMode::Shell);
+cmd!(CMD_AGENT_GUIDE, "agent-guide", "Meta", "Print the embedded evergreen AGENT_USAGE.md guide", "hush agent-guide", flags: &[], examples: &["hush agent-guide"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
+cmd!(CMD_STATUS, "status", "Meta", "Show hush health status and host environment info", "hush status", flags: &[], examples: &["hush status", "hush --json health"], aliases: &["health"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_VERSION, "version", "Meta", "Print hush version and edition (http / stdio)", "hush version | hush --version", flags: &[], examples: &["hush --version", "hush --json version"], aliases: &["-v", "--version"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
+cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "hush help [command]\n  hush <command> --help", flags: &[], examples: &["hush --help", "hush help init", "hush grep --help"], aliases: &["-h", "--help"], unknown: UnknownFlagMode::Positional, surface: SurfaceMode::Shell);
 
 pub const COMMANDS: &[&CommandSpec] = &[
     &CMD_CTX, &CMD_MAP, &CMD_TREE, &CMD_LS, &CMD_FIND, &CMD_GREP, &CMD_CAT, &CMD_HEAD, &CMD_TAIL,
@@ -544,10 +544,10 @@ fn format_flag_table(flags: &[FlagDef]) -> String {
 
 pub fn format_global_help() -> String {
     let mut out = format!(
-        "lsh {} — Cross-Language Agent-Native Local Shell\n\nUsage:\n  lsh [global-options] <command> [args...]\n  lsh [global-options] <any-shell-command...>\n  lsh help <command> | lsh <command> --help\n\nGlobal Options:\n{}",
+        "hush {} — Cross-Language Agent-Native Local Shell\n\nUsage:\n  hush [global-options] <command> [args...]\n  hush [global-options] <any-shell-command...>\n  hush help <command> | hush <command> --help\n\nGlobal Options:\n{}",
         CLI_VERSION, format_flag_table(GLOBAL_FLAGS)
     );
-    out.push_str("\nBuilt-in Commands (run `lsh <command> --help` for options & examples):\n");
+    out.push_str("\nBuilt-in Commands (run `hush <command> --help` for options & examples):\n");
     for cat in ["Read", "Edit", "Exec", "Meta"] {
         out.push_str(&format!("\n  [{}]\n", cat));
         for s in COMMANDS.iter().copied().filter(|s| s.surface.supports_shell() && s.category == cat) {
@@ -555,12 +555,12 @@ pub fn format_global_help() -> String {
             out.push_str(&format!("    {:<20} {}\n", lbl, s.summary));
         }
     }
-    out.push_str("\nFilters (priority-ordered chain, native embedded + QuickJS custom):\n  .lsh/filters/*.js > ~/.lsh/filters/*.js > embedded (fallbacks: builtin.js, default.js)\n  Use `lsh filter --help` to test or install custom filters.\n");
+    out.push_str("\nFilters (priority-ordered chain, native embedded + QuickJS custom):\n  .hush/filters/*.js > ~/.hush/filters/*.js > embedded (fallbacks: builtin.js, default.js)\n  Use `hush filter --help` to test or install custom filters.\n");
     out
 }
 
 pub fn format_command_help(spec: &CommandSpec) -> String {
-    let mut out = format!("lsh {} — {}\n", spec.name, spec.summary);
+    let mut out = format!("hush {} — {}\n", spec.name, spec.summary);
     if !spec.aliases.is_empty() { out.push_str(&format!("Aliases: {}\n", spec.aliases.join(", "))); }
     out.push_str(&format!("\nUsage:\n  {}\n", spec.usage));
     if spec.flags.iter().any(|f| f.surface.supports_shell()) {

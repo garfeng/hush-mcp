@@ -13,22 +13,22 @@ function match(ctx) {
 function filter(ctx) {
   const total = ctx.lines.length;
   const entries = ctx.lines
-    .map((l, i) => [i + 1, lsh.relpath(l)])
+    .map((l, i) => [i + 1, hush.relpath(l)])
     .filter(([, l]) => !/^\s*(Compiling|Downloading|Downloaded|Checking|Fresh)\s+/.test(l));
 
   if (ctx.exit_code === 0) {
     const summary = entries.filter(([, l]) => /^\s*(Finished|test result:|running \d+ test)/i.test(l));
     if (summary.length > 0) {
-      const r = lsh.formatChunks(summary, total, ctx.max_chars || 0);
+      const r = hush.formatChunks(summary, total, ctx.max_chars || 0);
       return { text: r.text, summary: summary[summary.length - 1][1].trim(), truncated: Boolean(r.truncated) };
     }
     const tail = entries.filter(([, l]) => l.trim() !== "").slice(-6);
-    const r = lsh.formatChunks(tail, total, ctx.max_chars || 0);
+    const r = hush.formatChunks(tail, total, ctx.max_chars || 0);
     return { text: r.text, summary: "cargo OK", truncated: Boolean(r.truncated) };
   }
 
-  const g = lsh.grep(entries, /^(?:error(?:\[[A-Z0-9]+\])?:|thread '[^']+'(?:\s+\(\d+\))?\s+panicked at|panicked at|test .* FAILED$)|^\s*-->\s+/, { before: 1, after: 4 });
+  const g = hush.grep(entries, /^(?:error(?:\[[A-Z0-9]+\])?:|thread '[^']+'(?:\s+\(\d+\))?\s+panicked at|panicked at|test .* FAILED$)|^\s*-->\s+/, { before: 1, after: 4 });
   const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 60);
-  const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+  const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `cargo failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

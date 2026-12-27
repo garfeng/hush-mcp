@@ -93,7 +93,7 @@ impl McpHandshakeManager {
     pub fn verify_and_consume(&self, candidate: &str) -> (bool, String) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (Some(expected), Some(exp)) = (st.key_norm.clone(), st.expires_at) else {
-            return (false, "pairing window is closed; run 'wait handshake' in the lsh mcp terminal".into());
+            return (false, "pairing window is closed; run 'wait handshake' in the hush mcp terminal".into());
         };
         if Instant::now() >= exp {
             st.clear();

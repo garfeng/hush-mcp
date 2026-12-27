@@ -13,7 +13,7 @@ pub const FEEDBACK_HINT_MD: &str = include_str!("../feedback.md");
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FeedbackRecord {
     pub timestamp: String,
-    pub lsh_version: String,
+    pub hush_version: String,
     pub edition: String,
     pub os: String,
     pub arch: String,
@@ -22,14 +22,14 @@ pub struct FeedbackRecord {
 }
 
 pub fn feedback_file_path() -> Result<PathBuf, ApiError> {
-    if let Ok(custom) = std::env::var("LSH_FEEDBACK_FILE") {
+    if let Ok(custom) = std::env::var("HUSH_FEEDBACK_FILE") {
         let t = custom.trim();
         if !t.is_empty() {
             return Ok(PathBuf::from(t));
         }
     }
     home_dir()
-        .map(|h| h.join(".lsh").join("feedback.jsonl"))
+        .map(|h| h.join(".hush").join("feedback.jsonl"))
         .ok_or_else(|| ApiError::internal("cannot determine home directory"))
 }
 
@@ -47,14 +47,14 @@ pub fn record_feedback_to_path(ctx: &ExecContext, message: &str, path: &Path) ->
     ctx.check_readonly("feedback")?;
     let msg = message.trim();
     if msg.is_empty() {
-        return Err(ApiError::usage("usage: lsh feedback \"<message>\""));
+        return Err(ApiError::usage("usage: hush feedback \"<message>\""));
     }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let rec = FeedbackRecord {
         timestamp: Utc::now().to_rfc3339(),
-        lsh_version: CLI_VERSION.to_string(),
+        hush_version: CLI_VERSION.to_string(),
         edition: if cfg!(feature = "mcp-http") { "http" } else { "stdio" }.to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),

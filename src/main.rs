@@ -1,5 +1,5 @@
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let code = lsh::run(&args);
+    let code = hush::run(&args);
     std::process::exit(code);
 }

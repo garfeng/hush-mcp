@@ -1,21 +1,21 @@
 // ============================================================================
-// lsh Custom QuickJS Filter Example (Reference Template)
+// hush Custom QuickJS Filter Example (Reference Template)
 // ============================================================================
-// Installed by `lsh init` into `~/.lsh/filters/example.js`.
-// Copy this file to `<project>/.lsh/filters/<your-tool>.js` (project-local)
-// or `~/.lsh/filters/<your-tool>.js` (global), then edit `priority`, `match`,
+// Installed by `hush init` into `~/.hush/filters/example.js`.
+// Copy this file to `<project>/.hush/filters/<your-tool>.js` (project-local)
+// or `~/.hush/filters/<your-tool>.js` (global), then edit `priority`, `match`,
 // and `filter`.
 //
 // Priority order:
-//   Higher `priority` runs first (tie-break: .lsh/filters > ~/.lsh/filters > embedded).
+//   Higher `priority` runs first (tie-break: .hush/filters > ~/.hush/filters > embedded).
 //   Embedded language filters use priority = 0; fallback `default.js` uses -1000000.
 //   This template uses -2000000 (below `default.js`) AND `match() => false` so it
 //   never activates or incurs QuickJS startup cost until you customize it.
 //   When writing a real filter, raise priority (e.g. `const priority = 100;` or `// @priority 100`).
 //
 // Test your filter locally before installing:
-//   lsh filter test mytool.js --cmd "mytool build" --exit 1 -i sample.log
-//   lsh filter install mytool.js --local
+//   hush filter test mytool.js --cmd "mytool build" --exit 1 -i sample.log
+//   hush filter install mytool.js --local
 // ============================================================================
 
 const priority = -2000000;
@@ -31,7 +31,7 @@ const priority = -2000000;
  *   ctx.cwd         : string   - Working directory path
  *   ctx.exit_code   : number   - Process exit code (0 = success)
  *   ctx.duration_ms : number   - Execution duration in milliseconds
- *   ctx.builtin     : boolean  - true for built-in lsh commands (cat/grep/...)
+ *   ctx.builtin     : boolean  - true for built-in hush commands (cat/grep/...)
  *   ctx.max_chars   : number   - Inline character budget (default 16384)
  */
 
@@ -39,7 +39,7 @@ function match(ctx) {
   // This example template always returns false so it never intercepts commands.
   // Uncomment or adapt one of the match examples below in your own filter:
   //
-  // Example 1: Match by command name / subcommand (skip built-in lsh commands)
+  // Example 1: Match by command name / subcommand (skip built-in hush commands)
   //   if (ctx.builtin) return false;
   //   return /(?:^|[\s/\\])mytool(?:\.exe)?\s+(?:build|test|lint)(?:\s|$)/i.test(ctx.cmd);
   //
@@ -59,9 +59,9 @@ function match(ctx) {
 }
 
 /**
- * Host helper methods provided by `lsh` inside the QuickJS sandbox:
+ * Host helper methods provided by `hush` inside the QuickJS sandbox:
  *
- * 1. lsh.grep(input, pattern, opts?) -> { text, count, matches, truncated }
+ * 1. hush.grep(input, pattern, opts?) -> { text, count, matches, truncated }
  *    Native Rust regex/literal matcher with merged context windows & `@@ lines A-B / N @@` headers.
  *    - input   : string | string[] | [lineNum, text][] | { line, text }[]
  *                (passing `[lineNum, text][]` preserves original 1-based line numbers
@@ -86,18 +86,18 @@ function match(ctx) {
  *                  truncated : boolean
  *                }
  *
- * 2. lsh.formatChunks(entries, totalLines, maxChars) -> { text, truncated }
+ * 2. hush.formatChunks(entries, totalLines, maxChars) -> { text, truncated }
  *    Formats `[lineNum, text]` or `{ line, text }` entries into merged `@@ lines A-B / N @@`
  *    hunks with automatic head/tail budgeting when output exceeds `maxChars`.
  *    Use `lineNum = 0` for synthetic summary lines (printed without chunk headers).
  *
- * 3. lsh.relpath(line) -> string
+ * 3. hush.relpath(line) -> string
  *    Rewrites absolute paths inside `ctx.cwd` into compact relative paths.
  *
- * 4. lsh.stripAnsi(text) -> string
+ * 4. hush.stripAnsi(text) -> string
  *    Strips ANSI color/CSI/OSC escape sequences (note: `ctx.lines` is already stripped).
  *
- * 5. lsh.truncate(text, maxChars) -> string
+ * 5. hush.truncate(text, maxChars) -> string
  *    Head/tail truncates a raw string to `maxChars` with an omission banner.
  */
 
@@ -106,10 +106,10 @@ function filter(ctx) {
   // Below are common filter patterns you can copy & adapt:
   //
   // --------------------------------------------------------------------------
-  // Pattern A: 1-liner error extraction with `lsh.grep`
+  // Pattern A: 1-liner error extraction with `hush.grep`
   // --------------------------------------------------------------------------
   // if (ctx.exit_code !== 0) {
-  //   const r = lsh.grep(ctx.lines, /error|fatal|exception|panic|FAIL/i, {
+  //   const r = hush.grep(ctx.lines, /error|fatal|exception|panic|FAIL/i, {
   //     before: 1,
   //     after: 3,
   //     maxChars: ctx.max_chars || 0,
@@ -128,19 +128,19 @@ function filter(ctx) {
   // --------------------------------------------------------------------------
   // const total = ctx.lines.length;
   // const entries = ctx.lines
-  //   .map((l, i) => [i + 1, lsh.relpath(l)])
+  //   .map((l, i) => [i + 1, hush.relpath(l)])
   //   .filter(([, l]) => !/^\s*(INFO|DEBUG|Downloading)\b/.test(l));
   //
   // if (ctx.exit_code === 0) {
-  //   const sum = lsh.grep(entries, /passed|succeeded|finished/i);
+  //   const sum = hush.grep(entries, /passed|succeeded|finished/i);
   //   const kept = sum.count > 0 ? sum.matches.slice(-6) : entries.slice(-6);
-  //   const r = lsh.formatChunks(kept, total, ctx.max_chars || 0);
+  //   const r = hush.formatChunks(kept, total, ctx.max_chars || 0);
   //   return { text: r.text, summary: "mytool OK", truncated: Boolean(r.truncated) };
   // }
   //
-  // const err = lsh.grep(entries, /error|fail|traceback/i, { before: 1, after: 2 });
+  // const err = hush.grep(entries, /error|fail|traceback/i, { before: 1, after: 2 });
   // const finalEntries = err.count > 0 ? err.matches.slice(0, 60) : entries.slice(-25);
-  // const r = lsh.formatChunks(finalEntries, total, ctx.max_chars || 0);
+  // const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
   // return { text: r.text, summary: `mytool failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 
   return null;

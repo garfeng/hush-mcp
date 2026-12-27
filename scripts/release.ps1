@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Build and package all lsh Rust release zip archives (Full + Lite/nomcp across Windows, Linux, macOS) using cargo zigbuild.
+  Build and package all hush Rust release zip archives (Full + Lite/nomcp across Windows, Linux, macOS) using cargo zigbuild.
 .EXAMPLE
   pwsh -File scripts/release.ps1
   pwsh -File scripts/release.ps1 -OutDir dist -Version 2.0.0
@@ -56,10 +56,10 @@ try {
 
     foreach ($t in $targets) {
         foreach ($ed in $editions) {
-            $stageName = "lsh-v$Version-$($t.OS)-$($t.Arch)$($ed.Suffix)"
+            $stageName = "hush-v$Version-$($t.OS)-$($t.Arch)$($ed.Suffix)"
             $stageDir  = Join-Path $absOut $stageName
             $zipPath   = Join-Path $absOut "$stageName.zip"
-            $binName   = "lsh" + $t.Ext
+            $binName   = "hush" + $t.Ext
             $binPath   = Join-Path $stageDir $binName
 
             New-Item -ItemType Directory -Path $stageDir | Out-Null

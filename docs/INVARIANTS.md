@@ -1,6 +1,6 @@
-# Formal Invariants, Counterexamples, and Proofs (`lsh`)
+# Formal Invariants, Counterexamples, and Proofs (`hush`)
 
-This document catalogs every implicit safety, security, algebraic, and liveness invariant in `lsh`, together with concrete **pre-fix counterexamples** (discovered via manual audit and randomized property testing), the **hardening fixes** applied, **formal proof sketches**, and corresponding executable **property tests** in [`tests/property_tests.rs`](../tests/property_tests.rs).
+This document catalogs every implicit safety, security, algebraic, and liveness invariant in `hush`, together with concrete **pre-fix counterexamples** (discovered via manual audit and randomized property testing), the **hardening fixes** applied, **formal proof sketches**, and corresponding executable **property tests** in [`tests/property_tests.rs`](../tests/property_tests.rs).
 
 ---
 
@@ -28,7 +28,7 @@ This document catalogs every implicit safety, security, algebraic, and liveness 
 - **Pre-fix counterexamples**:
   - `delete_path` called `ctx.resolve_path` (which follows symlinks) rather than `ctx.resolve_path_nofollow`, allowing deletion or error confusion on symlinks inside sandbox.
   - `copy_path` / `move_path` did not re-validate `final_dst` after directory-target filename joining (`dst.join(src.file_name())`), nor destination symlinks inside `copy_dir_recursive`.
-  - `lsh_batch` / `lsh_run` in MCP joined relative `cwd` twice and skipped `resolve_cwd()`.
+  - `hush_batch` / `hush_run` in MCP joined relative `cwd` twice and skipped `resolve_cwd()`.
 - **Proof sketch** (`src/sandbox.rs::resolve_real_path`, `is_resolved_within_canon_root`):
   - `resolve_real_path(p)` walks upward from `clean_path(p)` to the deepest existing ancestor $a$, canonicalizes $a$ via `fs::canonicalize` (resolving all OS symlinks/junctions), and appends the remaining clean non-existent tail $t$ (which contains no `..` by `I-PATH-1`).
   - `is_resolved_within_canon_root` compares normalized path components one-by-one (`r_comps.len() <= p_comps.len()` and pairwise equal), avoiding string-prefix false positives (e.g., `/tmp/root2` vs `/tmp/root`).
@@ -137,7 +137,7 @@ This document catalogs every implicit safety, security, algebraic, and liveness 
 - **Formal statement**:
   1. Inline boolean flags `--flag=false` / `=0` / `=no` NEVER enable the switch.
   2. `spec.wants_help(args)` skips value tokens following value-taking flags (so `--old -h` is data, not help) and stops at `--`.
-  3. Positional arguments after `--` are excluded from `pre_sep_pos()` (so `lsh grep -- --json src` is valid, not a misplaced global flag).
+  3. Positional arguments after `--` are excluded from `pre_sep_pos()` (so `hush grep -- --json src` is valid, not a misplaced global flag).
   4. `--view <spec>` preserves previously parsed `-i`, `-F`, `-E`, `--view-limit`, and explicit `-C` modifiers.
   5. `batch_dsl::parse_dsl_line` delegates directly to `args::CMD_*` specs, guaranteeing identical flag/type normalization (e.g., `@find -t f` $\to$ `"file"`).
 - **Property test**: `prop_args_global_flags_and_batch_dsl`.
@@ -145,7 +145,7 @@ This document catalogs every implicit safety, security, algebraic, and liveness 
 ### `I-INIT-1`: Rule Card Merge Idempotence, Fence Safety & Strict Encoding
 - **Formal statement**:
   1. $\text{merge\_rule\_card}(\text{merge\_rule\_card}(x, fm), fm) = \text{merge\_rule\_card}(x, fm)$.
-  2. `<!-- LSH_START -->` / `<!-- LSH_END -->` markers inside Markdown fenced code blocks (`` ``` `` or `~~~`) are never matched or overwritten.
+  2. `<!-- HUSH_START -->` / `<!-- HUSH_END -->` markers inside Markdown fenced code blocks (`` ``` `` or `~~~`) are never matched or overwritten.
   3. Existing files with odd-length UTF-16 payloads or invalid UTF-8 fail cleanly before any write.
 - **Property test**: `prop_init_merge_idempotent_fence_safe_and_utf16_strict`.
 
@@ -193,7 +193,7 @@ This document catalogs every implicit safety, security, algebraic, and liveness 
 |---|---|---|
 | `3b73aa7` | ANSI/CR history alignment & CLI flags | `prop_ansi_and_cr_overwrite_idempotent_and_clean`, `prop_history_stats_shell_and_native_filters` |
 | `69981ac` | Sandbox containment & exec policy chaining | `prop_sandbox_path_containment`, `prop_exec_policy_blocks_all_bypasses` |
-| `4f40b4c`, `f7aca40` | `lsh init` safe merge & UTF-16 handling | `prop_init_merge_idempotent_fence_safe_and_utf16_strict` |
+| `4f40b4c`, `f7aca40` | `hush init` safe merge & UTF-16 handling | `prop_init_merge_idempotent_fence_safe_and_utf16_strict` |
 | `314168e` | Per-step budget & grep context/path handling | `prop_chunk_budget_strictly_bounded_and_grep_never_panics`, `prop_args_global_flags_and_batch_dsl` |
 | `ac7932c` | Batch DSL flags, exec policy & init update | `prop_args_global_flags_and_batch_dsl`, `prop_exec_policy_blocks_all_bypasses` |
 | `1645159` | Stats formatting & init rule card <= 25 lines | `prop_history_stats_shell_and_native_filters`, `test_init_card_under_25_lines_and_stats_and_check` |

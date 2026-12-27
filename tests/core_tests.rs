@@ -1,25 +1,25 @@
-use lsh::batch::{execute_batch, execute_batch_opts, execute_batch_with_budget, water_fill_budgets};
-use lsh::batch_dsl::parse_batch_input;
-use lsh::ctx::build_workspace_ctx;
-use lsh::denoise::{denoise_command_output, normalize_cr_overwrites, strip_ansi};
-use lsh::fs_ops::{
+use hush::batch::{execute_batch, execute_batch_opts, execute_batch_with_budget, water_fill_budgets};
+use hush::batch_dsl::parse_batch_input;
+use hush::ctx::build_workspace_ctx;
+use hush::denoise::{denoise_command_output, normalize_cr_overwrites, strip_ansi};
+use hush::fs_ops::{
     copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, grep_search, list_dir,
     mkdir_path, move_path, read_file_lines, stat_path, sysinfo, tree_dir, which_cmds,
     write_file_atomic, GrepOptions,
 };
-use lsh::history::{
+use hush::history::{
     apply_client_output_policy, is_valid_history_id, new_random_history_id, run_history_command,
     save_history_full,
 };
-use lsh::init::run_init;
-use lsh::jsfilter::{
+use hush::init::run_init;
+use hush::jsfilter::{
     cmd_filter_install, cmd_filter_test, eval_single_js_filter, run_js_filters,
     sync_embedded_filters_to_dir, JsFilterInput, EMBEDDED_JS_FILTERS,
 };
-use lsh::map::build_repo_map;
-use lsh::shell::{build_command_string, exec_shell_raw, ShellExecRequest};
-use lsh::stats::{record_stat, run_stats};
-use lsh::types::{ExecContext, GlobalOptions, ViewOptions};
+use hush::map::build_repo_map;
+use hush::shell::{build_command_string, exec_shell_raw, ShellExecRequest};
+use hush::stats::{record_stat, run_stats};
+use hush::types::{ExecContext, GlobalOptions, ViewOptions};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -31,7 +31,7 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn temp_dir(prefix: &str) -> PathBuf {
     let n = TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
     let p = std::env::temp_dir().join(format!(
-        "lsh_test_{}_{}_{}",
+        "hush_test_{}_{}_{}",
         prefix,
         std::process::id(),
         n
@@ -44,17 +44,17 @@ fn temp_dir(prefix: &str) -> PathBuf {
 fn ctx_for(dir: &PathBuf) -> ExecContext {
     let mut opts = GlobalOptions::default();
     opts.cwd = dir.display().to_string();
-    opts.history_dir = dir.join(".lsh_hist").display().to_string();
+    opts.history_dir = dir.join(".hush_hist").display().to_string();
     ExecContext::new(opts)
 }
 
 #[test]
 fn test_cli_version_help_agent_guide() {
-    assert_eq!(lsh::run(&["version".to_string()]), 0);
-    assert_eq!(lsh::run(&["--json".to_string(), "version".to_string()]), 0);
-    assert_eq!(lsh::run(&["help".to_string()]), 0);
-    assert_eq!(lsh::run(&["agent-guide".to_string()]), 0);
-    assert!(lsh::cli::AGENT_USAGE_MD.contains("lsh"));
+    assert_eq!(hush::run(&["version".to_string()]), 0);
+    assert_eq!(hush::run(&["--json".to_string(), "version".to_string()]), 0);
+    assert_eq!(hush::run(&["help".to_string()]), 0);
+    assert_eq!(hush::run(&["agent-guide".to_string()]), 0);
+    assert!(hush::cli::AGENT_USAGE_MD.contains("hush"));
 }
 
 #[test]
@@ -266,8 +266,8 @@ fn test_batch_dsl_and_execution() {
 
 #[test]
 fn test_denoise_layers_and_quickjs_sandbox() {
-    use lsh::denoise::{process_output, OutputRequest};
-    use lsh::jsfilter::{collect_js_filters, parse_js_filter_priority};
+    use hush::denoise::{process_output, OutputRequest};
+    use hush::jsfilter::{collect_js_filters, parse_js_filter_priority};
 
     let dir = temp_dir("denoise");
     assert_eq!(strip_ansi("\x1b[31mERROR\x1b[0m"), "ERROR");
@@ -275,7 +275,7 @@ fn test_denoise_layers_and_quickjs_sandbox() {
 
     // All 10 embedded default JS filters compiled into binary and extracted without overwriting.
     assert_eq!(EMBEDDED_JS_FILTERS.len(), 10);
-    let filters_dir = dir.join(".lsh").join("filters");
+    let filters_dir = dir.join(".hush").join("filters");
     fs::create_dir_all(&filters_dir).unwrap();
     fs::write(filters_dir.join("cargo.js"), "// user custom cargo.js\n").unwrap();
     let copied = sync_embedded_filters_to_dir(&filters_dir, false).unwrap();
@@ -352,11 +352,11 @@ function filter(ctx) {
     assert!(res_inf.is_err());
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 
-    // Helper API lsh.stripAnsi
+    // Helper API hush.stripAnsi
     let helper_code = r#"
 function match(ctx) { return true; }
 function filter(ctx) {
-    return { text: lsh.stripAnsi("\x1b[32mok\x1b[0m"), summary: "ok" };
+    return { text: hush.stripAnsi("\x1b[32mok\x1b[0m"), summary: "ok" };
 }
 "#;
     let res_ok = eval_single_js_filter("helper.js", helper_code, &js_in, 50).unwrap();
@@ -370,11 +370,11 @@ function filter(ctx) {
 
     let (inst_txt, _) = cmd_filter_install(&custom_js, true, &dir).unwrap();
     assert!(inst_txt.contains("custom.js"));
-    assert!(dir.join(".lsh").join("filters").join("custom.js").exists());
-    let _ = fs::remove_file(dir.join(".lsh").join("filters").join("custom.js"));
+    assert!(dir.join(".hush").join("filters").join("custom.js").exists());
+    let _ = fs::remove_file(dir.join(".hush").join("filters").join("custom.js"));
 
     // Small (<16K) output compressed by default.js MUST archive history and include both
-    // the exact history_id and the `.lsh/filters/<cmd>.js` hint.
+    // the exact history_id and the `.hush/filters/<cmd>.js` hint.
     let mut h_opts = GlobalOptions::default();
     h_opts.history_dir = dir.join("hist").display().to_string();
     let small_noisy = "repeat line\nrepeat line\nrepeat line\nrepeat line\nfinal ok\n";
@@ -395,7 +395,7 @@ function filter(ctx) {
     assert_eq!(gen_res.filter_name, "default.js");
     assert_eq!(gen_res.history_id.len(), 22);
     assert!(gen_res.text.contains(&gen_res.history_id));
-    assert!(gen_res.text.contains(".lsh/filters/weirdtool-run.js"));
+    assert!(gen_res.text.contains(".hush/filters/weirdtool-run.js"));
     let (full_back, _) = run_history_command(&h_opts, &["full".into(), gen_res.history_id]).unwrap();
     assert!(full_back.contains("repeat line\nrepeat line\nrepeat line\nrepeat line"));
 
@@ -416,9 +416,9 @@ function filter(ctx) {
     assert!(cust_res.custom_rule_matched);
     assert_eq!(cust_res.history_id.len(), 22);
     assert!(cust_res.text.contains(&cust_res.history_id));
-    assert!(!cust_res.text.contains(".lsh/filters/mytool-build.js"));
+    assert!(!cust_res.text.contains(".hush/filters/mytool-build.js"));
 
-    // >16K distinct output is truncated inside default.js via lsh.truncate and bypassed by --full
+    // >16K distinct output is truncated inside default.js via hush.truncate and bypassed by --full
     let huge: String = (0..1200)
         .map(|i| format!("row {:04}: payload_0123456789abcdef\n", i))
         .collect(); // >38KB of distinct lines
@@ -508,14 +508,14 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(out.contains("Option A: MCP Mode"));
     assert!(out.contains("Option B: CLI-Only Mode"));
     assert!(out.contains("\"mcpServers\""));
-    assert!(out.contains("claude mcp add lsh -- lsh mcp"));
-    assert!(out.contains("codex mcp add lsh -- lsh mcp"));
+    assert!(out.contains("claude mcp add hush -- hush mcp"));
+    assert!(out.contains("codex mcp add hush -- hush mcp"));
 
     record_stat("cargo test", 10000, 500, "cargo.js", 0);
     record_stat("dotnet build", 8000, 400, "dotnet.js", 0);
     record_stat("pwsh -File build.ps1", 6000, 300, "powershell.js", 0);
     record_stat("git status", 1000, 900, "default.js", 0);
-    lsh::stats::record_stat_ext("batch (4 steps)", 12000, 1800, "batch", 0, "batch", 4);
+    hush::stats::record_stat_ext("batch (4 steps)", 12000, 1800, "batch", 0, "batch", 4);
     let (stats_txt, stats_json) = run_stats(7).unwrap();
     assert!(stats_json.is_object());
     assert!(stats_json["batch_runs"].as_u64().unwrap_or(0) >= 1);
@@ -536,10 +536,10 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(stats_txt.contains("| - Other"));
     assert!(stats_txt.contains("| Tool Calls"));
     assert!(!stats_txt.contains("Summary (est. tokens)"));
-    assert_eq!(lsh::stats::format_bytes(512), "512 B");
-    assert_eq!(lsh::stats::format_bytes(2048), "2.0 KB");
-    assert_eq!(lsh::stats::format_bytes(3 * 1024 * 1024), "3.00 MB");
-    assert_eq!(lsh::stats::format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+    assert_eq!(hush::stats::format_bytes(512), "512 B");
+    assert_eq!(hush::stats::format_bytes(2048), "2.0 KB");
+    assert_eq!(hush::stats::format_bytes(3 * 1024 * 1024), "3.00 MB");
+    assert_eq!(hush::stats::format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
 
     let (chk_txt, chk_json, all_passed) = execute_batch_opts(
         &ctx,
@@ -560,7 +560,7 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     let cmd_str = build_command_string(&["echo".into(), "hello world".into()], "sh");
     assert!(cmd_str.contains("hello world"));
     let req = ShellExecRequest {
-        command: "echo lsh_shell_ok".into(),
+        command: "echo hush_shell_ok".into(),
         shell: None,
         cwd: None,
         env: HashMap::new(),
@@ -568,14 +568,14 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     };
     let res = exec_shell_raw(&ctx, &req, None).unwrap();
     assert_eq!(res["exit_code"], json!(0));
-    assert!(res["stdout"].as_str().unwrap().contains("lsh_shell_ok"));
+    assert!(res["stdout"].as_str().unwrap().contains("hush_shell_ok"));
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn test_feedback_command_and_readonly() {
-    use lsh::feedback::record_feedback_to_path;
+    use hush::feedback::record_feedback_to_path;
 
     let dir = temp_dir("feedback");
     fs::write(
@@ -619,8 +619,8 @@ fn test_feedback_command_and_readonly() {
 
 #[test]
 fn test_audit_p0_regressions_builtin_crlf_and_exec_policy() {
-    use lsh::denoise::{process_output, OutputRequest};
-    use lsh::sandbox::McpExecPolicy;
+    use hush::denoise::{process_output, OutputRequest};
+    use hush::sandbox::McpExecPolicy;
 
     let dir = temp_dir("audit_p0");
     let mut opts = GlobalOptions::default();
@@ -744,15 +744,15 @@ fn test_audit_p2_batch_flags_and_init_update() {
     assert!(!grep_out.contains("beta.txt"));
     assert!(grep_out.contains("hello NEEDLE_TOKEN world"));
 
-    // 3. lsh init is print-only: prints AGENT_USAGE.md (MCP + CLI options) and never modifies host Agent files
+    // 3. hush init is print-only: prints AGENT_USAGE.md (MCP + CLI options) and never modifies host Agent files
     let (init_out, _) = run_init(&ctx, true).unwrap();
     assert!(init_out.contains("Option A: MCP Mode"));
     assert!(init_out.contains("Option B: CLI-Only Mode"));
     assert!(init_out.contains("\"mcpServers\""));
-    assert!(init_out.contains("claude mcp add lsh -- lsh mcp"));
-    assert!(init_out.contains("codex mcp add lsh -- lsh mcp"));
+    assert!(init_out.contains("claude mcp add hush -- hush mcp"));
+    assert!(init_out.contains("codex mcp add hush -- hush mcp"));
     assert!(!dir.join("AGENTS.md").exists());
-    assert!(!dir.join(".cursor/rules/lsh.mdc").exists());
+    assert!(!dir.join(".cursor/rules/hush.mdc").exists());
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -828,9 +828,9 @@ fn test_feedback_regressions_per_step_budget_grep_context_paths_and_find_substri
 
 #[test]
 fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
-    use lsh::denoise::{process_output, OutputRequest};
+    use hush::denoise::{process_output, OutputRequest};
     let dir = temp_dir("broken_filter_fallback");
-    let fdir = dir.join(".lsh").join("filters");
+    let fdir = dir.join(".hush").join("filters");
     fs::create_dir_all(&fdir).unwrap();
 
     // 1. Broken workspace override `go.js` (throws) must safely fall back to embedded `go.js`
@@ -843,7 +843,7 @@ fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
     let opts = GlobalOptions::default();
     let res = process_output(OutputRequest {
         command: "go test ./...",
-        stdout: "go: downloading foo v1.0.0\nok  \tlocalmcp/lsh\t0.123s\n",
+        stdout: "go: downloading foo v1.0.0\nok  \tlocalmcp/hush\t0.123s\n",
         stderr: "",
         cwd: &dir.display().to_string(),
         exit_code: 0,
@@ -854,7 +854,7 @@ fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
         record_stats: false,
     });
     assert_eq!(res.filter_name, "go.js");
-    assert!(res.text.contains("ok  \tlocalmcp/lsh"));
+    assert!(res.text.contains("ok  \tlocalmcp/hush"));
     assert!(!res.text.contains("go: downloading"));
 
     // 2. Working workspace override `go.js` takes precedence over embedded `go.js`
@@ -865,7 +865,7 @@ fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
     .unwrap();
     let res2 = process_output(OutputRequest {
         command: "go test ./...",
-        stdout: "ok  \tlocalmcp/lsh\t0.123s\n",
+        stdout: "ok  \tlocalmcp/hush\t0.123s\n",
         stderr: "",
         cwd: &dir.display().to_string(),
         exit_code: 0,
@@ -879,17 +879,17 @@ fn test_broken_user_filter_falls_back_to_embedded_and_evergreen_agent_usage() {
     assert!(res2.text.contains("CUSTOM_GO_WIN"));
 
     // 3. AGENT_RULE_CARD is embedded from AGENT_USAGE.md (Option A MCP + Option B CLI) and stays compact (<= 25 lines)
-    assert!(lsh::init::AGENT_RULE_CARD.lines().count() <= 25);
-    assert!(lsh::init::AGENT_RULE_CARD.contains("lsh --help"));
-    assert!(lsh::init::AGENT_RULE_CARD.contains("lsh help <cmd>"));
-    assert!(!lsh::init::AGENT_RULE_CARD.contains("--raw"));
+    assert!(hush::init::AGENT_RULE_CARD.lines().count() <= 25);
+    assert!(hush::init::AGENT_RULE_CARD.contains("hush --help"));
+    assert!(hush::init::AGENT_RULE_CARD.contains("hush help <cmd>"));
+    assert!(!hush::init::AGENT_RULE_CARD.contains("--raw"));
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn test_git_chunks_grep_context_and_history_line_numbers() {
-    use lsh::denoise::{process_output, OutputRequest};
+    use hush::denoise::{process_output, OutputRequest};
 
     let dir = temp_dir("chunks_and_grep_ctx");
     let ctx = ctx_for(&dir);
@@ -985,7 +985,7 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
     });
     assert_eq!(cargo_res.filter_name, "cargo.js");
     assert!(cargo_res.text.contains("@@ lines 21-24 / 24 @@"), "got: {}", cargo_res.text);
-    assert!(cargo_res.text.contains("lsh history cat -s A -e B"));
+    assert!(cargo_res.text.contains("hush history cat -s A -e B"));
 
     // 5. Truncation emits @@ lines 1-H / N @@ and @@ lines T-N / N @@ matching raw history
     let huge: String = (1..=600).map(|i| format!("row_{:04}: payload_abcdefghijklmnopqrstuvwxyz\n", i)).collect();
@@ -1011,7 +1011,7 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
 
 #[test]
 fn test_security_and_fragile_hardening() {
-    use lsh::sandbox::McpExecPolicy;
+    use hush::sandbox::McpExecPolicy;
 
     let dir = temp_dir("security_fragile_hardening");
     let ctx = ctx_for(&dir);
@@ -1084,17 +1084,17 @@ fn test_security_and_fragile_hardening() {
     assert_eq!(GrepOptions::resolve_context(None, 0, 0), 1);
     assert_eq!(GrepOptions::resolve_context(None, 2, 0), 0);
     assert_eq!(GrepOptions::resolve_context(Some(3), 2, 0), 3);
-    assert_eq!(lsh::error::parse_num_flag::<usize>("-n", "42").unwrap(), 42);
-    assert!(lsh::error::parse_num_flag::<usize>("-n", "bad").is_err());
+    assert_eq!(hush::error::parse_num_flag::<usize>("-n", "42").unwrap(), 42);
+    assert!(hush::error::parse_num_flag::<usize>("-n", "bad").is_err());
     let atomic_p = dir.join("nested_atomic").join("data.bin");
-    lsh::fs_ops::write_bytes_atomic(&atomic_p, b"atomic_ok", false).unwrap();
+    hush::fs_ops::write_bytes_atomic(&atomic_p, b"atomic_ok", false).unwrap();
     assert_eq!(fs::read(&atomic_p).unwrap(), b"atomic_ok");
     let invalid_re_view = ViewOptions {
         mode: "grep".into(),
         pattern: "[unclosed".into(),
         ..Default::default()
     };
-    let (v_out, _) = lsh::view::apply_view("ok\nhit [unclosed bracket\nend\n", &invalid_re_view).unwrap();
+    let (v_out, _) = hush::view::apply_view("ok\nhit [unclosed bracket\nend\n", &invalid_re_view).unwrap();
     assert!(v_out.contains("hit [unclosed bracket"));
 
     let _ = fs::remove_dir_all(&dir);
@@ -1102,7 +1102,7 @@ fn test_security_and_fragile_hardening() {
 
 #[test]
 fn test_unified_args_schema_and_auto_help() {
-    use lsh::args::{
+    use hush::args::{
         find_command, format_command_help, format_global_help, is_help_flag, CMD_CAT, CMD_EDIT,
         CMD_GREP, CMD_HEAD, CMD_INIT, CMD_MCP, COMMANDS,
     };
@@ -1124,7 +1124,7 @@ fn test_unified_args_schema_and_auto_help() {
 
     // Global help dynamically lists commands and points to per-command --help
     let global = format_global_help();
-    assert!(global.contains("lsh <command> --help"));
+    assert!(global.contains("hush <command> --help"));
     assert!(global.contains("[Read]"));
     assert!(global.contains("[Edit]"));
     assert!(global.contains("[Exec]"));
@@ -1160,7 +1160,7 @@ fn test_unified_args_schema_and_auto_help() {
     let mcp_help = format_command_help(&CMD_MCP);
     assert!(mcp_help.contains("--max-chars"));
     assert!(mcp_help.contains("--max-total-chars"));
-    assert!(!mcp_help.contains("lsh_patch"));
+    assert!(!mcp_help.contains("hush_patch"));
 
     let p_cat = CMD_CAT.parse(&["-n".into(), "--plain".into(), "a.rs".into()]).unwrap();
     assert!(!p_cat.last_toggle("-n", "--plain", false));
@@ -1179,11 +1179,11 @@ fn test_unified_args_schema_and_auto_help() {
     assert!(is_help_flag(&["-n".into(), "20".into(), "-h".into()]));
     assert!(!is_help_flag(&["--".into(), "--help".into()]));
 
-    // End-to-end CLI invocation: `lsh init --help` and `lsh help grep` exit 0
-    assert_eq!(lsh::run(&["init".into(), "--help".into()]), 0);
-    assert_eq!(lsh::run(&["help".into(), "grep".into()]), 0);
-    assert_eq!(lsh::run(&["run".into(), "--help".into()]), 0);
-    assert_ne!(lsh::run(&["help".into(), "no_such_cmd_xyz".into()]), 0);
+    // End-to-end CLI invocation: `hush init --help` and `hush help grep` exit 0
+    assert_eq!(hush::run(&["init".into(), "--help".into()]), 0);
+    assert_eq!(hush::run(&["help".into(), "grep".into()]), 0);
+    assert_eq!(hush::run(&["run".into(), "--help".into()]), 0);
+    assert_ne!(hush::run(&["help".into(), "no_such_cmd_xyz".into()]), 0);
 }
 
 #[test]
@@ -1191,19 +1191,19 @@ fn test_init_print_only_non_destructive_and_write_content_file() {
     let dir = temp_dir("init_safe_and_write_cf");
     let ctx = ctx_for(&dir);
 
-    // 1. Existing AGENTS.md (even GBK / binary) is NEVER touched by lsh init
+    // 1. Existing AGENTS.md (even GBK / binary) is NEVER touched by hush init
     let agents_path = dir.join("AGENTS.md");
     let gbk_bytes = vec![0xD6u8, 0xD0, 0xCE, 0xC4, 0x0A]; // "中文\n" in GBK
     fs::write(&agents_path, &gbk_bytes).unwrap();
     let (out, json_val) = run_init(&ctx, false).unwrap();
-    assert!(out.contains("# lsh Agent Setup"));
+    assert!(out.contains("# hush Agent Setup"));
     assert!(out.contains("mcpServers"));
     assert_eq!(json_val["dry_run"].as_bool(), Some(false));
     assert_eq!(fs::read(&agents_path).unwrap(), gbk_bytes);
 
-    // 5. `lsh write --content ""` explicitly allows empty content; `--allow-empty` parses cleanly
+    // 5. `hush write --content ""` explicitly allows empty content; `--allow-empty` parses cleanly
     let empty_target = dir.join("empty.txt");
-    let code = lsh::run(&[
+    let code = hush::run(&[
         "--cwd".into(),
         dir.display().to_string(),
         "write".into(),
@@ -1213,7 +1213,7 @@ fn test_init_print_only_non_destructive_and_write_content_file() {
     ]);
     assert_eq!(code, 0);
     assert_eq!(fs::read_to_string(&empty_target).unwrap(), "");
-    assert!(lsh::args::CMD_WRITE
+    assert!(hush::args::CMD_WRITE
         .parse(&["--allow-empty".into(), "empty.txt".into()])
         .unwrap()
         .has("--allow-empty"));
@@ -1221,23 +1221,23 @@ fn test_init_print_only_non_destructive_and_write_content_file() {
     // 6. History archive strips ANSI escape codes while keeping exact line count
     let hist_dir = dir.join("hist_ansi");
     let ansi_log = "\x1b[31;1mParserError:\x1b[0m\n\x1b[36;1mLine |\x1b[0m\n   4 | --bogus\n";
-    let (hid, log_path) = lsh::history::save_history_full(&hist_dir, ansi_log, "pwsh", "cli").unwrap();
+    let (hid, log_path) = hush::history::save_history_full(&hist_dir, ansi_log, "pwsh", "cli").unwrap();
     assert_eq!(hid.len(), 22);
     let saved = fs::read_to_string(&log_path).unwrap();
     assert!(!saved.contains('\x1b'), "history log must not contain ANSI escape codes");
     assert_eq!(saved, "ParserError:\nLine |\n   4 | --bogus\n");
 
     // 7. Signed byte/token formatting helper
-    assert_eq!(lsh::stats::format_bytes_signed(-600), "-600 B");
-    assert_eq!(lsh::stats::format_bytes_signed(-2048), "-2.0 KB");
-    assert_eq!(lsh::stats::format_tokens_signed(-500), "-~500");
+    assert_eq!(hush::stats::format_bytes_signed(-600), "-600 B");
+    assert_eq!(hush::stats::format_bytes_signed(-2048), "-2.0 KB");
+    assert_eq!(hush::stats::format_tokens_signed(-500), "-~500");
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn test_edit_git_diff_hunks_dotnet_zh_slnx_write_eol_and_cli_ergonomics() {
-    use lsh::denoise::{process_output, OutputRequest};
+    use hush::denoise::{process_output, OutputRequest};
     let dir = temp_dir("edit_hunks_dotnet_cli");
     let ctx = ctx_for(&dir);
 
@@ -1281,8 +1281,8 @@ C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5):
     assert!(dres.text.contains("已通过!"), "missing Chinese test summary: {}", dres.text);
     assert!(dres.text.contains("warning MSB3270 x 2"), "MSB3270 not folded: {}", dres.text);
 
-    // 4. `lsh write --eol crlf` writes CRLF and `--eol keep` preserves existing CRLF
-    let crlf_code = lsh::run(&[
+    // 4. `hush write --eol crlf` writes CRLF and `--eol keep` preserves existing CRLF
+    let crlf_code = hush::run(&[
         "--cwd".into(),
         dir.display().to_string(),
         "write".into(),
@@ -1295,7 +1295,7 @@ C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5):
     assert_eq!(crlf_code, 0);
     assert_eq!(fs::read(dir.join("eol.cs")).unwrap(), b"a\r\nb\r\n");
 
-    let keep_code = lsh::run(&[
+    let keep_code = hush::run(&[
         "--cwd".into(),
         dir.display().to_string(),
         "write".into(),
@@ -1306,11 +1306,11 @@ C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5):
     assert_eq!(keep_code, 0);
     assert_eq!(fs::read(dir.join("eol.cs")).unwrap(), b"x\r\ny\r\n");
 
-    // 5. `lsh head -2` shorthand + multi-file, `lsh grep -c`, and misplaced global option `--head`
+    // 5. `hush head -2` shorthand + multi-file, `hush grep -c`, and misplaced global option `--head`
     fs::write(dir.join("f1.txt"), "one\ntwo\nthree\n").unwrap();
     fs::write(dir.join("f2.txt"), "alpha\nbeta\ngamma\n").unwrap();
     assert_eq!(
-        lsh::run(&[
+        hush::run(&[
             "--cwd".into(),
             dir.display().to_string(),
             "head".into(),
@@ -1329,7 +1329,7 @@ C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5):
 
     // Misplaced global option `--head` after `cat` fails with usage error (exit 2)
     assert_eq!(
-        lsh::run(&[
+        hush::run(&[
             "--cwd".into(),
             dir.display().to_string(),
             "cat".into(),
@@ -1345,9 +1345,9 @@ C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5):
 
 #[test]
 fn test_unescape_unicode_from_json_and_smart_quote_hint() {
-    use lsh::args::unescape_unicode;
-    use lsh::cli::run_cli_with_stdin;
-    use lsh::error::format_edit_nearby_context;
+    use hush::args::unescape_unicode;
+    use hush::cli::run_cli_with_stdin;
+    use hush::error::format_edit_nearby_context;
 
     // 1. Single-pass Unicode-only unescape invariants
     assert_eq!(
@@ -1360,8 +1360,8 @@ fn test_unescape_unicode_from_json_and_smart_quote_hint() {
     assert_eq!(unescape_unicode(r"\u005cu201c"), r"\u201c");
     // Non-unicode escapes, Windows paths, regexes, malformed escapes stay untouched
     assert_eq!(
-        unescape_unicode(r"C:\work\lsh\n\t\\d+\u123\uZZZZ\uD800\u{110000}\u{}"),
-        r"C:\work\lsh\n\t\\d+\u123\uZZZZ\uD800\u{110000}\u{}"
+        unescape_unicode(r"C:\work\hush\n\t\\d+\u123\uZZZZ\uD800\u{110000}\u{}"),
+        r"C:\work\hush\n\t\\d+\u123\uZZZZ\uD800\u{110000}\u{}"
     );
 
     let dir = temp_dir("unescape_json");
@@ -1371,18 +1371,18 @@ fn test_unescape_unicode_from_json_and_smart_quote_hint() {
     assert_eq!(
         run_cli_with_stdin(
             &["--cwd".into(), cwd.clone(), "--unescape".into(), "write".into(), "doc.md".into()],
-            Some(r"路径 C:\work\lsh，文案 \u201c旧标题\u201d，字面 \u005cu201c".into()),
+            Some(r"路径 C:\work\hush，文案 \u201c旧标题\u201d，字面 \u005cu201c".into()),
         ),
         0
     );
     assert_eq!(
         fs::read_to_string(dir.join("doc.md")).unwrap(),
-        "路径 C:\\work\\lsh，文案 \u{201C}旧标题\u{201D}，字面 \\u201c"
+        "路径 C:\\work\\hush，文案 \u{201C}旧标题\u{201D}，字面 \\u201c"
     );
 
     // Local --unescape on edit
     assert_eq!(
-        lsh::run(&[
+        hush::run(&[
             "--cwd".into(), cwd.clone(), "edit".into(), "--unescape".into(),
             "--old".into(), r"\u201c旧标题\u201d".into(),
             "--new".into(), r"\u201c新标题\u201d".into(),
@@ -1392,12 +1392,12 @@ fn test_unescape_unicode_from_json_and_smart_quote_hint() {
     );
     assert_eq!(
         fs::read_to_string(dir.join("doc.md")).unwrap(),
-        "路径 C:\\work\\lsh，文案 \u{201C}新标题\u{201D}，字面 \\u201c"
+        "路径 C:\\work\\hush，文案 \u{201C}新标题\u{201D}，字面 \\u201c"
     );
 
     // Passing both global and local --unescape must NOT double-unescape \u005cu201c
     assert_eq!(
-        lsh::run(&[
+        hush::run(&[
             "--cwd".into(), cwd.clone(), "--unescape".into(), "write".into(), "--unescape".into(),
             "--content".into(), r"\u005cu201c".into(), "lit.txt".into(),
         ]),
@@ -1407,7 +1407,7 @@ fn test_unescape_unicode_from_json_and_smart_quote_hint() {
 
     // 3. --unescape grep -F finds smart-quoted text
     assert_eq!(
-        lsh::run(&[
+        hush::run(&[
             "--cwd".into(), cwd.clone(), "--unescape".into(),
             "grep".into(), "-F".into(), r"\u201c新标题\u201d".into(), "doc.md".into(),
         ]),
@@ -1464,8 +1464,8 @@ fn test_unescape_unicode_from_json_and_smart_quote_hint() {
 }
 
 #[test]
-fn test_jsfilter_lsh_grep_and_batch_head_tail() {
-    // 1. QuickJS host lsh.grep with symmetric/asymmetric context, RegExp, invert, and hunk merging
+fn test_jsfilter_hush_grep_and_batch_head_tail() {
+    // 1. QuickJS host hush.grep with symmetric/asymmetric context, RegExp, invert, and hunk merging
     let lines: Vec<String> = vec![
         "line1 ok",
         "line2 before_err",
@@ -1495,8 +1495,8 @@ fn test_jsfilter_lsh_grep_and_batch_head_tail() {
     let script = r#"
 function match(ctx) { return ctx.cmd.includes("mytool"); }
 function filter(ctx) {
-    const r = lsh.grep(ctx.lines, /error|fatal/i, { before: 1, after: 2 });
-    const inv = lsh.grep(ctx.combined, "quiet", { fixed: true, invert: true });
+    const r = hush.grep(ctx.lines, /error|fatal/i, { before: 1, after: 2 });
+    const inv = hush.grep(ctx.combined, "quiet", { fixed: true, invert: true });
     return {
         text: r.text + "\nCOUNT=" + r.count + " INV=" + inv.count,
         summary: "grep:" + r.count,
@@ -1512,11 +1512,11 @@ function filter(ctx) {
     assert!(out.text.contains("line8 tail_info"));
     assert!(out.text.contains("COUNT=2 INV=7"));
 
-    // Shorthand numeric context: lsh.grep(ctx.lines, "ERROR", 1)
+    // Shorthand numeric context: hush.grep(ctx.lines, "ERROR", 1)
     let script_num = r#"
 function match(ctx) { return true; }
 function filter(ctx) {
-    const r = lsh.grep(ctx.lines, "ERROR", 1);
+    const r = hush.grep(ctx.lines, "ERROR", 1);
     return { text: r.text, summary: "num:" + r.matches.length };
 }
 "#;
@@ -1556,11 +1556,11 @@ function filter(ctx) {
     assert!(cargo_out.text.contains("@@ lines 4-7 / 7 @@"), "expected original 1-based line header @@ lines 4-7 / 7 @@, got:\n{}", cargo_out.text);
     assert!(cargo_out.text.contains("error[E0425]"));
 
-    // 3. @head and @tail in batch DSL + .lsh ignored by grep/find/tree
+    // 3. @head and @tail in batch DSL + .hush ignored by grep/find/tree
     let dir = temp_dir("batch_head_tail");
     fs::write(dir.join("nums.txt"), "1\n2\n3\n4\n5\n").unwrap();
-    fs::create_dir_all(dir.join(".lsh/history")).unwrap();
-    fs::write(dir.join(".lsh/history/secret.log"), "NEEDLE_IN_LSH_HISTORY\n").unwrap();
+    fs::create_dir_all(dir.join(".hush/history")).unwrap();
+    fs::write(dir.join(".hush/history/secret.log"), "NEEDLE_IN_HUSH_HISTORY\n").unwrap();
     let ctx = ctx_for(&dir);
     let (formatted, _, ok) = execute_batch(&ctx, "@head -2 nums.txt\n@tail -n 2 nums.txt", None).unwrap();
     assert!(ok);
@@ -1568,24 +1568,24 @@ function filter(ctx) {
     assert!(formatted.contains("4\n5"));
 
     let mut gopts = GrepOptions::default();
-    gopts.pattern = "NEEDLE_IN_LSH_HISTORY".into();
+    gopts.pattern = "NEEDLE_IN_HUSH_HISTORY".into();
     let (g_out, _) = grep_search(&ctx, &gopts).unwrap();
-    assert!(!g_out.contains("secret.log"), ".lsh directory should be ignored by grep, got: {}", g_out);
+    assert!(!g_out.contains("secret.log"), ".hush directory should be ignored by grep, got: {}", g_out);
     let (f_out, _) = find_files(&ctx, ".", "secret", "", "", 0, 50).unwrap();
-    assert!(!f_out.contains("secret.log"), ".lsh directory should be ignored by find, got: {}", f_out);
+    assert!(!f_out.contains("secret.log"), ".hush directory should be ignored by find, got: {}", f_out);
     let (t_out, _) = tree_dir(&ctx, ".", 3, 50, true).unwrap();
-    assert!(!t_out.contains(".lsh"), ".lsh directory should be ignored by tree, got: {}", t_out);
+    assert!(!t_out.contains(".hush"), ".hush directory should be ignored by tree, got: {}", t_out);
 
     // 4. Stdio MCP works in BOTH stdio (--no-default-features) and http (default) editions
-    let rt = lsh::mcp::tools::McpToolRuntime::new(
+    let rt = hush::mcp::tools::McpToolRuntime::new(
         dir.clone(),
         None,
         false,
-        std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
-        dir.join(".lsh_hist").display().to_string(),
-        std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
+        std::sync::Arc::new(hush::sandbox::McpExecPolicy::default()),
+        dir.join(".hush_hist").display().to_string(),
+        std::sync::Arc::new(hush::mcp::audit::McpAuditLogger::stderr()),
     );
-    let list_resp = lsh::mcp::handle_jsonrpc_request(
+    let list_resp = hush::mcp::handle_jsonrpc_request(
         &rt,
         &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
         None,
@@ -1610,14 +1610,14 @@ function filter(ctx) {
     g_deep.max_depth = 5;
     let (gd_out, _) = grep_search(&ctx, &g_deep).unwrap();
     assert!(gd_out.contains("deep.txt"), "depth=5 grep should find depth 5 file");
-    assert_eq!(lsh::fs_ops::clamp_walk_depth(0, 20), 20);
-    assert_eq!(lsh::fs_ops::clamp_walk_depth(9999, 20), lsh::fs_ops::MAX_WALK_DEPTH);
+    assert_eq!(hush::fs_ops::clamp_walk_depth(0, 20), 20);
+    assert_eq!(hush::fs_ops::clamp_walk_depth(9999, 20), hush::fs_ops::MAX_WALK_DEPTH);
 
     // 6. Example filter template: low priority (< default.js), always match => false, documents all host helpers
-    let ex = lsh::jsfilter::EXAMPLE_JS_FILTER;
-    assert_eq!(lsh::jsfilter::parse_js_filter_priority(ex), -2_000_000);
+    let ex = hush::jsfilter::EXAMPLE_JS_FILTER;
+    assert_eq!(hush::jsfilter::parse_js_filter_priority(ex), -2_000_000);
     assert!(eval_single_js_filter("example.js", ex, &input, 200).unwrap().is_none());
-    for api in ["lsh.grep", "lsh.formatChunks", "lsh.relpath", "lsh.stripAnsi", "lsh.truncate"] {
+    for api in ["hush.grep", "hush.formatChunks", "hush.relpath", "hush.stripAnsi", "hush.truncate"] {
         assert!(ex.contains(api), "example.js should document {}", api);
     }
 
@@ -1651,29 +1651,29 @@ fn test_filter_matches_command_head_not_quoted_args() {
     assert!(res.text.contains("[main 1a2b3c4]"), "commit hash line must be preserved");
 
     // 2. Quoted args mentioning cargo/pytest/npm/ps1 must not match any language filter
-    let heads = lsh::jsfilter::extract_command_heads(
+    let heads = hush::jsfilter::extract_command_heads(
         r#"git commit -m "cargo test && pytest && npm run build && build.ps1 && msbuild""#,
     );
     for name in ["dotnet.js", "cargo.js", "cpp.js", "go.js", "jvm.js", "node.js", "powershell.js", "python.js"] {
-        assert!(!lsh::jsfilter::matches_embedded_filter_cmd(name, &heads), "{} should not match git commit", name);
+        assert!(!hush::jsfilter::matches_embedded_filter_cmd(name, &heads), "{} should not match git commit", name);
     }
 
     // 3. Real chained / env-prefixed / quoted-exe commands MUST still match
-    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+    assert!(hush::jsfilter::matches_embedded_filter_cmd(
         "dotnet.js",
-        &lsh::jsfilter::extract_command_heads("cd sub && dotnet test Foo.csproj")
+        &hush::jsfilter::extract_command_heads("cd sub && dotnet test Foo.csproj")
     ));
-    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+    assert!(hush::jsfilter::matches_embedded_filter_cmd(
         "dotnet.js",
-        &lsh::jsfilter::extract_command_heads(r#"& "C:\Program Files\dotnet\dotnet.exe" build"#)
+        &hush::jsfilter::extract_command_heads(r#"& "C:\Program Files\dotnet\dotnet.exe" build"#)
     ));
-    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+    assert!(hush::jsfilter::matches_embedded_filter_cmd(
         "cargo.js",
-        &lsh::jsfilter::extract_command_heads("RUST_LOG=debug cargo +nightly test --lib")
+        &hush::jsfilter::extract_command_heads("RUST_LOG=debug cargo +nightly test --lib")
     ));
-    assert!(lsh::jsfilter::matches_embedded_filter_cmd(
+    assert!(hush::jsfilter::matches_embedded_filter_cmd(
         "powershell.js",
-        &lsh::jsfilter::extract_command_heads(r#"pwsh -NoProfile -File scripts/dev-win.ps1 -Test"#)
+        &hush::jsfilter::extract_command_heads(r#"pwsh -NoProfile -File scripts/dev-win.ps1 -Test"#)
     ));
 
     // 4. QuickJS filter (filters/dotnet.js) also respects ctx.commands
@@ -1695,7 +1695,7 @@ fn test_filter_matches_command_head_not_quoted_args() {
 
 #[test]
 fn test_unknown_flags_rejected_with_hint() {
-    use lsh::args::{CMD_CAT, CMD_FIND};
+    use hush::args::{CMD_CAT, CMD_FIND};
 
     let err_find = CMD_FIND
         .parse(&["../Vizra.Plugins".into(), "--unknown-flag".into(), "2".into()])
@@ -1721,27 +1721,27 @@ fn test_unknown_flags_rejected_with_hint() {
 }
 
 #[test]
-fn test_batch_dsl_lsh_builtin_fast_path() {
-    use lsh::batch_dsl::parse_dsl_line;
+fn test_batch_dsl_hush_builtin_fast_path() {
+    use hush::batch_dsl::parse_dsl_line;
 
-    let s1 = parse_dsl_line("lsh find -d 2 src").unwrap();
+    let s1 = parse_dsl_line("hush find -d 2 src").unwrap();
     assert_eq!(s1.op, "find");
     assert_eq!(s1.depth, 2);
 
-    let s2 = parse_dsl_line("lsh cat -s 1 -e 5 Cargo.toml").unwrap();
+    let s2 = parse_dsl_line("hush cat -s 1 -e 5 Cargo.toml").unwrap();
     assert_eq!(s2.op, "cat");
     assert_eq!(s2.start, Some(1));
     assert_eq!(s2.end, Some(5));
 
     // Shell pipeline stays as op="run"
-    let s3 = parse_dsl_line("lsh find src | grep foo").unwrap();
+    let s3 = parse_dsl_line("hush find src | grep foo").unwrap();
     assert_eq!(s3.op, "run");
 }
 
 #[test]
 fn test_mcp_session_cwd_cd_roots_and_sandbox() {
-    use lsh::mcp::handle_jsonrpc_request_with_session;
-    use lsh::mcp::tools::{file_uri_to_path, McpToolRuntime};
+    use hush::mcp::handle_jsonrpc_request_with_session;
+    use hush::mcp::tools::{file_uri_to_path, McpToolRuntime};
 
     let dir = temp_dir("session_cwd");
     let sub_a = dir.join("repo_a");
@@ -1755,17 +1755,17 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         dir.clone(),
         None,
         false,
-        std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
-        dir.join(".lsh_hist").display().to_string(),
-        std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
+        std::sync::Arc::new(hush::sandbox::McpExecPolicy::default()),
+        dir.join(".hush_hist").display().to_string(),
+        std::sync::Arc::new(hush::mcp::audit::McpAuditLogger::stderr()),
     );
 
-    // 1. Session A calls lsh_meta(action="cd", cwd="repo_a")
+    // 1. Session A calls hush_meta(action="cd", cwd="repo_a")
     let cd_resp = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "lsh_meta", "arguments": { "action": "cd", "cwd": "repo_a" } }
+            "params": { "name": "hush_meta", "arguments": { "action": "cd", "cwd": "repo_a" } }
         }),
         None,
         "stdio",
@@ -1782,7 +1782,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "lsh_explore", "arguments": { "action": "cat", "path": "a.txt" } }
+            "params": { "name": "hush_explore", "arguments": { "action": "cat", "path": "a.txt" } }
         }),
         None,
         "stdio",
@@ -1799,7 +1799,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "lsh_explore", "arguments": { "action": "cat", "path": "../repo_b/b.txt" } }
+            "params": { "name": "hush_explore", "arguments": { "action": "cat", "path": "../repo_b/b.txt" } }
         }),
         None,
         "stdio",
@@ -1816,7 +1816,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "lsh_meta", "arguments": { "action": "status" } }
+            "params": { "name": "hush_meta", "arguments": { "action": "status" } }
         }),
         None,
         "stdio",
@@ -1850,17 +1850,17 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
 
 #[test]
 fn test_mcp_background_jobs_run_poll_list_and_kill() {
-    use lsh::mcp::handle_jsonrpc_request_with_session;
-    use lsh::mcp::tools::McpToolRuntime;
+    use hush::mcp::handle_jsonrpc_request_with_session;
+    use hush::mcp::tools::McpToolRuntime;
 
     let dir = temp_dir("bg_jobs");
     let rt = McpToolRuntime::new(
         dir.clone(),
         None,
         false,
-        std::sync::Arc::new(lsh::sandbox::McpExecPolicy::default()),
-        dir.join(".lsh_hist").display().to_string(),
-        std::sync::Arc::new(lsh::mcp::audit::McpAuditLogger::stderr()),
+        std::sync::Arc::new(hush::sandbox::McpExecPolicy::default()),
+        dir.join(".hush_hist").display().to_string(),
+        std::sync::Arc::new(hush::mcp::audit::McpAuditLogger::stderr()),
     );
 
     // 1. Start a fast command with wait_sec=5 -> completes cleanly and returns filtered output
@@ -1868,7 +1868,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "lsh_run", "arguments": { "command": "echo BG_HELLO_42", "wait_sec": 5 } }
+            "params": { "name": "hush_run", "arguments": { "command": "echo BG_HELLO_42", "wait_sec": 5 } }
         }),
         None,
         "stdio",
@@ -1888,7 +1888,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "lsh_run", "arguments": { "command": sleep_cmd, "background": true } }
+            "params": { "name": "hush_run", "arguments": { "command": sleep_cmd, "background": true } }
         }),
         None,
         "stdio",
@@ -1907,7 +1907,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "lsh_meta", "arguments": { "action": "jobs" } }
+            "params": { "name": "hush_meta", "arguments": { "action": "jobs" } }
         }),
         None,
         "stdio",
@@ -1925,7 +1925,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &ro_rt,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "lsh_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
+            "params": { "name": "hush_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
         }),
         None,
         "stdio",
@@ -1941,7 +1941,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "lsh_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
+            "params": { "name": "hush_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
         }),
         None,
         "stdio",
@@ -1954,13 +1954,13 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let kill_t = kill_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(kill_t.contains("status: killed"), "got: {}", kill_t);
 
-    // 6. Non-zero exit code in lsh_run sets MCP isError=true while preserving output
+    // 6. Non-zero exit code in hush_run sets MCP isError=true while preserving output
     let fail_cmd = if cfg!(windows) { "Write-Output 'boom'; exit 2" } else { "echo boom; exit 2" };
     let fail_r = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 6, "method": "tools/call",
-            "params": { "name": "lsh_run", "arguments": { "command": fail_cmd } }
+            "params": { "name": "hush_run", "arguments": { "command": fail_cmd } }
         }),
         None,
         "stdio",
@@ -1973,24 +1973,24 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let fail_t = fail_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(fail_t.contains("[exit_code=2]"), "got: {}", fail_t);
 
-    // 7. MCP-mode footer hints use lsh_meta(...) instead of CLI `lsh history ...`
-    let mcp_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, false);
-    assert!(mcp_footer.contains("lsh_meta(action=\"history\""), "got: {}", mcp_footer);
-    assert!(!mcp_footer.contains("lsh history"), "MCP footer must not suggest CLI lsh history: {}", mcp_footer);
-    let cli_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false, false);
-    let dbg_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, true);
-    assert!(dbg_footer.contains("[LSH-DEBUG: FILTERED BY cargo.js + TRUNCATED]"), "got:\n{}", dbg_footer);
-    assert!(cli_footer.contains("lsh history cat"), "got: {}", cli_footer);
+    // 7. MCP-mode footer hints use hush_meta(...) instead of CLI `hush history ...`
+    let mcp_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, false);
+    assert!(mcp_footer.contains("hush_meta(action=\"history\""), "got: {}", mcp_footer);
+    assert!(!mcp_footer.contains("hush history"), "MCP footer must not suggest CLI hush history: {}", mcp_footer);
+    let cli_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false, false);
+    let dbg_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, true);
+    assert!(dbg_footer.contains("[HUSH-DEBUG: FILTERED BY cargo.js + TRUNCATED]"), "got:\n{}", dbg_footer);
+    assert!(cli_footer.contains("hush history cat"), "got: {}", cli_footer);
 
-    // 8. MCP context sets mcp_mode=true and LSH_IN_MCP=1; status header avoids CLI `@@ $ lsh `
+    // 8. MCP context sets mcp_mode=true and HUSH_IN_MCP=1; status header avoids CLI `@@ $ hush `
     let mcp_ctx = rt.build_exec_context_with_session(Some("sess-bg"), false, None, 0, false);
     assert!(mcp_ctx.opts.mcp_mode);
-    assert_eq!(mcp_ctx.opts.env.get("LSH_IN_MCP").map(String::as_str), Some("1"));
+    assert_eq!(mcp_ctx.opts.env.get("HUSH_IN_MCP").map(String::as_str), Some("1"));
     let st_r = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": "lsh_meta", "arguments": { "action": "status" } }
+            "params": { "name": "hush_meta", "arguments": { "action": "status" } }
         }),
         None,
         "stdio",
@@ -2002,12 +2002,12 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let st_t = st_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(st_t.starts_with("@@ status @@"), "got: {}", st_t);
 
-    // 9. MCP history missing args return MCP-native usage error (no CLI `usage: lsh history ...`)
+    // 9. MCP history missing args return MCP-native usage error (no CLI `usage: hush history ...`)
     let hg_err = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
-            "params": { "name": "lsh_meta", "arguments": { "action": "history", "history_action": "grep" } }
+            "params": { "name": "hush_meta", "arguments": { "action": "history", "history_action": "grep" } }
         }),
         None,
         "stdio",
@@ -2019,10 +2019,10 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     assert_eq!(hg_err["result"]["isError"], true);
     let hg_t = hg_err["result"]["content"][0]["text"].as_str().unwrap();
     assert!(hg_t.contains("history grep requires 'pattern' and 'history_id'"), "got: {}", hg_t);
-    assert!(!hg_t.contains("usage: lsh history"), "got: {}", hg_t);
+    assert!(!hg_t.contains("usage: hush history"), "got: {}", hg_t);
 
     // 10. MCP process_output does not emit CLI view-flag position hint
-    let mcp_den = lsh::denoise::process_output(lsh::denoise::OutputRequest {
+    let mcp_den = hush::denoise::process_output(hush::denoise::OutputRequest {
         command: "git status --full",
         stdout: "",
         stderr: "error: unknown option `full'",
@@ -2034,14 +2034,14 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         source_tag: "mcp",
         record_stats: false,
     });
-    assert!(!mcp_den.text.contains("lsh view flags must come before"), "got: {}", mcp_den.text);
+    assert!(!mcp_den.text.contains("hush view flags must come before"), "got: {}", mcp_den.text);
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn test_persistent_quickjs_and_custom_symbol_override() {
-    use lsh::symbols::{extract_symbols_for_lines, persistent_js_init_count};
+    use hush::symbols::{extract_symbols_for_lines, persistent_js_init_count};
 
     let dir = temp_dir("sym_override");
     let rs_lines = vec![
@@ -2064,8 +2064,8 @@ fn test_persistent_quickjs_and_custom_symbol_override() {
     }
     assert_eq!(persistent_js_init_count(), init_after_first, "QuickJS runtime should be reused on the same thread");
 
-    // Custom <cwd>/.lsh/symbols/*.js overrides built-in rs.js
-    let sym_dir = dir.join(".lsh").join("symbols");
+    // Custom <cwd>/.hush/symbols/*.js overrides built-in rs.js
+    let sym_dir = dir.join(".hush").join("symbols");
     fs::create_dir_all(&sym_dir).unwrap();
     let custom_js = sym_dir.join("override_rs.js");
     fs::write(
@@ -2100,7 +2100,7 @@ function extract(ctx) {
 
 #[test]
 fn test_builtin_symbols_md_cs_rs_py() {
-    use lsh::symbols::extract_symbols_for_lines;
+    use hush::symbols::extract_symbols_for_lines;
 
     let dir = temp_dir("sym_builtins");
 
@@ -2296,13 +2296,13 @@ fn test_cat_soft_tip_threshold_and_slices() {
     // > 120 lines un-sliced: CLI vs MCP soft tip
     let (b_cli, _) = read_file_lines(&cli_ctx, "big.txt", None, None, false).unwrap();
     assert!(
-        b_cli.contains("[tip: full read of 121L file; prefer 'lsh grep' or 'lsh map' to read targeted chunks]"),
+        b_cli.contains("[tip: full read of 121L file; prefer 'hush grep' or 'hush map' to read targeted chunks]"),
         "got:\n{}",
         b_cli
     );
     let (b_mcp, _) = read_file_lines(&mcp_ctx, "big.txt", None, None, false).unwrap();
     assert!(
-        b_mcp.contains("[tip: full read of 121L file; prefer lsh_explore(action=\"grep\"|\"map\") to read targeted chunks]"),
+        b_mcp.contains("[tip: full read of 121L file; prefer hush_explore(action=\"grep\"|\"map\") to read targeted chunks]"),
         "got:\n{}",
         b_mcp
     );
@@ -2318,7 +2318,7 @@ fn test_cat_soft_tip_threshold_and_slices() {
 
 #[test]
 fn test_batch_step_headers_and_write_summary_format() {
-    use lsh::fs_ops::format_write_summary;
+    use hush::fs_ops::format_write_summary;
 
     let dir = temp_dir("batch_hdr_write_fmt");
     let ctx = ctx_for(&dir);
@@ -2342,7 +2342,7 @@ fn test_batch_step_headers_and_write_summary_format() {
 
 #[test]
 fn test_grep_invalid_regex_note_ref_extension_and_stats_grep_edit_saved() {
-    use lsh::stats::{normalize_stat_file_key, run_stats_from_content, StatRecord};
+    use hush::stats::{normalize_stat_file_key, run_stats_from_content, StatRecord};
 
     let dir = temp_dir("grep_polish_stats");
     fs::write(
@@ -2405,9 +2405,9 @@ fn test_grep_invalid_regex_note_ref_extension_and_stats_grep_edit_saved() {
     let f2 = normalize_stat_file_key(&dir.join("b.rs").display().to_string());
     let recs = vec![
         StatRecord { ts: now.clone(), command: "grep foo .".into(), raw_bytes: 100, out_bytes: 100, filter: "builtin.js".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "grep_def".into(), files: vec![f1.clone(), f2.clone()] },
-        StatRecord { ts: now.clone(), command: "lsh_edit".into(), raw_bytes: 50, out_bytes: 50, filter: "lsh_edit".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "edit".into(), files: vec![f1] },
+        StatRecord { ts: now.clone(), command: "hush_edit".into(), raw_bytes: 50, out_bytes: 50, filter: "hush_edit".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "edit".into(), files: vec![f1] },
         StatRecord { ts: now.clone(), command: "cat b.rs".into(), raw_bytes: 200, out_bytes: 200, filter: "builtin.js".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "cat".into(), files: vec![f2.clone()] },
-        StatRecord { ts: now, command: "lsh_edit".into(), raw_bytes: 50, out_bytes: 50, filter: "lsh_edit".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "edit".into(), files: vec![f2] },
+        StatRecord { ts: now, command: "hush_edit".into(), raw_bytes: 50, out_bytes: 50, filter: "hush_edit".into(), exit_code: 0, source: "mcp".into(), batch_steps: 0, op: "edit".into(), files: vec![f2] },
     ];
     let jsonl = recs.iter().map(|r| serde_json::to_string(r).unwrap()).collect::<Vec<_>>().join("\n");
     let (_, st_val) = run_stats_from_content(&jsonl, 7).unwrap();
@@ -2444,11 +2444,11 @@ fn test_grep_invalid_regex_note_ref_extension_and_stats_grep_edit_saved() {
 
 #[test]
 fn test_surface_mode_and_batch_edit_replace() {
-    use lsh::args::{
+    use hush::args::{
         find_command, format_command_help, format_global_help, mcp_prop_from_flag, SurfaceMode,
         CMD_CD, CMD_EDIT, CMD_JOBS, CMD_RUN, GLOBAL_FLAGS,
     };
-    use lsh::fs_ops::{edit_file_batch_replace, format_edit_compact_summary, ReplaceEdit};
+    use hush::fs_ops::{edit_file_batch_replace, format_edit_compact_summary, ReplaceEdit};
 
     // 1. SurfaceMode helpers and CLI help/parse filtering
     assert!(SurfaceMode::Both.supports_shell() && SurfaceMode::Both.supports_mcp());
@@ -2570,11 +2570,11 @@ fn test_water_fill_budgets_multi_round_reclaim_and_batch_total_budget() {
 fn test_parse_mcp_args_budgets() {
     let dir = temp_dir("mcp_budget_args");
     let ctx = ctx_for(&dir);
-    let def = lsh::mcp::parse_mcp_args(&ctx, &[]).unwrap();
+    let def = hush::mcp::parse_mcp_args(&ctx, &[]).unwrap();
     assert_eq!(def.max_chars, 16384);
     assert_eq!(def.max_total_chars, 0);
 
-    let custom = lsh::mcp::parse_mcp_args(
+    let custom = hush::mcp::parse_mcp_args(
         &ctx,
         &[
             "--max-chars".into(),
@@ -2609,7 +2609,7 @@ fn test_cat_out_of_range_eof_hint() {
 #[test]
 fn test_powershell_filter_preserves_cargo_compile_diagnostics() {
     let raw = [
-        "   Compiling lsh v2.0.55 (C:\\work\\lsh)",
+        "   Compiling hush v2.0.55 (C:\\work\\hush)",
         "error[E0425]: cannot find value `missing_var` in this scope",
         "  --> src/main.rs:12:5",
         "   |",
@@ -2617,7 +2617,7 @@ fn test_powershell_filter_preserves_cargo_compile_diagnostics() {
         "   |     ^^^^^^^^^^^ not found in this scope",
         "",
         "test tests::foo ... FAILED",
-        "error: could not compile `lsh` (bin \"lsh\") due to 1 previous error",
+        "error: could not compile `hush` (bin \"hush\") due to 1 previous error",
     ]
     .join("\n");
     let input = JsFilterInput {
@@ -2626,7 +2626,7 @@ fn test_powershell_filter_preserves_cargo_compile_diagnostics() {
         stderr: String::new(),
         lines: raw.lines().map(str::to_string).collect(),
         combined: raw,
-        cwd: "C:\\work\\lsh".into(),
+        cwd: "C:\\work\\hush".into(),
         exit_code: 1,
         duration_ms: 500,
         builtin: false,
@@ -2686,7 +2686,7 @@ fn test_grep_multi_path_dedup_and_zero_match_hints() {
     assert_eq!(bre_val["count"], 0);
     assert!(bre_out.contains("(0 matches)"), "got: {:?}", bre_out);
     assert!(
-        bre_out.contains("[hint: lsh grep uses ERE regex — use '|' instead of '\\|' for alternation]"),
+        bre_out.contains("[hint: hush grep uses ERE regex — use '|' instead of '\\|' for alternation]"),
         "expected BRE \\| hint, got: {:?}",
         bre_out
     );
@@ -2706,7 +2706,7 @@ fn test_grep_multi_path_dedup_and_zero_match_hints() {
 
 #[test]
 fn test_edit_nearby_context_smart_anchor_skips_frequent_header() {
-    use lsh::error::format_edit_nearby_context;
+    use hush::error::format_edit_nearby_context;
 
     let dir = temp_dir("edit_smart_anchor");
     let mut src = String::new();
@@ -2735,7 +2735,7 @@ fn test_edit_nearby_context_smart_anchor_skips_frequent_header() {
 
 #[test]
 fn test_unified_line_diff_large_span_patience_anchoring() {
-    use lsh::fs_ops::{format_edit_compact_summary, unified_line_diff};
+    use hush::fs_ops::{format_edit_compact_summary, unified_line_diff};
 
     let old_lines: Vec<String> = (1..=1000).map(|i| format!("let v_{:04} = {};", i, i)).collect();
     let mut new_lines = old_lines.clone();
@@ -2755,14 +2755,14 @@ fn test_unified_line_diff_large_span_patience_anchoring() {
 }
 
 #[test]
-fn test_script_header_lsh_filter_directive_cargo_and_none() {
+fn test_script_header_hush_filter_directive_cargo_and_none() {
     let dir = temp_dir("script_filter_directive");
-    fs::write(dir.join("build.ps1"), "# lsh-filter: cargo\nWrite-Host 'hi'\n").unwrap();
-    fs::write(dir.join("calc.ps1"), "# lsh-filter: none\nWrite-Host 42\n").unwrap();
-    fs::write(dir.join("build.sh"), "#!/usr/bin/env bash\n# lsh-filter: cargo\ncargo test\n").unwrap();
+    fs::write(dir.join("build.ps1"), "# hush-filter: cargo\nWrite-Host 'hi'\n").unwrap();
+    fs::write(dir.join("calc.ps1"), "# hush-filter: none\nWrite-Host 42\n").unwrap();
+    fs::write(dir.join("build.sh"), "#!/usr/bin/env bash\n# hush-filter: cargo\ncargo test\n").unwrap();
 
     let raw_cargo = [
-        "   Compiling lsh v2.0.58",
+        "   Compiling hush v2.0.58",
         "running 3 tests",
         "test a ... ok",
         "test b ... ok",
@@ -2772,7 +2772,7 @@ fn test_script_header_lsh_filter_directive_cargo_and_none() {
     ]
     .join("\n");
 
-    // 1. .ps1 with `# lsh-filter: cargo` on line 1 routes to cargo.js
+    // 1. .ps1 with `# hush-filter: cargo` on line 1 routes to cargo.js
     let inp_ps1 = JsFilterInput {
         cmd: "pwsh -NoProfile -File build.ps1".into(),
         stdout: raw_cargo.clone(),
@@ -2790,16 +2790,16 @@ fn test_script_header_lsh_filter_directive_cargo_and_none() {
     assert!(out_ps1.text.contains("test result: ok. 3 passed"), "got:\n{}", out_ps1.text);
     assert!(!out_ps1.text.contains("mcp_tool_denied_or_error"), "got:\n{}", out_ps1.text);
 
-    // 2. .sh with `# lsh-filter: cargo` on line 2 (after shebang) routes to cargo.js
+    // 2. .sh with `# hush-filter: cargo` on line 2 (after shebang) routes to cargo.js
     let mut inp_sh = inp_ps1.clone();
     inp_sh.cmd = "bash build.sh".into();
     let out_sh = run_js_filters(&inp_sh, &dir).expect("should match cargo.js for .sh");
     assert_eq!(out_sh.filter_name, "cargo.js");
 
-    // 3. .ps1 with `# lsh-filter: none` bypasses all filters (returns None)
+    // 3. .ps1 with `# hush-filter: none` bypasses all filters (returns None)
     let mut inp_none = inp_ps1;
     inp_none.cmd = "pwsh -File calc.ps1".into();
-    assert!(run_js_filters(&inp_none, &dir).is_none(), "lsh-filter: none must bypass filtering");
+    assert!(run_js_filters(&inp_none, &dir).is_none(), "hush-filter: none must bypass filtering");
 
     // 4. cargo.js failure preserves Rust 1.85+ `thread '...' (TID) panicked at` + assertion diff
     let panic_raw = [

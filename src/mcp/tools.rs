@@ -28,9 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
-pub const SCOPE_READ: &str = "lsh:read";
-pub const SCOPE_EXEC: &str = "lsh:exec";
-pub const SCOPE_WRITE: &str = "lsh:write";
+pub const SCOPE_READ: &str = "hush:read";
+pub const SCOPE_EXEC: &str = "hush:exec";
+pub const SCOPE_WRITE: &str = "hush:write";
 
 #[derive(Debug, Clone)]
 pub struct AuthPrincipal {
@@ -275,8 +275,8 @@ impl McpToolRuntime {
         self.default_cwd.clone().unwrap_or_else(|| self.workspace_root.clone())
     }
 
-    /// Single source of truth for updating a session's default cwd (used by `lsh_meta(action="cd")`,
-    /// MCP `roots/list`, and HTTP `X-Lsh-Cwd`). Empty string resets to server default / `mcp_root`.
+    /// Single source of truth for updating a session's default cwd (used by `hush_meta(action="cd")`,
+    /// MCP `roots/list`, and HTTP `X-Hush-Cwd`). Empty string resets to server default / `mcp_root`.
     pub fn set_session_cwd(&self, session_id: &str, raw_cwd: &str) -> Result<PathBuf, ApiError> {
         let trimmed = raw_cwd.trim();
         if trimmed.is_empty() {
@@ -333,11 +333,11 @@ impl McpToolRuntime {
             CLIENT_INLINE_CHARS
         };
         opts.mcp_mode = true;
-        opts.env.insert("LSH_IN_MCP".into(), "1".into());
+        opts.env.insert("HUSH_IN_MCP".into(), "1".into());
         opts.history_dir = if !self.history_dir.is_empty() {
             self.history_dir.clone()
         } else {
-            self.workspace_root.join(".lsh").join("history").display().to_string()
+            self.workspace_root.join(".hush").join("history").display().to_string()
         };
         let base = self.effective_session_cwd(session_id);
         let eff = match cwd_opt.map(str::trim).filter(|s| !s.is_empty()) {
@@ -364,9 +364,9 @@ impl McpToolRuntime {
 
     pub fn required_scope_for_call(&self, tool_name: &str, args: &Value) -> &'static str {
         match tool_name {
-            "lsh_edit" | "lsh_fs" => SCOPE_WRITE,
-            "lsh_run" => SCOPE_EXEC,
-            "lsh_batch" => {
+            "hush_edit" | "hush_fs" => SCOPE_WRITE,
+            "hush_run" => SCOPE_EXEC,
+            "hush_batch" => {
                 if let Some(script) = extract_batch_script(args) {
                     if let Ok(steps) = crate::batch_dsl::parse_batch_input(&script) {
                         if steps.iter().any(|s| matches!(s.op.to_ascii_lowercase().as_str(), "run" | "exec" | "shell" | "build" | "test")) {
@@ -376,7 +376,7 @@ impl McpToolRuntime {
                 }
                 SCOPE_READ
             }
-            "lsh_meta" => {
+            "hush_meta" => {
                 let is_jobs_kill = args.get("action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("jobs"))
                     && args.get("job_action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("kill"));
                 if is_jobs_kill { SCOPE_EXEC } else { SCOPE_READ }
@@ -388,13 +388,13 @@ impl McpToolRuntime {
     pub fn server_info(&self) -> Value {
         let root_str = self.workspace_root.display().to_string();
         let mut instructions = format!(
-            "MCP root: {}. Pass `cwd` on tool calls or call `lsh_meta(action=\"cd\", cwd=\"...\")` to set the session working directory.\n{}",
+            "MCP root: {}. Pass `cwd` on tool calls or call `hush_meta(action=\"cd\", cwd=\"...\")` to set the session working directory.\n{}",
             root_str,
             crate::init::mcp_rules_from_agent_usage()
         );
         if self.debug {
             instructions.push_str(
-                "\n[LSH-DEBUG MODE] Diagnostic mode is enabled. Whenever ANY lsh tool error, JS filter, budget truncation, grep miss/extra cat, or batch cutoff increases your turns, you MUST: (1) call lsh_meta(action=\"feedback\", message=\"<cause & fix>\"), (2) analyze a concrete lsh fix in your reasoning, and (3) include a dedicated LSH Debug Friction Report in your final reply to the user."
+                "\n[HUSH-DEBUG MODE] Diagnostic mode is enabled. Whenever ANY hush tool error, JS filter, budget truncation, grep miss/extra cat, or batch cutoff increases your turns, you MUST: (1) call hush_meta(action=\"feedback\", message=\"<cause & fix>\"), (2) analyze a concrete hush fix in your reasoning, and (3) include a dedicated HUSH Debug Friction Report in your final reply to the user."
             );
         }
         json!({
@@ -415,7 +415,7 @@ impl McpToolRuntime {
         let root_str = self.workspace_root.display().to_string();
         let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use parallel lsh_explore calls for multi-file cat/large reads so each gets an independent budget; use lsh_batch for 2+ small read/check steps; prefer action='map' for symbol/function line ranges; use lsh_grep for content search). Default 'ctx': {}; also find, cat, head, tail, ls, tree, map, stat.",
+            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use parallel hush_explore calls for multi-file cat/large reads so each gets an independent budget; use hush_batch for 2+ small read/check steps; prefer action='map' for symbol/function line ranges; use hush_grep for content search). Default 'ctx': {}; also find, cat, head, tail, ls, tree, map, stat.",
             root_str, CMD_CTX.summary
         );
         let grep_desc = format!(
@@ -434,7 +434,7 @@ impl McpToolRuntime {
         };
         let budget_note = if self.max_total_chars > 0 {
             format!(
-                "{} per-step / {} shared total budget — for reading multiple large file slices, prefer parallel lsh_explore calls",
+                "{} per-step / {} shared total budget — for reading multiple large file slices, prefer parallel hush_explore calls",
                 step_budget_label, self.max_total_chars
             )
         } else {
@@ -445,7 +445,7 @@ impl McpToolRuntime {
             CMD_BATCH.summary, batch_ops, budget_note, root_str
         );
         let mut tools = vec![
-            tool_def("lsh_explore", &explore_desc, json!({
+            tool_def("hush_explore", &explore_desc, json!({
                 "action": { "type": "string", "enum": ["ctx", "find", "cat", "head", "tail", "ls", "tree", "map", "stat"], "description": "Explore action (default 'ctx')" },
                 "path": { "type": "string", "description": "File or directory path within workspace root (default '.')" },
                 "cwd": { "type": "string", "description": &cwd_desc },
@@ -466,7 +466,7 @@ impl McpToolRuntime {
                 "full": pf(GLOBAL_FLAGS, "--full", None),
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
             }), &[], "Explore Workspace", true, false, true, false),
-            tool_def("lsh_grep", &grep_desc, json!({
+            tool_def("hush_grep", &grep_desc, json!({
                 "pattern": { "type": "string", "description": "ERE regex or literal search pattern (use literal=true to disable regex)" },
                 "paths": { "type": "array", "items": { "type": "string" }, "description": "File or directory paths to search within workspace root (default ['.'])" },
                 "cwd": { "type": "string", "description": &cwd_desc },
@@ -484,14 +484,14 @@ impl McpToolRuntime {
                 "full": pf(GLOBAL_FLAGS, "--full", None),
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
             }), &["pattern"], "Search File Contents", true, false, true, false),
-            tool_def("lsh_batch", &batch_desc, json!({
+            tool_def("hush_batch", &batch_desc, json!({
                 "steps": { "type": "array", "items": { "type": "string" }, "description": "Array of @directive strings (e.g. ['@map src/lib.rs', '@grep -C 0 fn src/', '@stat Cargo.toml']; prefer '@map' for file structure/function line ranges; bare lines run in system shell)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "parallel": pf(CMD_BATCH.flags, "--parallel", None),
                 "full": pf(CMD_BATCH.flags, "--full", None),
                 "max_chars": pf(CMD_BATCH.flags, "--max-chars", None)
             }), &["steps"], "Run Batch DSL", !executable, executable, false, executable),
-            tool_def("lsh_meta", "Inspect lsh status, set session cwd ('cd'), manage background jobs ('jobs'), view stats/archived history, or record feedback.", json!({
+            tool_def("hush_meta", "Inspect hush status, set session cwd ('cd'), manage background jobs ('jobs'), view stats/archived history, or record feedback.", json!({
                 "action": { "type": "string", "enum": ["status", "cd", "jobs", "stats", "history", "feedback"], "description": "Meta action (default 'status'; use 'cd' for session cwd, 'jobs' for background jobs)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "job_id": pf(CMD_JOBS.flags, "--job-id", None),
@@ -513,7 +513,7 @@ impl McpToolRuntime {
         ];
         if writable {
             let edit_desc = format!("{} Or create/overwrite via mode='write' (mode auto-inferred from args).", CMD_EDIT.summary);
-            tools.push(tool_def("lsh_edit", &edit_desc, json!({
+            tools.push(tool_def("hush_edit", &edit_desc, json!({
                 "path": { "type": "string", "description": "Target file path within workspace root" },
                 "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old_text/edits->replace, start_line->lines, content->write)" },
                 "old_text": pf(CMD_EDIT.flags, "--old-text", None),
@@ -538,7 +538,7 @@ impl McpToolRuntime {
                 "diff": pf(CMD_EDIT.flags, "--diff", None),
                 "backup": pf(CMD_EDIT.flags, "--backup", None)
             }), &["path"], "Edit or Write Single File", false, true, false, false));
-            tools.push(tool_def("lsh_fs", "Manage files and directories inside the workspace sandbox: mkdir, cp, mv, rm.", json!({
+            tools.push(tool_def("hush_fs", "Manage files and directories inside the workspace sandbox: mkdir, cp, mv, rm.", json!({
                 "action": { "type": "string", "enum": ["mkdir", "cp", "mv", "rm"], "description": "Filesystem action" },
                 "paths": { "type": "array", "items": { "type": "string" }, "description": "Target paths (mkdir/rm)" },
                 "src": { "type": "string", "description": "Source path (cp/mv)" },
@@ -548,10 +548,10 @@ impl McpToolRuntime {
         }
         if executable {
             let run_desc = format!(
-                "{} Do not invoke 'lsh ...' via lsh_run; use lsh_explore / lsh_grep / lsh_batch / lsh_edit / lsh_fs / lsh_meta directly.",
+                "{} Do not invoke 'hush ...' via hush_run; use hush_explore / hush_grep / hush_batch / hush_edit / hush_fs / hush_meta directly.",
                 CMD_RUN.summary
             );
-            tools.push(tool_def("lsh_run", &run_desc, json!({
+            tools.push(tool_def("hush_run", &run_desc, json!({
                 "command": { "type": "string", "description": "Command line to execute" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "shell": pf(GLOBAL_FLAGS, "--shell", None),
@@ -578,16 +578,16 @@ impl McpToolRuntime {
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
 
         let result: Result<(String, Option<i32>), ApiError> = match tool_name {
-            "lsh_explore" => self.exec_explore(args, !executable, session_id),
-            "lsh_grep" => self.exec_grep(args, !executable, session_id),
-            "lsh_batch" => self.exec_batch(args, !executable, session_id, cancel),
-            "lsh_meta" => self.exec_meta(args, !executable, session_id),
-            "lsh_run" if !executable => Err(ApiError::new("EXEC_DENIED", "lsh_run requires exec permission (readonly mode or missing lsh:exec scope)")),
-            "lsh_run" => self.exec_run(args, session_id, cancel),
-            "lsh_edit" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_edit requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_edit" => self.exec_edit(args, session_id),
-            "lsh_fs" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_fs requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_fs" => self.exec_fs(args, session_id),
+            "hush_explore" => self.exec_explore(args, !executable, session_id),
+            "hush_grep" => self.exec_grep(args, !executable, session_id),
+            "hush_batch" => self.exec_batch(args, !executable, session_id, cancel),
+            "hush_meta" => self.exec_meta(args, !executable, session_id),
+            "hush_run" if !executable => Err(ApiError::new("EXEC_DENIED", "hush_run requires exec permission (readonly mode or missing hush:exec scope)")),
+            "hush_run" => self.exec_run(args, session_id, cancel),
+            "hush_edit" if !writable => Err(ApiError::new("WRITE_DENIED", "hush_edit requires write permission (readonly mode or missing hush:write scope)")),
+            "hush_edit" => self.exec_edit(args, session_id),
+            "hush_fs" if !writable => Err(ApiError::new("WRITE_DENIED", "hush_fs requires write permission (readonly mode or missing hush:write scope)")),
+            "hush_fs" => self.exec_fs(args, session_id),
             other => Err(ApiError::new("UNKNOWN_TOOL", format!("unknown tool '{}'", other))),
         };
 
@@ -605,13 +605,13 @@ impl McpToolRuntime {
             Ok((mut text, exit_code)) => {
                 if self.max_total_chars > 0 && !explicit_full && text.chars().count() > self.max_total_chars {
                     text = clamp_chars_head_tail(&text, self.max_total_chars);
-                    if self.debug && !text.contains("[LSH-DEBUG:") {
-                        text.push_str("\n[LSH-DEBUG: TRUNCATED] Output was truncated by max_total_chars budget. If this forced a follow-up history lookup, full=true, or extra turn, you MUST record it via lsh_meta(action=\"feedback\"), propose a fix, and report it to the user in your final reply.");
+                    if self.debug && !text.contains("[HUSH-DEBUG:") {
+                        text.push_str("\n[HUSH-DEBUG: TRUNCATED] Output was truncated by max_total_chars budget. If this forced a follow-up history lookup, full=true, or extra turn, you MUST record it via hush_meta(action=\"feedback\"), propose a fix, and report it to the user in your final reply.");
                     }
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
-                let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_grep" | "lsh_run" | "lsh_batch" | "lsh_edit");
-                let is_stats_query = tool_name == "lsh_meta"
+                let already_recorded = matches!(tool_name, "hush_explore" | "hush_grep" | "hush_run" | "hush_batch" | "hush_edit");
+                let is_stats_query = tool_name == "hush_meta"
                     && args.get("action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("stats"));
                 if !already_recorded && !is_stats_query {
                     record_stat_ext(tool_name, text.len(), text.len(), tool_name, exit_code.unwrap_or(0), "mcp", 0);
@@ -627,9 +627,9 @@ impl McpToolRuntime {
                     format!("error [{}]: {}\n{}", e.code, e.message, extra)
                 };
                 if self.debug {
-                    err_text.push_str("\n[LSH-DEBUG: ERROR] Mandatory diagnostic: determine whether this error was caused by lsh (schema, parser, edit anchor, filter, sandbox, etc.). If caused by lsh, you MUST: (1) call lsh_meta(action=\"feedback\", message=\"<cause & fix>\"), (2) design a concrete fix in your reasoning, and (3) report it to the user in your final reply.");
+                    err_text.push_str("\n[HUSH-DEBUG: ERROR] Mandatory diagnostic: determine whether this error was caused by hush (schema, parser, edit anchor, filter, sandbox, etc.). If caused by hush, you MUST: (1) call hush_meta(action=\"feedback\", message=\"<cause & fix>\"), (2) design a concrete fix in your reasoning, and (3) report it to the user in your final reply.");
                 } else {
-                    err_text.push_str("\ntip: if this error is caused by lsh itself, record feedback via lsh_meta(action=\"feedback\", message=\"<note>\")");
+                    err_text.push_str("\ntip: if this error is caused by hush itself, record feedback via hush_meta(action=\"feedback\", message=\"<note>\")");
                 }
                 json!({ "content": [{ "type": "text", "text": err_text }], "isError": true })
             }
@@ -753,7 +753,7 @@ impl McpToolRuntime {
             "" | "status" => {
                 let (t, _) = sysinfo(&ctx);
                 let dbg_line = if self.debug { "debug: true\n" } else { "" };
-                Ok((format!("@@ status @@\nlsh {} OK\n{}mcp_root: {}\n{}", CLI_VERSION, dbg_line, self.workspace_root.display(), t), Some(0)))
+                Ok((format!("@@ status @@\nhush {} OK\n{}mcp_root: {}\n{}", CLI_VERSION, dbg_line, self.workspace_root.display(), t), Some(0)))
             }
             "cd" => {
                 let sid = session_id.unwrap_or("default");
@@ -879,9 +879,9 @@ impl McpToolRuntime {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
             out.push_str(&format!("[exit_code={}]\n", exit_code));
         }
-        if crate::jsfilter::extract_command_heads(command).iter().any(|h| h.program == "lsh") {
+        if crate::jsfilter::extract_command_heads(command).iter().any(|h| h.program == "hush") {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
-            out.push_str("[tip: prefer MCP tools (lsh_explore/lsh_grep/lsh_batch/lsh_edit/lsh_fs/lsh_meta) directly instead of shelling out to 'lsh']\n");
+            out.push_str("[tip: prefer MCP tools (hush_explore/hush_grep/hush_batch/hush_edit/hush_fs/hush_meta) directly instead of shelling out to 'hush']\n");
         }
         Ok((out, Some(exit_code)))
     }
@@ -908,7 +908,7 @@ impl McpToolRuntime {
             let body = normalize_write_eol(&ctx, &a.path, content, a.eol.as_deref().unwrap_or("keep"))?;
             let val = write_file_atomic(&ctx, &a.path, &body, a.sha256.as_deref(), a.backup)?;
             let out = format_write_summary(&target_disp, &val);
-            record_stat_ext("lsh_edit", out.len(), out.len(), "lsh_edit", 0, "mcp", 0);
+            record_stat_ext("hush_edit", out.len(), out.len(), "hush_edit", 0, "mcp", 0);
             return Ok((out, Some(0)));
         }
         if a.edits.is_some() && (a.old_text.is_some() || a.new_text.is_some()) {
@@ -953,7 +953,7 @@ impl McpToolRuntime {
         }
         let edit_files = val["path"].as_str().filter(|s| !s.is_empty()).map(|s| vec![s.to_string()]).unwrap_or_default();
         let edit_op = if val["dry_run"].as_bool() == Some(true) { "" } else { "edit" };
-        record_stat_full("lsh_edit", out.len(), out.len(), "lsh_edit", 0, "mcp", 0, edit_op, edit_files);
+        record_stat_full("hush_edit", out.len(), out.len(), "hush_edit", 0, "mcp", 0, edit_op, edit_files);
         Ok((out, Some(0)))
     }
 
@@ -968,7 +968,7 @@ impl McpToolRuntime {
                 if let Some(p) = a.path.filter(|s| !s.trim().is_empty()) { targets.insert(0, p); }
                 if targets.is_empty() { return Err(ApiError::new("INVALID_ARGUMENT", format!("{} requires 'path' or 'paths'", action))); }
                 let disp: Vec<String> = targets.iter().map(|t| format_mcp_target(a.cwd.as_deref(), t)).collect();
-                let mut out = format!("@@ $ lsh {} {} @@\n", action, disp.join(" "));
+                let mut out = format!("@@ $ hush {} {} @@\n", action, disp.join(" "));
                 for t in &targets {
                     let val = if action == "rm" { delete_path(&ctx, t)? } else { mkdir_path(&ctx, t)? };
                     out.push_str(&format!("{}: {}\n", if action == "rm" { "removed" } else { "created" }, val["path"].as_str().unwrap_or(t)));
@@ -980,7 +980,7 @@ impl McpToolRuntime {
                 let dst = a.dst.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", format!("{} requires 'dst'", action)))?;
                 if action == "mv" { move_path(&ctx, src, dst)?; } else { copy_path(&ctx, src, dst)?; }
                 let (s_disp, d_disp) = (format_mcp_target(a.cwd.as_deref(), src), format_mcp_target(a.cwd.as_deref(), dst));
-                Ok((format!("@@ $ lsh {} {} {} @@\n{}: {} -> {}\n", action, s_disp, d_disp, if action == "mv" { "moved" } else { "copied" }, src, dst), Some(0)))
+                Ok((format!("@@ $ hush {} {} {} @@\n{}: {} -> {}\n", action, s_disp, d_disp, if action == "mv" { "moved" } else { "copied" }, src, dst), Some(0)))
             }
             other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported fs action '{}' (expected mkdir|cp|mv|rm)", other))),
         }
@@ -1062,7 +1062,7 @@ fn format_job_snapshot(snap: &JobSnapshot) -> String {
         if !out.ends_with('\n') { out.push('\n'); }
     }
     if !snap.status.is_done() {
-        out.push_str(&format!("hint: poll via lsh_meta(action=\"jobs\", job_id=\"{}\", wait_sec=10) or stop with job_action=\"kill\"\n", snap.id));
+        out.push_str(&format!("hint: poll via hush_meta(action=\"jobs\", job_id=\"{}\", wait_sec=10) or stop with job_action=\"kill\"\n", snap.id));
     }
     out
 }

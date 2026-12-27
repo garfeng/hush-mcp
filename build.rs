@@ -3,9 +3,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 fn main() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=src/version.rs");
-    println!("cargo:rerun-if-env-changed=LSH_BUILD_DATE");
+    println!("cargo:rerun-if-env-changed=HUSH_BUILD_DATE");
 
-    let build_date = std::env::var("LSH_BUILD_DATE")
+    let build_date = std::env::var("HUSH_BUILD_DATE")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(utc_yyyymmdd);
@@ -13,8 +13,8 @@ fn main() {
     let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
     let full_ver = format!("{}+{}", pkg_ver, build_date);
 
-    println!("cargo:rustc-env=LSH_BUILD_DATE={}", build_date);
-    println!("cargo:rustc-env=LSH_FULL_VERSION={}", full_ver);
+    println!("cargo:rustc-env=HUSH_BUILD_DATE={}", build_date);
+    println!("cargo:rustc-env=HUSH_FULL_VERSION={}", full_ver);
 }
 
 fn utc_yyyymmdd() -> String {

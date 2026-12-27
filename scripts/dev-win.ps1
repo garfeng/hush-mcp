@@ -1,7 +1,7 @@
-# lsh-filter: cargo
+# hush-filter: cargo
 <#
 .SYNOPSIS
-  Fast local Windows-only build script for lsh (builds x86_64-pc-windows-gnu stdio + http).
+  Fast local Windows-only build script for hush (builds x86_64-pc-windows-gnu stdio + http).
 .EXAMPLE
   pwsh -NoProfile -File scripts/dev-win.ps1
   pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install
@@ -25,7 +25,7 @@ try {
     if (-not $env:CFLAGS) { $env:CFLAGS = "-Oz" }
 
     $target = "x86_64-pc-windows-gnu"
-    $binPath = Join-Path $RepoRoot "target\$target\release\lsh.exe"
+    $binPath = Join-Path $RepoRoot "target\$target\release\hush.exe"
     $rows = New-Object System.Collections.Generic.List[object]
 
     if ($Test) {
@@ -57,9 +57,9 @@ try {
             return $bins
         }
 
-        $prevStatsFile = $env:LSH_STATS_FILE
-        $tmpStatsFile = Join-Path $env:TEMP "lsh_test_stats_$PID.jsonl"
-        $env:LSH_STATS_FILE = $tmpStatsFile
+        $prevStatsFile = $env:HUSH_STATS_FILE
+        $tmpStatsFile = Join-Path $env:TEMP "hush_test_stats_$PID.jsonl"
+        $env:HUSH_STATS_FILE = $tmpStatsFile
         try {
             Write-Host "Running Windows tests (http full)..."
             $bins = Invoke-CargoTestBuild @()
@@ -79,13 +79,13 @@ try {
             }
             if ($failedExit -ne 0) { exit $failedExit }
         } finally {
-            if ($null -eq $prevStatsFile) { Remove-Item Env:LSH_STATS_FILE -ErrorAction SilentlyContinue }
-            else { $env:LSH_STATS_FILE = $prevStatsFile }
+            if ($null -eq $prevStatsFile) { Remove-Item Env:HUSH_STATS_FILE -ErrorAction SilentlyContinue }
+            else { $env:HUSH_STATS_FILE = $prevStatsFile }
             Remove-Item -Force $tmpStatsFile -ErrorAction SilentlyContinue
         }
     }
 
-    # Build stdio (local) first, then http (full) last so target/.../release/lsh.exe ends up as the full http build
+    # Build stdio (local) first, then http (full) last so target/.../release/hush.exe ends up as the full http build
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Write-Host "Building windows-amd64-stdio ($target)..."
     cargo zigbuild --release --target $target --no-default-features
@@ -116,7 +116,7 @@ try {
     if ($Install) {
         $dstDir = Join-Path $env:USERPROFILE ".local\bin"
         New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
-        $dstBin = Join-Path $dstDir "lsh.exe"
+        $dstBin = Join-Path $dstDir "hush.exe"
         $oldBin = "$dstBin.old"
         if (Test-Path $oldBin) { Remove-Item -Force $oldBin -ErrorAction SilentlyContinue }
         if (Test-Path $dstBin) {

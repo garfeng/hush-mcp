@@ -78,21 +78,21 @@ pub fn format_single_footer(cmd: &str, filter: &str, hid: &str, raw_lines: usize
 
 pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: usize, truncated: bool, compressed: bool, generic: bool, mcp_mode: bool, debug: bool) -> String {
     if !truncated && !compressed { return String::new(); }
-    let suf = if generic { format!("; write .lsh/filters/{}.js for tailored filtering", suggest_filter_name(cmd)) } else { String::new() };
+    let suf = if generic { format!("; write .hush/filters/{}.js for tailored filtering", suggest_filter_name(cmd)) } else { String::new() };
     let mut base = if mcp_mode {
         if truncated {
-            if !hid.is_empty() { format!("[truncated -> ({}L) lsh_meta(action=\"history\", history_action=\"cat\"|\"grep\"|\"full\", history_id=\"{}\") or full=true{}]", raw_lines, hid, suf) }
+            if !hid.is_empty() { format!("[truncated -> ({}L) hush_meta(action=\"history\", history_action=\"cat\"|\"grep\"|\"full\", history_id=\"{}\") or full=true{}]", raw_lines, hid, suf) }
             else { format!("[pass full=true or max_chars=N for complete output{}]", suf) }
         } else if !hid.is_empty() {
-            format!("[filtered by {} -> ({}L) lsh_meta(action=\"history\", history_action=\"cat\"|\"full\", history_id=\"{}\") or full=true{}]", filter, raw_lines, hid, suf)
+            format!("[filtered by {} -> ({}L) hush_meta(action=\"history\", history_action=\"cat\"|\"full\", history_id=\"{}\") or full=true{}]", filter, raw_lines, hid, suf)
         } else {
             format!("[filtered by {} -> ({}L) pass full=true for raw output{}]", filter, raw_lines, suf)
         }
     } else if truncated {
-        if !hid.is_empty() { format!("[truncated -> ({}L) lsh history cat -s A -e B {} | lsh history grep <pat> {} | lsh history full {} (or --full){}]", raw_lines, hid, hid, hid, suf) }
+        if !hid.is_empty() { format!("[truncated -> ({}L) hush history cat -s A -e B {} | hush history grep <pat> {} | hush history full {} (or --full){}]", raw_lines, hid, hid, hid, suf) }
         else { format!("[{}{}]", format_truncation_hint(""), suf) }
     } else if !hid.is_empty() {
-        format!("[filtered by {} -> ({}L) lsh history cat -s A -e B {} | lsh history full {} (or --full){}]", filter, raw_lines, hid, hid, suf)
+        format!("[filtered by {} -> ({}L) hush history cat -s A -e B {} | hush history full {} (or --full){}]", filter, raw_lines, hid, hid, suf)
     } else {
         format!("[filtered by {} -> ({}L) pass --full for raw output{}]", filter, raw_lines, suf)
     };
@@ -105,7 +105,7 @@ pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: u
             (false, false) => ("FILTERED".into(), "compressed/filtered".into()),
         };
         base.push_str(&format!(
-            "\n[LSH-DEBUG: {}] Output was {}. Check if this hid required info (forcing history/full=true/re-run). If so, you MUST record it via lsh_meta(action=\"feedback\"), evaluate whether to optimize the JS filter or budget/truncation algorithm, and report it to the user in your final reply.",
+            "\n[HUSH-DEBUG: {}] Output was {}. Check if this hid required info (forcing history/full=true/re-run). If so, you MUST record it via hush_meta(action=\"feedback\"), evaluate whether to optimize the JS filter or budget/truncation algorithm, and report it to the user in your final reply.",
             tag, status
         ));
     }
@@ -164,7 +164,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
     if !req.builtin && !req.opts.mcp_mode && !req.opts.view.active() && req.exit_code != 0 {
         if req.command.split_whitespace().skip(1).any(|w| matches!(w.split('=').next().unwrap_or(w), "--tail" | "--head" | "--full" | "--max-chars" | "--grep" | "--fuzzy" | "--view")) {
             if !text.is_empty() { text.push('\n'); }
-            text.push_str("hint: lsh view flags must come before the wrapped command");
+            text.push_str("hint: hush view flags must come before the wrapped command");
         }
     }
     if summary.is_empty() { summary = format!("exit={}", req.exit_code); }

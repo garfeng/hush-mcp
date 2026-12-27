@@ -82,7 +82,7 @@ impl McpExecPolicy {
         Self { allow: norm(allow), deny: norm(deny) }
     }
     pub fn load_with_workspace(workspace: &Path, cli_allow: Vec<String>, cli_deny: Vec<String>) -> Self {
-        let (mut allow, mut deny) = fs::read_to_string(workspace.join(".lsh.toml")).map(|c| parse_mcp_policy_from_toml(&c)).unwrap_or_default();
+        let (mut allow, mut deny) = fs::read_to_string(workspace.join(".hush.toml")).map(|c| parse_mcp_policy_from_toml(&c)).unwrap_or_default();
         allow.extend(cli_allow); deny.extend(cli_deny);
         Self::new(allow, deny)
     }

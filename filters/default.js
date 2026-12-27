@@ -40,7 +40,7 @@ function dedupEntries(entries) {
 
 function extractDiagnostics(entries) {
   const diagRe = /(?:^.+?:\d+(?::\d+)?:\s*(?:error|fatal|warning)|^(?:error|fatal|panic|traceback|exception|fail(?:ed)?)\b|\b(?:CS\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b)/i;
-  const g = lsh.grep(entries, diagRe, { before: 1, after: 2 });
+  const g = hush.grep(entries, diagRe, { before: 1, after: 2 });
   return g.count > 0 ? g.matches : null;
 }
 
@@ -71,7 +71,7 @@ function formatDur(ms) {
 
 function filter(ctx) {
   const rawLines = Array.isArray(ctx.lines) ? ctx.lines : [];
-  let entries = rawLines.map((l, i) => [i + 1, lsh.relpath(l)]);
+  let entries = rawLines.map((l, i) => [i + 1, hush.relpath(l)]);
   entries = dedupEntries(entries);
 
   if (ctx.exit_code !== 0) {
@@ -81,7 +81,7 @@ function filter(ctx) {
     entries = aggregateWarnings(entries);
   }
 
-  const res = lsh.formatChunks(entries, rawLines.length, ctx.max_chars || 0);
+  const res = hush.formatChunks(entries, rawLines.length, ctx.max_chars || 0);
   const summary =
     ctx.exit_code === 0
       ? `OK (${entries.length}L, ${formatDur(ctx.duration_ms || 0)})`

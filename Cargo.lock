@@ -449,6 +449,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
+name = "hush-mcp"
+version = "2.0.65"
+dependencies = [
+ "axum",
+ "base64",
+ "chrono",
+ "ed25519-dalek",
+ "futures-util",
+ "hex",
+ "hmac",
+ "hyper",
+ "hyper-util",
+ "p256",
+ "rand",
+ "regex-lite",
+ "rquickjs",
+ "rsa",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "ureq",
+ "walkdir",
+]
+
+[[package]]
 name = "hyper"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -624,37 +655,6 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
-name = "lsh"
-version = "2.0.64"
-dependencies = [
- "axum",
- "base64",
- "chrono",
- "ed25519-dalek",
- "futures-util",
- "hex",
- "hmac",
- "hyper",
- "hyper-util",
- "p256",
- "rand",
- "regex-lite",
- "rquickjs",
- "rsa",
- "rustls",
- "rustls-pemfile",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tokio",
- "tokio-rustls",
- "tower",
- "ureq",
- "walkdir",
-]
 
 [[package]]
 name = "matchit"

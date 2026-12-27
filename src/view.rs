@@ -103,10 +103,10 @@ fn apply_fuzzy_view(lines: &[&str], opts: &ViewOptions) -> (String, Value) {
 
 pub fn build_view_history_command(history_id: &str, v: &ViewOptions) -> String {
     match v.mode.as_str() {
-        "tail" => format!("lsh history tail -n {} {}", v.lines.max(1), history_id),
-        "head" => format!("lsh history head -n {} {}", v.lines.max(1), history_id),
-        "grep" => format!("lsh history grep {:?} {}", v.pattern, history_id),
-        "fuzzy" => format!("lsh history grep -i {:?} {}", v.pattern, history_id),
-        _ => format!("lsh history full {}", history_id),
+        "tail" => format!("hush history tail -n {} {}", v.lines.max(1), history_id),
+        "head" => format!("hush history head -n {} {}", v.lines.max(1), history_id),
+        "grep" => format!("hush history grep {:?} {}", v.pattern, history_id),
+        "fuzzy" => format!("hush history grep -i {:?} {}", v.pattern, history_id),
+        _ => format!("hush history full {}", history_id),
     }
 }

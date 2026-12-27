@@ -59,7 +59,7 @@ pub struct McpClientStore {
 }
 
 pub fn default_mcp_store_path() -> Result<PathBuf, ApiError> {
-    Ok(home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?.join(".lsh").join("mcp_authorized_clients.json"))
+    Ok(home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?.join(".hush").join("mcp_authorized_clients.json"))
 }
 
 pub fn hash_refresh_token(raw: &str) -> String { sha256_hex(raw.as_bytes()) }
@@ -85,7 +85,7 @@ impl McpClientStore {
     pub fn path(&self) -> &Path { &self.path }
     pub fn signing_secret(&self) -> &[u8] { &self.signing_secret }
 
-    /// Reload from disk if an external CLI (`lsh mcp clients revoke`) updated the store file.
+    /// Reload from disk if an external CLI (`hush mcp clients revoke`) updated the store file.
     fn sync_if_modified(&self, st: &mut StoreInner) {
         let Ok(meta) = fs::metadata(&self.path) else { return };
         let Ok(mtime) = meta.modified() else { return };
@@ -122,7 +122,7 @@ impl McpClientStore {
     pub fn register_client(&self, name: &str, redirect_uris: Vec<String>) -> Result<AuthorizedClient, ApiError> {
         let mut id_bytes = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut id_bytes);
-        let client_id = format!("lsh_cli_{}", hex::encode(id_bytes));
+        let client_id = format!("hush_cli_{}", hex::encode(id_bytes));
         let client = AuthorizedClient {
             client_id: client_id.clone(),
             client_name: if name.trim().is_empty() { "MCP Client".into() } else { name.trim().into() },

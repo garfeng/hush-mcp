@@ -65,10 +65,10 @@ fn run_cli_inner(args: &[String], stdin_override: Option<String>, from_json_nest
     }
     if rest.is_empty() {
         println!(
-            "lsh {} — Cross-Language Agent-Native Local Shell\n\
-Usage: lsh [options] <command> [args...] | lsh [options] <shell-cmd...>\n\
+            "hush {} — Cross-Language Agent-Native Local Shell\n\
+Usage: hush [options] <command> [args...] | hush [options] <shell-cmd...>\n\
 Core:  ctx | map | tree | ls | find | grep | cat | edit | batch | history\n\
-More:  lsh --help (full options) | lsh agent-guide (AI rules) | lsh init (setup & MCP) | lsh feedback \"<note>\"",
+More:  hush --help (full options) | hush agent-guide (AI rules) | hush init (setup & MCP) | hush feedback \"<note>\"",
             CLI_VERSION
         );
         return 0;
@@ -144,7 +144,7 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
     match cmd {
         "help" | "-h" | "--help" => {
             if let Some(target) = sub.first() {
-                let spec = args::find_command(target).ok_or_else(|| ApiError::usage(format!("unknown command '{}' (run `lsh --help` to list commands)", target)))?;
+                let spec = args::find_command(target).ok_or_else(|| ApiError::usage(format!("unknown command '{}' (run `hush --help` to list commands)", target)))?;
                 print!("{}", args::format_command_help(spec));
             } else { print!("{}", args::format_global_help()); }
             Ok(0)
@@ -157,7 +157,7 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
         "status" | "health" => {
             let (t, mut v) = sysinfo(ctx);
             if let Some(m) = v.as_object_mut() { m.insert("ok".into(), json!(true)); m.insert("version".into(), json!(CLI_VERSION)); }
-            emit_text_or_json(ctx, &format!("lsh {} OK\n{}", CLI_VERSION, t), &v)
+            emit_text_or_json(ctx, &format!("hush {} OK\n{}", CLI_VERSION, t), &v)
         }
         "sysinfo" => builtin("sysinfo", sysinfo(ctx)),
         "ctx" => { let p = CMD_CTX.parse(sub)?; builtin("ctx", build_workspace_ctx(ctx, p.pos().last().map(|s| s.as_str()).unwrap_or(""), p.num_or("-d", 2)?, p.num_or("-n", 120)?, !p.has("--no-map"))?) }
@@ -169,8 +169,8 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
         "cat" => cmd_cat(ctx, sub),
         "head" => cmd_head_tail(ctx, sub, true),
         "tail" => cmd_head_tail(ctx, sub, false),
-        "stat" => { let p = sub.first().ok_or_else(|| ApiError::usage("usage: lsh stat <path>"))?; builtin("stat", stat_path(ctx, p)?) }
-        "which" => { if sub.is_empty() { return Err(ApiError::usage("usage: lsh which <cmd> [cmd...]")); } builtin("which", which_cmds(sub)) }
+        "stat" => { let p = sub.first().ok_or_else(|| ApiError::usage("usage: hush stat <path>"))?; builtin("stat", stat_path(ctx, p)?) }
+        "which" => { if sub.is_empty() { return Err(ApiError::usage("usage: hush which <cmd> [cmd...]")); } builtin("which", which_cmds(sub)) }
         "write" => cmd_write(ctx, sub),
         "edit" => cmd_edit(ctx, sub),
         "rm" => cmd_rm_or_mkdir(ctx, sub, true),
@@ -179,7 +179,7 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
             let is_mv = cmd == "mv";
             let p = if is_mv { CMD_MV.parse(sub)? } else { CMD_CP.parse(sub)? };
             let pos = p.pos();
-            if pos.len() != 2 { return Err(ApiError::usage(format!("usage: lsh {} <src> <dst>", cmd))); }
+            if pos.len() != 2 { return Err(ApiError::usage(format!("usage: hush {} <src> <dst>", cmd))); }
             let val = if is_mv { move_path(ctx, &pos[0], &pos[1])? } else { copy_path(ctx, &pos[0], &pos[1])? };
             let out = format!("{}: {} -> {}\n", if is_mv { "moved" } else { "copied" }, pos[0], pos[1]);
             record_stat_ext(cmd, out.len(), out.len(), "builtin", 0, "cli", 0);
@@ -223,7 +223,7 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
         "filter" => cmd_filter(ctx, sub),
         "mcp" => Ok(crate::mcp::run_mcp_cli(ctx, sub)),
         "exec" | "run" => {
-            if sub.is_empty() { return Err(ApiError::usage("usage: lsh run <command...>")); }
+            if sub.is_empty() { return Err(ApiError::usage("usage: hush run <command...>")); }
             Ok(run_wrapped_shell(ctx, sub))
         }
         _ => Ok(run_wrapped_shell(ctx, rest)),
@@ -315,7 +315,7 @@ fn check_misplaced_global(pre_sep_pos: &[String], subcmd: &str) -> Result<(), Ap
     for tok in pre_sep_pos {
         let key = tok.split('=').next().unwrap_or(tok.as_str());
         if (GLOBAL_FLAGS.iter().any(|f| f.surface.supports_shell() && f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
-            return Err(ApiError::usage(format!("global option '{}' must precede the subcommand (e.g. `lsh {} ... {} ...`)", tok, key, subcmd)));
+            return Err(ApiError::usage(format!("global option '{}' must precede the subcommand (e.g. `hush {} ... {} ...`)", tok, key, subcmd)));
         }
     }
     Ok(())
@@ -371,7 +371,7 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     let p = CMD_GREP.parse(args)?;
     check_misplaced_global(p.pre_sep_pos(), "grep")?;
     let pos = p.pos();
-    if pos.is_empty() { return Err(ApiError::usage("usage: lsh grep [flags] <pattern> [path...]")); }
+    if pos.is_empty() { return Err(ApiError::usage("usage: hush grep [flags] <pattern> [path...]")); }
     let (explicit_c, explicit_b, explicit_a) = (p.num_opt("-C")?, p.num_opt("-B")?, p.num_opt("-A")?);
     let (before, after) = (explicit_b.unwrap_or(0), explicit_a.unwrap_or(0));
     let explicit_context = explicit_c.is_some() || explicit_b.is_some() || explicit_a.is_some();
@@ -393,7 +393,7 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
 fn cmd_cat(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     let p = CMD_CAT.parse(args)?;
     check_misplaced_global(p.pre_sep_pos(), "cat")?;
-    if p.pos().is_empty() { return Err(ApiError::usage("usage: lsh cat <file[:start-end]> ...")); }
+    if p.pos().is_empty() { return Err(ApiError::usage("usage: hush cat <file[:start-end]> ...")); }
     let (start, end, ln, paths, mut all_json) = (p.num_opt("-s")?, p.num_opt("-e")?, p.last_toggle("-n", "--plain", false), merge_split_path_slices(p.pos()), Vec::new());
     for path in &paths {
         let (text, val) = read_file_lines(ctx, path, start, end, ln)?;
@@ -417,7 +417,7 @@ fn cmd_head_tail(ctx: &ExecContext, args: &[String], is_head: bool) -> Result<i3
     let p = spec.parse(&norm)?;
     check_misplaced_global(p.pre_sep_pos(), spec.name)?;
     let (n, ln, paths, mut all_json) = (p.num_or("-n", 20usize)?, p.has("--line-numbers"), p.pos(), Vec::new());
-    if paths.is_empty() { return Err(ApiError::usage(format!("usage: lsh {} [-n N | -N] [--line-numbers] <file> [...]", spec.name))); }
+    if paths.is_empty() { return Err(ApiError::usage(format!("usage: hush {} [-n N | -N] [--line-numbers] <file> [...]", spec.name))); }
     for raw_p in paths {
         let content = String::from_utf8_lossy(&read_text_file_bounded(&ctx.resolve_path(raw_p)?)?).into_owned();
         let (out, meta) = apply_view(&content, &ViewOptions { mode: spec.name.into(), lines: n, line_numbers: ln, ..Default::default() })?;
@@ -484,7 +484,7 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
 
 fn cmd_rm_or_mkdir(ctx: &ExecContext, args: &[String], is_rm: bool) -> Result<i32, ApiError> {
     let p = if is_rm { CMD_RM.parse(args)? } else { CMD_MKDIR.parse(args)? };
-    if p.pos().is_empty() { return Err(ApiError::usage(format!("usage: lsh {} <path> [path...]", if is_rm { "rm" } else { "mkdir" }))); }
+    if p.pos().is_empty() { return Err(ApiError::usage(format!("usage: hush {} <path> [path...]", if is_rm { "rm" } else { "mkdir" }))); }
     let mut results = Vec::new();
     for t in p.pos() {
         let val = if is_rm { delete_path(ctx, t)? } else { mkdir_path(ctx, t)? };
@@ -517,10 +517,10 @@ fn cmd_batch(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
 }
 
 fn cmd_filter(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
-    let sub = args.first().ok_or_else(|| ApiError::usage("usage: lsh filter <test|install> <script.js> [flags]"))?;
+    let sub = args.first().ok_or_else(|| ApiError::usage("usage: hush filter <test|install> <script.js> [flags]"))?;
     let (cwd, p) = (ctx.resolve_cwd()?, CMD_FILTER.parse(&args[1..])?);
     let script = p.pos().first().map(|s| s.as_str()).unwrap_or("");
-    if script.is_empty() { return Err(ApiError::usage(format!("usage: lsh filter {} <script.js> [flags]", sub))); }
+    if script.is_empty() { return Err(ApiError::usage(format!("usage: hush filter {} <script.js> [flags]", sub))); }
     let script_path = ctx.resolve_path(script)?;
     let (t, v) = match sub.as_str() {
         "test" => {

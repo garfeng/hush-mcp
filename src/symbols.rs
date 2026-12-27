@@ -141,7 +141,7 @@ impl PersistentJsEngine {
         let ctx = Context::full(&rt).map_err(|e| ApiError::internal(format!("quickjs ctx: {}", e)))?;
         ctx.with(|js| -> Result<(), String> {
             let _: JsValue = js
-                .eval(b"globalThis.__lsh_sym_plugins = Object.create(null);")
+                .eval(b"globalThis.__hush_sym_plugins = Object.create(null);")
                 .map_err(|e| e.to_string())?;
             Ok(())
         })
@@ -171,7 +171,7 @@ impl PersistentJsEngine {
         let _guard = self.arm_deadline(DEFAULT_SYMBOL_TIMEOUT_MS);
         let key_json = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into());
         let wrapper = format!(
-            "(function(){{\n{source}\nconst __p={{\n  extensions:typeof extensions!=='undefined'&&Array.isArray(extensions)?extensions:[],\n  aliases:typeof aliases!=='undefined'&&aliases&&typeof aliases==='object'?aliases:{{}},\n  defaults:typeof defaults!=='undefined'&&defaults&&typeof defaults==='object'?defaults:{{}},\n  extract:typeof extract==='function'?extract:null\n}};\nglobalThis.__lsh_sym_plugins[{key_json}]=__p;\nreturn JSON.stringify({{extensions:__p.extensions,aliases:__p.aliases,defaults:__p.defaults}});\n}})();"
+            "(function(){{\n{source}\nconst __p={{\n  extensions:typeof extensions!=='undefined'&&Array.isArray(extensions)?extensions:[],\n  aliases:typeof aliases!=='undefined'&&aliases&&typeof aliases==='object'?aliases:{{}},\n  defaults:typeof defaults!=='undefined'&&defaults&&typeof defaults==='object'?defaults:{{}},\n  extract:typeof extract==='function'?extract:null\n}};\nglobalThis.__hush_sym_plugins[{key_json}]=__p;\nreturn JSON.stringify({{extensions:__p.extensions,aliases:__p.aliases,defaults:__p.defaults}});\n}})();"
         );
 
         let meta_json = self
@@ -295,8 +295,8 @@ impl PersistentJsEngine {
         if ext_l.is_empty() {
             return None;
         }
-        // Tier 0: <cwd>/.lsh/symbols/*.js
-        let local_dir = cwd.join(".lsh").join("symbols");
+        // Tier 0: <cwd>/.hush/symbols/*.js
+        let local_dir = cwd.join(".hush").join("symbols");
         if local_dir.is_dir() {
             let keys = self.load_disk_dir_plugins(&local_dir);
             for k in keys {
@@ -305,9 +305,9 @@ impl PersistentJsEngine {
                 }
             }
         }
-        // Tier 1: ~/.lsh/symbols/*.js
+        // Tier 1: ~/.hush/symbols/*.js
         if let Some(home) = home_dir() {
-            let user_dir = home.join(".lsh").join("symbols");
+            let user_dir = home.join(".hush").join("symbols");
             if user_dir != local_dir && user_dir.is_dir() {
                 let keys = self.load_disk_dir_plugins(&user_dir);
                 for k in keys {
@@ -470,9 +470,9 @@ pub fn extract_symbols_for_lines(cwd: &Path, path_display: &str, ext: &str, line
 
         let raw_json = eng.ctx.with(|js| -> Result<String, String> {
             let g = js.globals();
-            g.set("__lsh_sym_ctx_json", ctx_json).map_err(|e| e.to_string())?;
+            g.set("__hush_sym_ctx_json", ctx_json).map_err(|e| e.to_string())?;
             let code = format!(
-                "(function(){{const p=globalThis.__lsh_sym_plugins[{key_json}];if(!p||typeof p.extract!=='function')return '[]';const r=p.extract(JSON.parse(__lsh_sym_ctx_json));return JSON.stringify(Array.isArray(r)?r:[]);}})();"
+                "(function(){{const p=globalThis.__hush_sym_plugins[{key_json}];if(!p||typeof p.extract!=='function')return '[]';const r=p.extract(JSON.parse(__hush_sym_ctx_json));return JSON.stringify(Array.isArray(r)?r:[]);}})();"
             );
             let val: JsValue = js.eval(code.as_bytes()).map_err(|e| e.to_string())?;
             Ok(val.as_string().and_then(|s| s.to_string().ok()).unwrap_or_else(|| "[]".into()))

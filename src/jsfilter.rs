@@ -60,7 +60,7 @@ fn dir_has_js(dir: &Path) -> bool {
 }
 
 pub fn has_custom_js_filters(cwd: &Path) -> bool {
-    dir_has_js(&cwd.join(".lsh").join("filters")) || home_dir().is_some_and(|h| dir_has_js(&h.join(".lsh").join("filters")))
+    dir_has_js(&cwd.join(".hush").join("filters")) || home_dir().is_some_and(|h| dir_has_js(&h.join(".hush").join("filters")))
 }
 
 fn parse_chunk_entries_json(entries_json: &str) -> Vec<(usize, String)> {
@@ -159,22 +159,22 @@ fn eval_single_js_filter_inner(name: &str, source: &str, input: &JsFilterInput, 
     let cwd_cap = input.cwd.clone();
     with_persistent_quickjs(timeout_ms, |js, is_timed_out| -> Result<Option<JsFilterOutput>, String> {
         let g = js.globals();
-        let lsh_obj = Object::new(js.clone()).map_err(|e| e.to_string())?;
-        lsh_obj.set("relpath", Function::new(js.clone(), move |s: String| relativize_path_in_line(&s, &cwd_cap)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        lsh_obj.set("stripAnsi", Function::new(js.clone(), |s: String| strip_ansi(&s)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        lsh_obj.set("truncate", Function::new(js.clone(), |s: String, m: usize| truncate_head_tail(&s, m).0).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        lsh_obj.set("__formatChunksJson", Function::new(js.clone(), |ej: String, t: usize, m: usize| {
+        let hush_obj = Object::new(js.clone()).map_err(|e| e.to_string())?;
+        hush_obj.set("relpath", Function::new(js.clone(), move |s: String| relativize_path_in_line(&s, &cwd_cap)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        hush_obj.set("stripAnsi", Function::new(js.clone(), |s: String| strip_ansi(&s)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        hush_obj.set("truncate", Function::new(js.clone(), |s: String, m: usize| truncate_head_tail(&s, m).0).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        hush_obj.set("__formatChunksJson", Function::new(js.clone(), |ej: String, t: usize, m: usize| {
             let (text, truncated) = format_hunks(&parse_chunk_entries_json(&ej), t, m);
             json!({ "text": text, "truncated": truncated }).to_string()
         }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        lsh_obj.set("__grepJson", Function::new(js.clone(), |lj: String, pat: String, oj: String| {
+        hush_obj.set("__grepJson", Function::new(js.clone(), |lj: String, pat: String, oj: String| {
             js_host_grep_json(&lj, &pat, &oj)
         }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        g.set("lsh", lsh_obj).map_err(|e| e.to_string())?;
-        let _: JsValue = js.eval(b"lsh.formatChunks=function(e,t,m){return JSON.parse(lsh.__formatChunksJson(JSON.stringify(e||[]),t||0,m||0));};lsh.grep=function(inp,pat,opts){var o=typeof opts==='number'?{context:opts}:(opts||{});var p=pat;if(pat instanceof RegExp){p=pat.source;if(pat.ignoreCase&&o.ignoreCase===undefined&&o.i===undefined){o=Object.assign({},o,{ignoreCase:true});}}return JSON.parse(lsh.__grepJson(JSON.stringify(inp==null?'':inp),String(p||''),JSON.stringify(o)));};").map_err(|e| e.to_string())?;
+        g.set("hush", hush_obj).map_err(|e| e.to_string())?;
+        let _: JsValue = js.eval(b"hush.formatChunks=function(e,t,m){return JSON.parse(hush.__formatChunksJson(JSON.stringify(e||[]),t||0,m||0));};hush.grep=function(inp,pat,opts){var o=typeof opts==='number'?{context:opts}:(opts||{});var p=pat;if(pat instanceof RegExp){p=pat.source;if(pat.ignoreCase&&o.ignoreCase===undefined&&o.i===undefined){o=Object.assign({},o,{ignoreCase:true});}}return JSON.parse(hush.__grepJson(JSON.stringify(inp==null?'':inp),String(p||''),JSON.stringify(o)));};").map_err(|e| e.to_string())?;
         let heads = extract_command_heads(&input.cmd);
         let commands_json: Vec<Value> = heads.iter().map(|h| json!({ "program": h.program, "raw": h.raw_program, "args": h.args })).collect();
-        g.set("__lsh_ctx_json", json!({ "cmd": input.cmd, "commands": commands_json, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
+        g.set("__hush_ctx_json", json!({ "cmd": input.cmd, "commands": commands_json, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
 
         let match_guard = if forced {
             "if(typeof filter!=='function')return null;"
@@ -182,7 +182,7 @@ fn eval_single_js_filter_inner(name: &str, source: &str, input: &JsFilterInput, 
             "if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;"
         };
         let runner = format!(
-            "(function(){{\n{source}\nconst __ctx=JSON.parse(__lsh_ctx_json);{match_guard}const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
+            "(function(){{\n{source}\nconst __ctx=JSON.parse(__hush_ctx_json);{match_guard}const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
         );
         let val: JsValue = js.eval(runner.as_bytes()).map_err(|e| {
             if is_timed_out() { format!("filter '{}' timed out after {}ms", name, timeout_ms) } else { format!("filter '{}' error: {}", name, e) }
@@ -234,8 +234,8 @@ pub fn collect_js_filters(cwd: &Path) -> Vec<JsFilterEntry> {
             }
         }
     };
-    load(cwd.join(".lsh").join("filters"), 0);
-    if let Some(h) = home_dir() { load(h.join(".lsh").join("filters"), 1); }
+    load(cwd.join(".hush").join("filters"), 0);
+    if let Some(h) = home_dir() { load(h.join(".hush").join("filters"), 1); }
     for &(name, src) in EMBEDDED_JS_FILTERS {
         out.push(JsFilterEntry { name: name.into(), source: src.into(), priority: parse_js_filter_priority(src), tier: 2 });
     }
@@ -570,7 +570,7 @@ fn eval_native_default(input: &JsFilterInput) -> JsFilterOutput {
 
 fn detect_script_filter_directive(cmd: &str, cwd: &Path) -> Option<String> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(?i)(?:^|[\s#;:]|\bREM\s)lsh-filter\s*:\s*([a-zA-Z0-9_.-]+)").unwrap());
+    let re = RE.get_or_init(|| Regex::new(r"(?i)(?:^|[\s#;:]|\bREM\s)hush-filter\s*:\s*([a-zA-Z0-9_.-]+)").unwrap());
     let heads = extract_command_heads(cmd);
     for h in &heads {
         for raw_tok in std::iter::once(h.raw_program.as_str()).chain(h.args.iter().map(|s| s.as_str())) {
@@ -648,7 +648,7 @@ pub fn cmd_filter_install(script_path: &Path, local: bool, cwd: &Path) -> Result
     let src = fs::read_to_string(script_path).map_err(|e| ApiError::not_found(format!("cannot read filter script '{}': {}", script_path.display(), e)))?;
     let name = script_path.file_name().ok_or_else(|| ApiError::usage("invalid filter script path"))?.to_string_lossy().into_owned();
     if !name.ends_with(".js") { return Err(ApiError::usage("filter file must end with .js")); }
-    let dest_dir = if local { cwd.join(".lsh").join("filters") } else { home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?.join(".lsh").join("filters") };
+    let dest_dir = if local { cwd.join(".hush").join("filters") } else { home_dir().ok_or_else(|| ApiError::internal("cannot determine home directory"))?.join(".hush").join("filters") };
     fs::create_dir_all(&dest_dir)?;
     let dest = dest_dir.join(&name);
     fs::write(&dest, src.as_bytes())?;

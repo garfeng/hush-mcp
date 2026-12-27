@@ -1,8 +1,8 @@
-# `lsh` — 面向 AI Agent 的原生本地 Shell 与 MCP 服务器
+# `hush` — 面向 AI Agent 的原生本地 Shell 与 MCP 服务器
 
 [English](../README.md) | 简体中文
 
-`lsh` 是一个单文件、零依赖的跨平台本地 Shell 与 MCP 服务器，专门用来让 AI 编程 Agent 在本机工作得**更快、更省 Token、更可控**。它能把多步读代码/查文件合并为一次调用，自动过滤编译与测试日志中的噪音而不丢失报错，同时把完整原始日志离线归档，随时按需回查。
+`hush` 是一个单文件、零依赖的跨平台本地 Shell 与 MCP 服务器，专门用来让 AI 编程 Agent 在本机工作得**更快、更省 Token、更可控**。它能把多步读代码/查文件合并为一次调用，自动过滤编译与测试日志中的噪音而不丢失报错，同时把完整原始日志离线归档，随时按需回查。
 
 ---
 
@@ -11,17 +11,17 @@
 直接把下面这句话发给你的 AI Agent（Antigravity、Claude Code、Codex、Cursor、Windsurf、Cline 等）：
 
 ```text
-请帮我从 https://github.com/garfeng/lsh 安装 lsh（下载适合本机系统与架构的最新 release 或本地编译并加入 PATH），然后运行 `lsh init`，把输出的系统规则和 stdio MCP 服务器配置添加到你自己的配置中。
+请帮我从 https://github.com/garfeng/hush-mcp 安装 hush（下载适合本机系统与架构的最新 release 或本地编译并加入 PATH），然后运行 `hush init`，把输出的系统规则和 stdio MCP 服务器配置添加到你自己的配置中。
 ```
 
 ---
 
 ## 真实节省效果
 
-以下为本机真实开发 7 天的实测统计（`lsh stats -d 7`）：
+以下为本机真实开发 7 天的实测统计（`hush stats -d 7`）：
 
 ```text
-lsh stats (last 7 days) — runs: 1530 (cli: 140, batch: 1211/2655, mcp: 179)
+hush stats (last 7 days) — runs: 1530 (cli: 140, batch: 1211/2655, mcp: 179)
 ```
 
 | Items                 | Total   | Actual  | Saved   | Saved % |
@@ -32,25 +32,25 @@ lsh stats (last 7 days) — runs: 1530 (cli: 140, batch: 1211/2655, mcp: 179)
 
 ---
 
-## 为什么用 `lsh`？
+## 为什么用 `hush`？
 
 - **大幅减少工具调用轮次**：用 `ctx` / `grep` / `find` / `cat` / `map` 快速探索代码库，或通过 `batch`（支持串行与 `--async` 并发）在一次调用里跑完多条命令。
-- **自动降噪，同时保留完整日志**：构建、测试与 Shell 输出统一经过优先级 QuickJS 过滤链和 16K 预算压缩，原始全文自动归档到 `history_id`，随时可用 `lsh history grep/cat/tail <id>` 精准查阅。
+- **自动降噪，同时保留完整日志**：构建、测试与 Shell 输出统一经过优先级 QuickJS 过滤链和 16K 预算压缩，原始全文自动归档到 `history_id`，随时可用 `hush history grep/cat/tail <id>` 精准查阅。
 - **单文件同时提供 CLI + MCP Server**：
   - **`stdio` 本地版（约 1.9 MB）**：本地 CLI + stdio MCP 服务器 + 内置 QuickJS 过滤器。
   - **`http` 完整版（约 3.8 MB，默认）**：在本地版基础上增加远程 Streamable HTTP MCP + OAuth 2.1 + TLS。
-- **工作区护栏与原子写入**：路径边界沙箱（`--root`）、`--readonly` 只读模式、UTF-8 原子编辑与 `patch` 事务校验、目录遍历深度与扫描数量上限。（注：`lsh` 不是 OS 级容器或人工审批防火墙；如需限制命令执行，请使用 `--readonly` 或 `--exec-allow`/`--exec-deny`。）
+- **工作区护栏与原子写入**：路径边界沙箱（`--root`）、`--readonly` 只读模式、UTF-8 原子编辑与 `patch` 事务校验、目录遍历深度与扫描数量上限。（注：`hush` 不是 OS 级容器或人工审批防火墙；如需限制命令执行，请使用 `--readonly` 或 `--exec-allow`/`--exec-deny`。）
 
 ---
 
 ## 快速上手
 
-### 1. 运行 `lsh init` 获取配置片段
+### 1. 运行 `hush init` 获取配置片段
 
-`lsh init` 只打印配置指引，不会直接修改你的 Agent 配置文件（同时会在 `~/.lsh/filters/example.js` 生成一份自定义过滤脚本范例）：
+`hush init` 只打印配置指引，不会直接修改你的 Agent 配置文件（同时会在 `~/.hush/filters/example.js` 生成一份自定义过滤脚本范例）：
 
 ```bash
-lsh init
+hush init
 ```
 
 将输出的规则与 MCP 配置片段直接贴给你的 AI Agent（Antigravity、Claude Code、Codex、Cursor、Windsurf、Cline 等），让它自行添加到配置中即可。
@@ -59,41 +59,41 @@ lsh init
 
 ```bash
 # 一键获取项目快照（目录树 + 多语言代码符号骨架）
-lsh ctx
+hush ctx
 
 # 一次调用完成多步探索
-lsh batch "@tree src -d 2" "@grep TODO src" "@cat Cargo.toml:1-30"
+hush batch "@tree src -d 2" "@grep TODO src" "@cat Cargo.toml:1-30"
 
 # 并发运行多项检查（每步独立过滤与归档）
-lsh batch --async "@run cargo fmt --check" "@run cargo test"
+hush batch --async "@run cargo fmt --check" "@run cargo test"
 
 # 查看本机近期字节、调用轮次与 Token 节省统计
-lsh stats -d 7
+hush stats -d 7
 
 # 按 history_id 离线检索任意一次命令的完整原始日志
-lsh history grep -C 2 "error" <history_id>
+hush history grep -C 2 "error" <history_id>
 ```
 
 ---
 
-## 内置 MCP 服务器（`lsh mcp`）
+## 内置 MCP 服务器（`hush mcp`）
 
-`lsh mcp` 提供 **7 个正交的一级工具**，自带标准 MCP `ToolAnnotations`、统一过滤链、`history_id` 归档与 `lsh stats` 统计：
+`hush mcp` 提供 **7 个正交的一级工具**，自带标准 MCP `ToolAnnotations`、统一过滤链、`history_id` 归档与 `hush stats` 统计：
 
 | 工具 | 用途 |
 | --- | --- |
-| `lsh_explore` | 只读工作区探索（默认 `ctx`，支持 `grep`、`find`、`cat`、`head`、`tail`、`ls`、`tree`、`map`、`stat`） |
-| `lsh_batch` | 单次调用执行多步 `@directive` 批处理（支持串行或 `async: true` 并发） |
-| `lsh_edit` | 单文件 UTF-8 原子编辑（支持 `old_text`/`new_text` 替换、`lines` 行范围替换与 `write` 整文件写入） |
-| `lsh_patch` | 多文件 Unified Diff 原子校验与应用（`git apply --check` + 应用） |
-| `lsh_fs` | 沙箱内文件与目录管理（`mkdir`、`cp`、`mv`、`rm`） |
-| `lsh_run` | 执行 Shell 命令，自动降噪过滤并归档 `history_id` |
-| `lsh_meta` | 查询服务 `status`、`stats` 统计、`history` 历史日志或记录 `feedback` 反馈 |
+| `hush_explore` | 只读工作区探索（默认 `ctx`，支持 `grep`、`find`、`cat`、`head`、`tail`、`ls`、`tree`、`map`、`stat`） |
+| `hush_batch` | 单次调用执行多步 `@directive` 批处理（支持串行或 `async: true` 并发） |
+| `hush_edit` | 单文件 UTF-8 原子编辑（支持 `old_text`/`new_text` 替换、`lines` 行范围替换与 `write` 整文件写入） |
+| `hush_patch` | 多文件 Unified Diff 原子校验与应用（`git apply --check` + 应用） |
+| `hush_fs` | 沙箱内文件与目录管理（`mkdir`、`cp`、`mv`、`rm`） |
+| `hush_run` | 执行 Shell 命令，自动降噪过滤并归档 `history_id` |
+| `hush_meta` | 查询服务 `status`、`stats` 统计、`history` 历史日志或记录 `feedback` 反馈 |
 
 ### 本地 stdio 模式（默认，零网络零鉴权）
 
 ```bash
-lsh mcp --root /path/to/workspace [--readonly]
+hush mcp --root /path/to/workspace [--readonly]
 ```
 
 日志输出到 `stderr`，`stdout` 为纯 JSON-RPC 2.0。若 `--root` 指向工作区父目录（如 `C:/work`），调用工具时传入 `cwd`（绝对路径或相对路径）即可切换到目标子项目。
@@ -102,18 +102,18 @@ lsh mcp --root /path/to/workspace [--readonly]
 
 ```bash
 # 置于反向代理后（Caddy / Nginx / Cloudflare Tunnel 负责 HTTPS）
-lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
-  --public-url https://lsh.example.com --trust-reverse-proxy
+hush mcp --http 0.0.0.0:8443 --root /path/to/workspace \
+  --public-url https://hush.example.com --trust-reverse-proxy
 
 # 直接启用 TLS
-lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
-  --public-url https://lsh.example.com --tls-cert fullchain.pem --tls-key privkey.pem
+hush mcp --http 0.0.0.0:8443 --root /path/to/workspace \
+  --public-url https://hush.example.com --tls-cert fullchain.pem --tls-key privkey.pem
 ```
 
 安全特性：
-- **OAuth 2.1 + PKCE (`S256`) + 一次性配对密钥**：启动时开放 2 分钟配对窗口（无人值守重启可加 `--no-initial-handshake`），支持交互式 `wait_handshake` / `cancel` / `clients` / `revoke` 及离线 `lsh mcp clients list|revoke`。
+- **OAuth 2.1 + PKCE (`S256`) + 一次性配对密钥**：启动时开放 2 分钟配对窗口（无人值守重启可加 `--no-initial-handshake`），支持交互式 `wait_handshake` / `cancel` / `clients` / `revoke` 及离线 `hush mcp clients list|revoke`。
 - **可选外部 OIDC/JWKS**：支持 `--oidc-issuer`、`--oidc-audience`、`--oidc-jwks-url`、`--oauth-allow-sub`。
-- **沙箱与细粒度权限**：3 个独立权限域（`lsh:read` / `lsh:exec` / `lsh:write`），拦截路径/符号链接逃逸，支持 `--exec-allow`/`--exec-deny` 命令策略、按 IP 限流与脱敏审计日志。
+- **沙箱与细粒度权限**：3 个独立权限域（`hush:read` / `hush:exec` / `hush:write`），拦截路径/符号链接逃逸，支持 `--exec-allow`/`--exec-deny` 命令策略、按 IP 限流与脱敏审计日志。
 
 ---
 
@@ -121,13 +121,13 @@ lsh mcp --http 0.0.0.0:8443 --root /path/to/workspace \
 
 所有命令输出统一流经一条按优先级排序的 QuickJS 过滤链（传 `--full` 可直通原始输出；传 `--grep`/`--tail`/`--head`/`--fuzzy` 可直接做视图筛选）：
 
-- **覆盖优先级**：项目 `.lsh/filters/*.js` > 用户 `~/.lsh/filters/*.js` > 内置默认过滤器（`cargo`、`dotnet`、`go`、`node`、`python`、`jvm`、`cpp`、`powershell`、`builtin`、`default`）。
-- **零 IO 沙箱**（单次 50 ms 超时），内置 5 个纯文本辅助函数：`lsh.grep`、`lsh.formatChunks`、`lsh.relpath`、`lsh.stripAnsi`、`lsh.truncate`。
-- 运行 `lsh init` 即可在 `~/.lsh/filters/example.js` 查看带详细注释的完整范例脚本。
+- **覆盖优先级**：项目 `.hush/filters/*.js` > 用户 `~/.hush/filters/*.js` > 内置默认过滤器（`cargo`、`dotnet`、`go`、`node`、`python`、`jvm`、`cpp`、`powershell`、`builtin`、`default`）。
+- **零 IO 沙箱**（单次 50 ms 超时），内置 5 个纯文本辅助函数：`hush.grep`、`hush.formatChunks`、`hush.relpath`、`hush.stripAnsi`、`hush.truncate`。
+- 运行 `hush init` 即可在 `~/.hush/filters/example.js` 查看带详细注释的完整范例脚本。
 
 ```bash
-lsh filter test mytool.js --cmd "mytool build" --exit 1 --input sample.log
-lsh filter install mytool.js [--local]
+hush filter test mytool.js --cmd "mytool build" --exit 1 --input sample.log
+hush filter install mytool.js [--local]
 ```
 
 ---
@@ -143,11 +143,11 @@ cargo build --release --no-default-features
 ```
 
 常用脚本：
-- Windows 快速测试 + 编译 + 本地安装（`~/.local/bin/lsh.exe`）：`pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
+- Windows 快速测试 + 编译 + 本地安装（`~/.local/bin/hush.exe`）：`pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
 - 全平台发布打包（`dist/*.zip` + `SHA256SUMS.txt`）：`pwsh -File scripts/release.ps1` 或 `./scripts/release.sh`
 
 ---
 
 ## 给 AI Agent 的提示词与 MCP 配置
 
-完整配置指引统一维护在 [AGENT_USAGE.md](../AGENT_USAGE.md)（包含 MCP 模式与纯 CLI 模式，也可随时运行 `lsh init` 或 `lsh agent-guide` 打印）。
+完整配置指引统一维护在 [AGENT_USAGE.md](../AGENT_USAGE.md)（包含 MCP 模式与纯 CLI 模式，也可随时运行 `hush init` 或 `hush agent-guide` 打印）。

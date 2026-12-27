@@ -1,8 +1,15 @@
 [package]
-name = "lsh"
-version = "2.0.64"
+name = "hush-mcp"
+version = "2.0.65"
 edition = "2021"
 description = "Cross-Language Agent-Native Local Shell with MCP Server"
+
+[lib]
+name = "hush"
+
+[[bin]]
+name = "hush"
+path = "src/main.rs"
 
 [features]
 default = ["mcp-http"]

@@ -2,16 +2,16 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use lsh::mcp::audit::{McpAuditEvent, McpAuditLogger};
-use lsh::mcp::handshake::{is_wait_handshake_alias, McpHandshakeManager};
-use lsh::mcp::oauth::{compute_pkce_s256, AuthPrincipal, SCOPE_READ};
-use lsh::mcp::store::McpClientStore;
-use lsh::mcp::tools::McpToolRuntime;
-use lsh::mcp::{
+use hush::mcp::audit::{McpAuditEvent, McpAuditLogger};
+use hush::mcp::handshake::{is_wait_handshake_alias, McpHandshakeManager};
+use hush::mcp::oauth::{compute_pkce_s256, AuthPrincipal, SCOPE_READ};
+use hush::mcp::store::McpClientStore;
+use hush::mcp::tools::McpToolRuntime;
+use hush::mcp::{
     build_http_router, create_http_state, handle_jsonrpc_request, handle_repl_command,
     validate_http_startup_guardrails, McpServerConfig,
 };
-use lsh::sandbox::{sanitize_subprocess_env, McpExecPolicy};
+use hush::sandbox::{sanitize_subprocess_env, McpExecPolicy};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -26,7 +26,7 @@ static MCP_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 fn temp_dir(prefix: &str) -> PathBuf {
     let n = MCP_TMP_COUNTER.fetch_add(1, Ordering::SeqCst);
     let p = std::env::temp_dir().join(format!(
-        "lsh_mcp_test_{}_{}_{}",
+        "hush_mcp_test_{}_{}_{}",
         prefix,
         std::process::id(),
         n
@@ -117,7 +117,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         None,
     )
     .unwrap();
-    assert_eq!(init["result"]["serverInfo"]["name"], json!("lsh"));
+    assert_eq!(init["result"]["serverInfo"]["name"], json!("hush"));
     let instr = init["result"]["instructions"].as_str().unwrap();
     assert!(instr.contains(&dir.display().to_string()), "instructions should include MCP root: {}", instr);
     assert!(instr.contains("cwd"), "instructions should mention cwd hint: {}", instr);
@@ -135,30 +135,30 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     assert_eq!(tools.len(), 7);
     assert!(tools.iter().all(|t| t.get("annotations").is_some()));
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"lsh_explore"));
-    assert!(names.contains(&"lsh_grep"));
-    assert!(names.contains(&"lsh_batch"));
-    assert!(names.contains(&"lsh_meta"));
-    assert!(names.contains(&"lsh_edit"));
-    assert!(!names.contains(&"lsh_patch"));
-    assert!(names.contains(&"lsh_fs"));
-    assert!(names.contains(&"lsh_run"));
-    assert!(!names.contains(&"lsh_check"));
-    assert!(!names.contains(&"lsh_history"));
-    assert!(!names.contains(&"lsh_ctx"));
-    assert!(!names.contains(&"lsh_write"));
+    assert!(names.contains(&"hush_explore"));
+    assert!(names.contains(&"hush_grep"));
+    assert!(names.contains(&"hush_batch"));
+    assert!(names.contains(&"hush_meta"));
+    assert!(names.contains(&"hush_edit"));
+    assert!(!names.contains(&"hush_patch"));
+    assert!(names.contains(&"hush_fs"));
+    assert!(names.contains(&"hush_run"));
+    assert!(!names.contains(&"hush_check"));
+    assert!(!names.contains(&"hush_history"));
+    assert!(!names.contains(&"hush_ctx"));
+    assert!(!names.contains(&"hush_write"));
 
-    // Verify lsh_explore, lsh_grep & lsh_batch description guidance
-    let explore_tool = tools.iter().find(|t| t["name"] == "lsh_explore").unwrap();
+    // Verify hush_explore, hush_grep & hush_batch description guidance
+    let explore_tool = tools.iter().find(|t| t["name"] == "hush_explore").unwrap();
     assert!(explore_tool["description"].as_str().unwrap().contains("action='map'"));
-    let batch_tool = tools.iter().find(|t| t["name"] == "lsh_batch").unwrap();
+    let batch_tool = tools.iter().find(|t| t["name"] == "hush_batch").unwrap();
     let steps_desc = batch_tool["inputSchema"]["properties"]["steps"]["description"].as_str().unwrap();
     assert!(steps_desc.contains("@stat Cargo.toml"));
     assert!(steps_desc.contains("@grep -C 0 fn src/"));
     assert!(steps_desc.contains("@map"));
 
     // Calling removed legacy tools returns UNKNOWN_TOOL error
-    for legacy in ["lsh_patch", "lsh_ctx", "lsh_history", "lsh_write"] {
+    for legacy in ["hush_patch", "hush_ctx", "hush_history", "hush_write"] {
         let res = handle_jsonrpc_request(
             &runtime,
             &json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":legacy,"arguments":{}}}),
@@ -172,10 +172,10 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         assert!(res["result"]["content"][0]["text"].as_str().unwrap().contains("UNKNOWN_TOOL"));
     }
 
-    // Calling lsh_explore(action="grep") is rejected (use lsh_grep)
+    // Calling hush_explore(action="grep") is rejected (use hush_grep)
     let old_grep = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"lsh_explore","arguments":{"action":"grep","pattern":"hello"}}}),
+        &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"hush_explore","arguments":{"action":"grep","pattern":"hello"}}}),
         None,
         "stdio",
         None,
@@ -187,7 +187,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
 
     let ctx_res = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lsh_explore","arguments":{}}}),
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hush_explore","arguments":{}}}),
         None,
         "stdio",
         None,
@@ -219,15 +219,15 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(!ro_names.contains(&"lsh_edit"));
-    assert!(!ro_names.contains(&"lsh_patch"));
-    assert!(!ro_names.contains(&"lsh_fs"));
-    assert!(!ro_names.contains(&"lsh_run"));
+    assert!(!ro_names.contains(&"hush_edit"));
+    assert!(!ro_names.contains(&"hush_patch"));
+    assert!(!ro_names.contains(&"hush_fs"));
+    assert!(!ro_names.contains(&"hush_run"));
     assert_eq!(ro_names.len(), 4);
 
     let denied_edit = handle_jsonrpc_request(
         &ro_runtime,
-        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"lsh_edit","arguments":{"path":"hello.txt","old_text":"hello","new_text":"hi"}}}),
+        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"hush_edit","arguments":{"path":"hello.txt","old_text":"hello","new_text":"hi"}}}),
         None,
         "stdio",
         None,
@@ -380,7 +380,7 @@ async fn test_mcp_oauth_full_flow_persistence_restart_revoke_and_guardrails() {
     let verifier = "a".repeat(64);
     let challenge = compute_pkce_s256(&verifier);
     let auth_url = format!(
-        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=xyz&scope=lsh:read%20lsh:write",
+        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=xyz&scope=hush:read%20hush:write",
         url_enc(&client_id),
         url_enc(&redir_uri),
         url_enc(&challenge)
@@ -654,7 +654,7 @@ fn test_mcp_sandbox_symlink_diff_env_policy_and_audit_redaction() {
     assert_eq!(cleaned[0].0, "PATH");
 
     fs::write(
-        root.join(".lsh.toml"),
+        root.join(".hush.toml"),
         "[mcp]\nexec_allow = [\"cargo\", \"git status\"]\nexec_deny = [\"rm\"]\n",
     )
     .unwrap();
@@ -685,8 +685,8 @@ fn test_mcp_sandbox_symlink_diff_env_policy_and_audit_redaction() {
 
 #[tokio::test]
 async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
-    use lsh::mcp::oauth::{SCOPE_EXEC, SCOPE_READ};
-    use lsh::mcp::parse_mcp_args;
+    use hush::mcp::oauth::{SCOPE_EXEC, SCOPE_READ};
+    use hush::mcp::parse_mcp_args;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let dir = temp_dir("mcp_p1_p2");
@@ -734,7 +734,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
     let verifier = "scoped_pkce_verifier_0123456789abcdefghijklmnopqrstuvwxyz_ABCDE";
     let challenge = compute_pkce_s256(verifier);
     let auth_uri = format!(
-        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=s1&scope=lsh:read%20lsh:exec%20lsh:write",
+        "/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state=s1&scope=hush:read%20hush:exec%20hush:write",
         client_id, redir_uri, challenge
     );
     let r_get = app
@@ -770,7 +770,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
     let retry_html = body_string(r_wrong).await;
     assert!(retry_html.contains(&csrf), "CSRF token must remain valid for retry");
 
-    // Attempt 2 with correct key, trimming scopes to lsh:read + lsh:exec (no lsh:write)
+    // Attempt 2 with correct key, trimming scopes to hush:read + hush:exec (no hush:write)
     let ok_body = form_encode(&[
         ("csrf_token", &csrf),
         ("handshake_key", &hs_key),
@@ -816,9 +816,9 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
     assert_eq!(r_tok.status(), StatusCode::OK);
     let tok: Value = serde_json::from_str(&body_string(r_tok).await).unwrap();
     let exec_token = tok["access_token"].as_str().unwrap().to_string();
-    assert_eq!(tok["scope"], json!("lsh:read lsh:exec"));
+    assert_eq!(tok["scope"], json!("hush:read hush:exec"));
 
-    // lsh_run with `cmd` alias succeeds under lsh:exec
+    // hush_run with `cmd` alias succeeds under hush:exec
     let r_run = app
         .clone()
         .oneshot(
@@ -832,7 +832,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 10,
                         "method": "tools/call",
-                        "params": { "name": "lsh_run", "arguments": { "cmd": "echo alias_ok" } }
+                        "params": { "name": "hush_run", "arguments": { "cmd": "echo alias_ok" } }
                     })
                     .to_string(),
                 ))
@@ -844,7 +844,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
     let run_body = body_string(r_run).await;
     assert!(run_body.contains("alias_ok"));
 
-    // lsh_batch with `steps` alias succeeds
+    // hush_batch with `steps` alias succeeds
     let r_batch = app
         .clone()
         .oneshot(
@@ -858,7 +858,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 11,
                         "method": "tools/call",
-                        "params": { "name": "lsh_batch", "arguments": { "steps": ["@cat hello.txt"] } }
+                        "params": { "name": "hush_batch", "arguments": { "steps": ["@cat hello.txt"] } }
                     })
                     .to_string(),
                 ))
@@ -870,7 +870,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
     let batch_body = body_string(r_batch).await;
     assert!(batch_body.contains("hi"));
 
-    // lsh_edit is rejected with HTTP 403 insufficient_scope (missing lsh:write)
+    // hush_edit is rejected with HTTP 403 insufficient_scope (missing hush:write)
     let r_edit = app
         .clone()
         .oneshot(
@@ -884,7 +884,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 12,
                         "method": "tools/call",
-                        "params": { "name": "lsh_edit", "arguments": { "path": "hello.txt", "old_text": "hi", "new_text": "bye" } }
+                        "params": { "name": "hush_edit", "arguments": { "path": "hello.txt", "old_text": "hi", "new_text": "bye" } }
                     })
                     .to_string(),
                 ))
@@ -900,9 +900,9 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
         .to_str()
         .unwrap();
     assert!(www_auth.contains("insufficient_scope"));
-    assert!(www_auth.contains("lsh:write"));
+    assert!(www_auth.contains("hush:write"));
 
-    // Read-only token rejected with HTTP 403 insufficient_scope on lsh_run and exec lsh_batch
+    // Read-only token rejected with HTTP 403 insufficient_scope on hush_run and exec hush_batch
     let oauth = state.oauth.as_ref().unwrap();
     let ro_token = oauth
         .mint_access_token(&client_id, &[SCOPE_READ.to_string()], &oauth.resource_url())
@@ -920,7 +920,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 13,
                         "method": "tools/call",
-                        "params": { "name": "lsh_run", "arguments": { "command": "echo nope" } }
+                        "params": { "name": "hush_run", "arguments": { "command": "echo nope" } }
                     })
                     .to_string(),
                 ))
@@ -935,13 +935,13 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
         .unwrap()
         .to_str()
         .unwrap();
-    assert!(www_exec.contains("lsh:exec"));
+    assert!(www_exec.contains("hush:exec"));
 
-    // Write-only token (lsh:read + lsh:write, WITHOUT lsh:exec) must still be rejected on lsh_run
+    // Write-only token (hush:read + hush:write, WITHOUT hush:exec) must still be rejected on hush_run
     let write_only_token = oauth
         .mint_access_token(
             &client_id,
-            &[SCOPE_READ.to_string(), lsh::mcp::oauth::SCOPE_WRITE.to_string()],
+            &[SCOPE_READ.to_string(), hush::mcp::oauth::SCOPE_WRITE.to_string()],
             &oauth.resource_url(),
         )
         .unwrap();
@@ -958,7 +958,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 131,
                         "method": "tools/call",
-                        "params": { "name": "lsh_run", "arguments": { "command": "echo nope" } }
+                        "params": { "name": "hush_run", "arguments": { "command": "echo nope" } }
                     })
                     .to_string(),
                 ))
@@ -973,7 +973,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
         .unwrap()
         .to_str()
         .unwrap()
-        .contains("lsh:exec"));
+        .contains("hush:exec"));
 
     // SSE tools/call returns text/event-stream with JSON-RPC result
     let r_sse = app
@@ -991,7 +991,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "id": 14,
                         "method": "tools/call",
                         "params": {
-                            "name": "lsh_explore",
+                            "name": "hush_explore",
                             "arguments": {},
                             "_meta": { "progressToken": "tok-1" }
                         }
@@ -1045,7 +1045,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
 
     // OIDC CLI flags: --oauth-issuer + --oauth-allow-sub + default JWKS URL
     let iss = format!("{}://idp.example.local", "https");
-    let dummy_ctx = lsh::types::ExecContext::new(lsh::types::GlobalOptions::default());
+    let dummy_ctx = hush::types::ExecContext::new(hush::types::GlobalOptions::default());
     let parsed = parse_mcp_args(
         &dummy_ctx,
         &[
@@ -1098,13 +1098,13 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         audit.clone(),
     );
 
-    // 1. lsh_write with Chinese smart quotes (JSON-RPC bypasses shell completely)
+    // 1. hush_write with Chinese smart quotes (JSON-RPC bypasses shell completely)
     let w = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "mode": "write",
                     "path": "docs/note.md",
@@ -1120,13 +1120,13 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         "标题：\u{201C}测试\u{201D}\n第二行\n"
     );
 
-    // 2. lsh_edit replace mode with smart quotes
+    // 2. hush_edit replace mode with smart quotes
     let e = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "docs/note.md",
                     "old": "\u{201C}测试\u{201D}",
@@ -1146,13 +1146,13 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         "标题：\u{201C}通过\u{201D}\n第二行\n"
     );
 
-    // 2b. lsh_edit canonical old_text/new_text and old_str/new_str alias both work
+    // 2b. hush_edit canonical old_text/new_text and old_str/new_str alias both work
     let e2 = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 21, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "file_path": "docs/note.md",
                     "old_text": "通过",
@@ -1168,7 +1168,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 22, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "docs/note.md",
                     "old_str": "验证",
@@ -1184,13 +1184,13 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         "标题：\u{201C}通过\u{201D}\n第二行\n"
     );
 
-    // 3. lsh_edit lines mode + dry_run
+    // 3. hush_edit lines mode + dry_run
     let dry = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "docs/note.md",
                     "mode": "lines",
@@ -1207,35 +1207,35 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     assert!(dry["result"]["content"][0]["text"].as_str().unwrap().contains("dry_run=true"));
     assert!(fs::read_to_string(dir.join("docs/note.md")).unwrap().contains("第二行"));
 
-    // 4. Sandbox escape is rejected for both lsh_write and lsh_edit
+    // 4. Sandbox escape is rejected for both hush_write and hush_edit
     let esc_w = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "lsh_edit", "arguments": { "mode": "write", "path": "../escape.txt", "content": "x" } }
+            "params": { "name": "hush_edit", "arguments": { "mode": "write", "path": "../escape.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(esc_w["result"]["isError"], json!(true));
 
-    // 5. Readonly runtime & read-only scope reject lsh_write and lsh_edit
+    // 5. Readonly runtime & read-only scope reject hush_write and hush_edit
     let ro_runtime = McpToolRuntime { readonly: true, ..runtime.clone() };
     let ro_w = handle_jsonrpc_request(
         &ro_runtime,
         &json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "lsh_edit", "arguments": { "mode": "write", "path": "a.txt", "content": "x" } }
+            "params": { "name": "hush_edit", "arguments": { "mode": "write", "path": "a.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(ro_w["result"]["isError"], json!(true));
-    assert_eq!(runtime.required_scope_for_call("lsh_edit", &json!({})), "lsh:write");
-    assert_eq!(runtime.required_scope_for_call("lsh_fs", &json!({})), "lsh:write");
+    assert_eq!(runtime.required_scope_for_call("hush_edit", &json!({})), "hush:write");
+    assert_eq!(runtime.required_scope_for_call("hush_fs", &json!({})), "hush:write");
 
-    // 6. lsh_explore defaults to ctx, plus grep/find/cat/head/tail/ls/tree/stat
+    // 6. hush_explore defaults to ctx, plus grep/find/cat/head/tail/ls/tree/stat
     let exp_ctx = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "lsh_explore", "arguments": {} } }),
+        &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "hush_explore", "arguments": {} } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_ctx["result"]["isError"], json!(false));
@@ -1243,7 +1243,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let exp_grep = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "lsh_grep", "arguments": { "pattern": "\u{201C}通过\u{201D}", "literal": true } } }),
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "hush_grep", "arguments": { "pattern": "\u{201C}通过\u{201D}", "literal": true } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_grep["result"]["isError"], json!(false));
@@ -1251,25 +1251,25 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let exp_tail = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "lsh_explore", "arguments": { "action": "tail", "path": "docs/note.md", "lines": 1 } } }),
+        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "hush_explore", "arguments": { "action": "tail", "path": "docs/note.md", "lines": 1 } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_tail["result"]["isError"], json!(false));
     assert!(exp_tail["result"]["content"][0]["text"].as_str().unwrap().contains("第二行"));
 
-    // 7. lsh_edit auto-infers write mode when only path + content provided
+    // 7. hush_edit auto-infers write mode when only path + content provided
     let auto_w = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "lsh_edit", "arguments": { "path": "auto.txt", "content": "hello\n" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "hush_edit", "arguments": { "path": "auto.txt", "content": "hello\n" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(auto_w["result"]["isError"], json!(false));
     assert_eq!(fs::read_to_string(dir.join("auto.txt")).unwrap(), "hello\n");
 
-    // 8. lsh_fs: mkdir, cp, mv, rm + sandbox escape rejection
+    // 8. hush_fs: mkdir, cp, mv, rm + sandbox escape rejection
     let fs_mk = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "lsh_fs", "arguments": { "action": "mkdir", "path": "sub/dir" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "hush_fs", "arguments": { "action": "mkdir", "path": "sub/dir" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_mk["result"]["isError"], json!(false));
@@ -1277,7 +1277,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let fs_cp = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "lsh_fs", "arguments": { "action": "cp", "src": "auto.txt", "dst": "sub/dir/copy.txt" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "hush_fs", "arguments": { "action": "cp", "src": "auto.txt", "dst": "sub/dir/copy.txt" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_cp["result"]["isError"], json!(false));
@@ -1285,15 +1285,15 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let fs_rm_esc = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "lsh_fs", "arguments": { "action": "rm", "path": "../outside.txt" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "hush_fs", "arguments": { "action": "rm", "path": "../outside.txt" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_rm_esc["result"]["isError"], json!(true));
 
-    // 9. lsh_meta (status / stats / history) + lsh_check
+    // 9. hush_meta (status / stats / history) + hush_check
     let meta_st = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "status" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "status" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(meta_st["result"]["isError"], json!(false));
@@ -1301,26 +1301,26 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let meta_hist = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "history", "history_action": "list" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "history", "history_action": "list" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(meta_hist["result"]["isError"], json!(false));
 
     let fb_path = dir.join("mcp_feedback.jsonl");
-    std::env::set_var("LSH_FEEDBACK_FILE", &fb_path);
+    std::env::set_var("HUSH_FEEDBACK_FILE", &fb_path);
     let meta_fb = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 141, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "feedback", "message": "mcp feedback works" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 141, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "feedback", "message": "mcp feedback works" } } }),
         None, "stdio", None, None,
     ).unwrap();
-    std::env::remove_var("LSH_FEEDBACK_FILE");
+    std::env::remove_var("HUSH_FEEDBACK_FILE");
     assert_eq!(meta_fb["result"]["isError"], json!(false));
     assert!(meta_fb["result"]["content"][0]["text"].as_str().unwrap().contains("Feedback recorded"));
     assert!(fs::read_to_string(&fb_path).unwrap().contains("mcp feedback works"));
 
     let b_async = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "lsh_batch", "arguments": { "steps": ["@run echo hi1", "@run echo hi2"], "async": true } } }),
+        &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "hush_batch", "arguments": { "steps": ["@run echo hi1", "@run echo hi2"], "async": true } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(b_async["result"]["isError"], json!(false));
@@ -1330,8 +1330,8 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     // 10. Single-source-of-truth: MCP instructions derive from AGENT_USAGE.md & tools/list derives from args.rs
     let info = runtime.server_info();
     let instr = info["instructions"].as_str().unwrap();
-    assert!(instr.contains("parallel `lsh_explore`"));
-    assert!(instr.contains("lsh_meta(action=\"feedback\""));
+    assert!(instr.contains("parallel `hush_explore`"));
+    assert!(instr.contains("hush_meta(action=\"feedback\""));
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
     assert_eq!(tools_arr.len(), 7);
@@ -1364,10 +1364,10 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
         audit,
     );
 
-    // 1. tools/list schema verification: lsh_edit exposes edits[] & diff, hides Shell-only stat/quiet/unescape
+    // 1. tools/list schema verification: hush_edit exposes edits[] & diff, hides Shell-only stat/quiet/unescape
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
-    let edit_tool = tools_arr.iter().find(|t| t["name"] == "lsh_edit").unwrap();
+    let edit_tool = tools_arr.iter().find(|t| t["name"] == "hush_edit").unwrap();
     let edit_props = edit_tool["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(edit_props["edits"]["type"], "array");
     assert_eq!(edit_props["edits"]["items"]["type"], "object");
@@ -1378,25 +1378,25 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     assert!(!edit_props.contains_key("quiet"), "Shell-only quiet must not be in MCP schema");
     assert!(!edit_props.contains_key("unescape"), "Shell-only unescape must not be in MCP schema");
 
-    let run_tool = tools_arr.iter().find(|t| t["name"] == "lsh_run").unwrap();
+    let run_tool = tools_arr.iter().find(|t| t["name"] == "hush_run").unwrap();
     let run_props = run_tool["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(run_props["background"]["type"], "boolean");
     assert_eq!(run_props["wait_sec"]["type"], "integer");
 
-    let meta_tool = tools_arr.iter().find(|t| t["name"] == "lsh_meta").unwrap();
+    let meta_tool = tools_arr.iter().find(|t| t["name"] == "hush_meta").unwrap();
     let meta_props = meta_tool["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(meta_props["job_id"]["type"], "string");
     assert_eq!(meta_props["job_action"]["enum"], json!(["list", "status", "kill"]));
     assert_eq!(meta_props["wait_sec"]["type"], "integer");
 
-    // 2. lsh_edit batch edits[] atomic failure: 2nd edit fails -> error with edits[1], sha256, nearby lines; file unchanged
+    // 2. hush_edit batch edits[] atomic failure: 2nd edit fails -> error with edits[1], sha256, nearby lines; file unchanged
     let orig = fs::read_to_string(dir.join("code.rs")).unwrap();
     let bad_batch = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 100, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "code.rs",
                     "edits": [
@@ -1415,13 +1415,13 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     assert!(bad_txt.contains("sha256:"), "expected current file sha256 on failure: {}", bad_txt);
     assert_eq!(fs::read_to_string(dir.join("code.rs")).unwrap(), orig, "atomic rollback failed");
 
-    // 3. lsh_edit batch edits[] atomic success -> compact summary (no diff, no sha256)
+    // 3. hush_edit batch edits[] atomic success -> compact summary (no diff, no sha256)
     let ok_batch = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 101, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "code.rs",
                     "edits": [
@@ -1440,13 +1440,13 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     assert!(!ok_txt.contains("sha256"), "success must not return hash: {}", ok_txt);
     assert!(!ok_txt.contains("--- a/"), "default must not return unified diff: {}", ok_txt);
 
-    // 4. lsh_edit with diff: true -> returns full unified diff
+    // 4. hush_edit with diff: true -> returns full unified diff
     let with_diff = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 102, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "code.rs",
                     "old_text": "fn keep1() {}",
@@ -1468,7 +1468,7 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
         &json!({
             "jsonrpc": "2.0", "id": 103, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "code.rs",
                     "old_text": "a",
@@ -1511,7 +1511,7 @@ fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
         &json!({
             "jsonrpc": "2.0", "id": 201, "method": "tools/call",
             "params": {
-                "name": "lsh_batch",
+                "name": "hush_batch",
                 "arguments": {
                     "steps": ["@cat short1.txt", "@cat short2.txt", "@cat med.txt", "@cat long.txt"]
                 }
@@ -1535,7 +1535,7 @@ fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
         &json!({
             "jsonrpc": "2.0", "id": 202, "method": "tools/call",
             "params": {
-                "name": "lsh_batch",
+                "name": "hush_batch",
                 "arguments": {
                     "steps": ["@cat long.txt"],
                     "full": true
@@ -1549,13 +1549,13 @@ fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
     assert!(full_txt.chars().count() > 1200, "full=true should bypass max_total_chars");
     assert!(full_txt.contains("long_row_090_abcdefghijklmnopqrstuvwxyz"));
 
-    // 3. lsh_explore(action="cat") out-of-range returns EOF hint
+    // 3. hush_explore(action="cat") out-of-range returns EOF hint
     let eof_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 203, "method": "tools/call",
             "params": {
-                "name": "lsh_explore",
+                "name": "hush_explore",
                 "arguments": { "action": "cat", "path": "short1.txt", "start": 50, "end": 60 }
             }
         }),
@@ -1595,13 +1595,13 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
     );
 
-    // 1. lsh_batch @grep with multiple paths hits both src and tests, skips ignored
+    // 1. hush_batch @grep with multiple paths hits both src and tests, skips ignored
     let batch_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 301, "method": "tools/call",
             "params": {
-                "name": "lsh_batch",
+                "name": "hush_batch",
                 "arguments": { "steps": ["@grep -C 0 \"shared_sym\" src tests"] }
             }
         }),
@@ -1614,13 +1614,13 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(batch_txt.contains("t.rs"), "missing tests/t.rs:\n{}", batch_txt);
     assert!(!batch_txt.contains("z.rs"), "must not scan ignored/z.rs:\n{}", batch_txt);
 
-    // 2. lsh_grep(paths=[...]) hits both and deduplicates
+    // 2. hush_grep(paths=[...]) hits both and deduplicates
     let exp_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 302, "method": "tools/call",
             "params": {
-                "name": "lsh_grep",
+                "name": "hush_grep",
                 "arguments": {
                     "pattern": "shared_sym",
                     "paths": ["src", "tests", "src"],
@@ -1638,13 +1638,13 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(exp_txt.contains("t.rs"), "missing t.rs:\n{}", exp_txt);
     assert_eq!(exp_txt.matches("pub fn shared_sym").count(), 1, "duplicate match:\n{}", exp_txt);
 
-    // 3. lsh_grep zero match with \| emits (0 matches) + ERE hint
+    // 3. hush_grep zero match with \| emits (0 matches) + ERE hint
     let hint_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 303, "method": "tools/call",
             "params": {
-                "name": "lsh_grep",
+                "name": "hush_grep",
                 "arguments": {
                     "pattern": "foo\\|bar",
                     "paths": ["src", "tests"]
@@ -1659,13 +1659,13 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(hint_txt.contains("(0 matches)"), "got: {:?}", hint_txt);
     assert!(hint_txt.contains("use '|' instead of '\\|'"), "got: {:?}", hint_txt);
 
-    // 4. lsh_grep(literal=true) zero match with \| does not emit ERE hint
+    // 4. hush_grep(literal=true) zero match with \| does not emit ERE hint
     let fixed_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 304, "method": "tools/call",
             "params": {
-                "name": "lsh_grep",
+                "name": "hush_grep",
                 "arguments": {
                     "pattern": "foo\\|bar",
                     "literal": true,
@@ -1681,13 +1681,13 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(fixed_txt.contains("(0 matches)"), "got: {:?}", fixed_txt);
     assert!(!fixed_txt.contains("ERE regex"), "fixed mode must not emit ERE hint: {:?}", fixed_txt);
 
-    // 5. lsh_edit mismatch with frequent #[test] header anchors to test_target_mcp
+    // 5. hush_edit mismatch with frequent #[test] header anchors to test_target_mcp
     let edit_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 305, "method": "tools/call",
             "params": {
-                "name": "lsh_edit",
+                "name": "hush_edit",
                 "arguments": {
                     "path": "tests/suite.rs",
                     "old_text": "#[test]\nfn test_target_mcp() {\n    let v = 999;\n}",
@@ -1725,21 +1725,21 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
     )
     .with_budgets(16384, 1400);
 
-    // 1. tools/list descriptions guide parallel lsh_explore for large multi-file reads
+    // 1. tools/list descriptions guide parallel hush_explore for large multi-file reads
     let tools = runtime.list_tools(None);
     let list = tools["tools"].as_array().unwrap();
-    let exp_tool = list.iter().find(|t| t["name"] == "lsh_explore").unwrap();
+    let exp_tool = list.iter().find(|t| t["name"] == "hush_explore").unwrap();
     let exp_desc = exp_tool["description"].as_str().unwrap();
     let find_type_prop = &exp_tool["inputSchema"]["properties"]["type"];
     assert_eq!(find_type_prop["enum"], json!(["file", "dir"]));
-    let grep_tool = list.iter().find(|t| t["name"] == "lsh_grep").unwrap();
+    let grep_tool = list.iter().find(|t| t["name"] == "hush_grep").unwrap();
     let grep_desc = grep_tool["description"].as_str().unwrap();
     let sym_kind_desc = grep_tool["inputSchema"]["properties"]["symbol_kind"]["description"].as_str().unwrap();
-    let bat_desc = list.iter().find(|t| t["name"] == "lsh_batch").unwrap()["description"].as_str().unwrap();
-    assert!(exp_desc.contains("parallel lsh_explore"), "explore desc: {}", exp_desc);
+    let bat_desc = list.iter().find(|t| t["name"] == "hush_batch").unwrap()["description"].as_str().unwrap();
+    assert!(exp_desc.contains("parallel hush_explore"), "explore desc: {}", exp_desc);
     assert!(grep_desc.contains("symbol_kind='def'|'ref'"), "grep desc missing symbol_kind guidance: {}", grep_desc);
     assert!(sym_kind_desc.contains("fn, struct, class, ns"), "symbol_kind desc should inherit args.rs examples: {}", sym_kind_desc);
-    assert!(bat_desc.contains("parallel lsh_explore"), "batch desc: {}", bat_desc);
+    assert!(bat_desc.contains("parallel hush_explore"), "batch desc: {}", bat_desc);
 
     // 2. Two large steps both truncated -> emits shared batch budget tip and stays <= 1400
     let multi = handle_jsonrpc_request(
@@ -1747,7 +1747,7 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
         &json!({
             "jsonrpc": "2.0", "id": 401, "method": "tools/call",
             "params": {
-                "name": "lsh_batch",
+                "name": "hush_batch",
                 "arguments": { "steps": ["@cat a.txt", "@cat b.txt"] }
             }
         }),
@@ -1758,7 +1758,7 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
     let multi_txt = multi["result"]["content"][0]["text"].as_str().unwrap();
     assert!(multi_txt.chars().count() <= 1400, "got {} chars:\n{}", multi_txt.chars().count(), multi_txt);
     assert!(
-        multi_txt.contains("[tip: multiple steps hit shared batch budget; use parallel lsh_explore calls for large multi-file reads]"),
+        multi_txt.contains("[tip: multiple steps hit shared batch budget; use parallel hush_explore calls for large multi-file reads]"),
         "expected multi-step truncation tip:\n{}",
         multi_txt
     );
@@ -1769,7 +1769,7 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
         &json!({
             "jsonrpc": "2.0", "id": 402, "method": "tools/call",
             "params": {
-                "name": "lsh_batch",
+                "name": "hush_batch",
                 "arguments": { "steps": ["@cat tiny.txt", "@cat a.txt"] }
             }
         }),
@@ -1803,54 +1803,54 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
 
     // 1. initialize instructions & status report debug mode
     let info = runtime.server_info();
-    assert!(info["instructions"].as_str().unwrap().contains("[LSH-DEBUG MODE]"));
+    assert!(info["instructions"].as_str().unwrap().contains("[HUSH-DEBUG MODE]"));
     let st = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "status" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "status" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert!(st["result"]["content"][0]["text"].as_str().unwrap().contains("debug: true"));
 
-    // 2. Error response emits mandatory [LSH-DEBUG: ERROR] instead of soft tip
+    // 2. Error response emits mandatory [HUSH-DEBUG: ERROR] instead of soft tip
     let err = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 502, "method": "tools/call",
-            "params": { "name": "lsh_edit", "arguments": { "path": "code.rs", "old_text": "missing", "new_text": "x" } }
+            "params": { "name": "hush_edit", "arguments": { "path": "code.rs", "old_text": "missing", "new_text": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(err["result"]["isError"], json!(true));
     let err_txt = err["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(err_txt.contains("[LSH-DEBUG: ERROR]"), "got:\n{}", err_txt);
+    assert!(err_txt.contains("[HUSH-DEBUG: ERROR]"), "got:\n{}", err_txt);
 
-    // 3. lsh_grep emits [LSH-DEBUG: GREP]
+    // 3. hush_grep emits [HUSH-DEBUG: GREP]
     let gr = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 503, "method": "tools/call",
-            "params": { "name": "lsh_grep", "arguments": { "pattern": "target_fn" } }
+            "params": { "name": "hush_grep", "arguments": { "pattern": "target_fn" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     let gr_txt = gr["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(gr_txt.contains("[LSH-DEBUG: GREP]"), "got:\n{}", gr_txt);
+    assert!(gr_txt.contains("[HUSH-DEBUG: GREP]"), "got:\n{}", gr_txt);
 
-    // 4. lsh_batch budget truncation emits [LSH-DEBUG: TRUNCATED]
+    // 4. hush_batch budget truncation emits [HUSH-DEBUG: TRUNCATED]
     let bt = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 504, "method": "tools/call",
-            "params": { "name": "lsh_batch", "arguments": { "steps": ["@cat big.txt"] } }
+            "params": { "name": "hush_batch", "arguments": { "steps": ["@cat big.txt"] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     let bt_txt = bt["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(bt_txt.contains("[LSH-DEBUG: TRUNCATED]"), "got:\n{}", bt_txt);
+    assert!(bt_txt.contains("[HUSH-DEBUG: TRUNCATED]"), "got:\n{}", bt_txt);
 
     // 5. CLI --debug flag parses into McpServerConfig
-    let ctx = lsh::types::ExecContext::new(lsh::types::GlobalOptions::default());
-    let cfg = lsh::mcp::parse_mcp_args(&ctx, &["--debug".into()]).unwrap();
+    let ctx = hush::types::ExecContext::new(hush::types::GlobalOptions::default());
+    let cfg = hush::mcp::parse_mcp_args(&ctx, &["--debug".into()]).unwrap();
     assert!(cfg.debug);
 
     let _ = fs::remove_dir_all(&dir);
