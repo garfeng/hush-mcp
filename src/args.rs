@@ -665,3 +665,14 @@ pub fn mcp_array_prop_from_flag(flags: &[FlagDef], flag_name: &str, scope: Optio
     }
     prop
 }
+
+/// Reject global CLI flags placed after a subcommand (e.g. `hush grep --json pat`).
+pub fn check_misplaced_global(pre_sep_pos: &[String], subcmd: &str) -> Result<(), ApiError> {
+    for tok in pre_sep_pos {
+        let key = tok.split('=').next().unwrap_or(tok.as_str());
+        if (GLOBAL_FLAGS.iter().any(|f| f.surface.supports_shell() && f.matches(key)) && key.starts_with("--")) || key == "--read-only" {
+            return Err(ApiError::usage(format!("global option '{}' must precede the subcommand (e.g. `hush {} ... {} ...`)", tok, key, subcmd)));
+        }
+    }
+    Ok(())
+}

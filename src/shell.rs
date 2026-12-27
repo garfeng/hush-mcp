@@ -1,6 +1,7 @@
 use crate::args::{
-    find_command, format_command_help, format_global_help, format_mcp_help, CMD_CAT, CMD_CD,
-    CMD_CTX, CMD_FIND, CMD_GREP, CMD_HEAD, CMD_LS, CMD_MAP, CMD_STAT, CMD_STATS, CMD_TAIL,
+    check_misplaced_global, find_command, format_command_help, format_global_help,
+    format_mcp_help, unescape_unicode, CMD_CAT, CMD_CD, CMD_CP, CMD_CTX, CMD_FIND, CMD_GREP,
+    CMD_HEAD, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_RM, CMD_STAT, CMD_STATS, CMD_TAIL,
     CMD_TOUCH, CMD_TREE,
 };
 use crate::denoise::{process_output, OutputRequest};
@@ -123,67 +124,58 @@ fn build_stage_spec(raw_tokens: Vec<String>) -> Result<StageSpec, ApiError> {
     Ok(spec)
 }
 
-pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> {
-    let chars: Vec<char> = cmd.chars().collect();
-    let n = chars.len();
-    let mut i = 0usize;
+struct ChainBuilder {
+    segments: Vec<PipelineSegment>,
+    cur_op: ChainOp,
+    cur_stages: Vec<StageSpec>,
+    cur_tokens: Vec<String>,
+}
 
-    let mut segments: Vec<PipelineSegment> = Vec::new();
-    let mut cur_op = ChainOp::None;
-    let mut seg_start = 0usize;
-    let mut cur_stages: Vec<StageSpec> = Vec::new();
-    let mut cur_tokens: Vec<String> = Vec::new();
-    let mut cur_tok = String::new();
-    let mut in_tok = false;
-
-    let flush_tok = |cur_tok: &mut String, in_tok: &mut bool, cur_tokens: &mut Vec<String>| {
-        if *in_tok {
-            cur_tokens.push(std::mem::take(cur_tok));
-            *in_tok = false;
-        }
-    };
-    let flush_stage = |cur_tokens: &mut Vec<String>, cur_stages: &mut Vec<StageSpec>| -> Result<(), ApiError> {
-        if !cur_tokens.is_empty() {
-            cur_stages.push(build_stage_spec(std::mem::take(cur_tokens))?);
+impl ChainBuilder {
+    fn new() -> Self {
+        Self { segments: Vec::new(), cur_op: ChainOp::None, cur_stages: Vec::new(), cur_tokens: Vec::new() }
+    }
+    fn push_tok(&mut self, tok: String) { self.cur_tokens.push(tok); }
+    fn flush_stage(&mut self) -> Result<(), ApiError> {
+        if !self.cur_tokens.is_empty() {
+            self.cur_stages.push(build_stage_spec(std::mem::take(&mut self.cur_tokens))?);
         }
         Ok(())
-    };
-    let flush_seg = |seg_end: usize,
-                     seg_start: &mut usize,
-                     cur_op: &mut ChainOp,
-                     next_op: ChainOp,
-                     cur_stages: &mut Vec<StageSpec>,
-                     segments: &mut Vec<PipelineSegment>| {
-        if !cur_stages.is_empty() {
-            let raw: String = chars[*seg_start..seg_end].iter().collect::<String>().trim().to_string();
-            segments.push(PipelineSegment {
-                op: *cur_op,
+    }
+    fn flush_seg(&mut self, raw: String, next_op: ChainOp) -> Result<(), ApiError> {
+        self.flush_stage()?;
+        if !self.cur_stages.is_empty() {
+            self.segments.push(PipelineSegment {
+                op: self.cur_op,
                 raw,
-                stages: std::mem::take(cur_stages),
+                stages: std::mem::take(&mut self.cur_stages),
             });
         }
-        *cur_op = next_op;
+        self.cur_op = next_op;
+        Ok(())
+    }
+}
+
+pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> {
+    let chars: Vec<char> = cmd.chars().collect();
+    let (n, mut i, mut seg_start) = (chars.len(), 0usize, 0usize);
+    let (mut b, mut cur_tok, mut in_tok) = (ChainBuilder::new(), String::new(), false);
+    let flush_tok = |b: &mut ChainBuilder, cur_tok: &mut String, in_tok: &mut bool| {
+        if *in_tok { b.push_tok(std::mem::take(cur_tok)); *in_tok = false; }
     };
 
     while i < n {
-        let ch = chars[i];
-        match ch {
+        match chars[i] {
             '\'' => {
                 in_tok = true;
                 i += 1;
                 let mut closed = false;
                 while i < n {
-                    if chars[i] == '\'' {
-                        closed = true;
-                        i += 1;
-                        break;
-                    }
+                    if chars[i] == '\'' { closed = true; i += 1; break; }
                     cur_tok.push(chars[i]);
                     i += 1;
                 }
-                if !closed {
-                    return Err(ApiError::usage("unclosed single quote in command"));
-                }
+                if !closed { return Err(ApiError::usage("unclosed single quote in command")); }
             }
             '"' => {
                 in_tok = true;
@@ -195,82 +187,50 @@ pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> 
                         i += 2;
                         continue;
                     }
-                    if chars[i] == '"' {
-                        closed = true;
-                        i += 1;
-                        break;
-                    }
+                    if chars[i] == '"' { closed = true; i += 1; break; }
                     cur_tok.push(chars[i]);
                     i += 1;
                 }
-                if !closed {
-                    return Err(ApiError::usage("unclosed double quote in command"));
-                }
+                if !closed { return Err(ApiError::usage("unclosed double quote in command")); }
             }
             '\\' if i + 1 < n && (chars[i + 1].is_whitespace() || matches!(chars[i + 1], '"' | '\'' | '&' | '|' | ';' | '>')) => {
                 in_tok = true;
                 cur_tok.push(chars[i + 1]);
                 i += 2;
             }
-            c if c.is_whitespace() => {
-                flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                i += 1;
-            }
-            '2' if !in_tok && i + 3 < n && chars[i + 1] == '>' && chars[i + 2] == '&' && chars[i + 3] == '1' => {
-                cur_tokens.push("2>&1".into());
-                i += 4;
-            }
-            '2' if !in_tok && i + 1 < n && chars[i + 1] == '>' => {
-                cur_tokens.push("2>".into());
-                i += 2;
-            }
+            c if c.is_whitespace() => { flush_tok(&mut b, &mut cur_tok, &mut in_tok); i += 1; }
+            '2' if !in_tok && i + 3 < n && chars[i + 1] == '>' && chars[i + 2] == '&' && chars[i + 3] == '1' => { b.push_tok("2>&1".into()); i += 4; }
+            '2' if !in_tok && i + 1 < n && chars[i + 1] == '>' => { b.push_tok("2>".into()); i += 2; }
             '>' => {
-                flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                if i + 1 < n && chars[i + 1] == '>' {
-                    cur_tokens.push(">>".into());
-                    i += 2;
-                } else {
-                    cur_tokens.push(">".into());
-                    i += 1;
-                }
+                flush_tok(&mut b, &mut cur_tok, &mut in_tok);
+                if i + 1 < n && chars[i + 1] == '>' { b.push_tok(">>".into()); i += 2; }
+                else { b.push_tok(">".into()); i += 1; }
             }
             '&' if i + 1 < n && chars[i + 1] == '&' => {
-                flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                flush_seg(i, &mut seg_start, &mut cur_op, ChainOp::And, &mut cur_stages, &mut segments);
+                flush_tok(&mut b, &mut cur_tok, &mut in_tok);
+                b.flush_seg(chars[seg_start..i].iter().collect::<String>().trim().to_string(), ChainOp::And)?;
                 i += 2;
                 seg_start = i;
             }
             '|' if i + 1 < n && chars[i + 1] == '|' => {
-                flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                flush_seg(i, &mut seg_start, &mut cur_op, ChainOp::Or, &mut cur_stages, &mut segments);
+                flush_tok(&mut b, &mut cur_tok, &mut in_tok);
+                b.flush_seg(chars[seg_start..i].iter().collect::<String>().trim().to_string(), ChainOp::Or)?;
                 i += 2;
                 seg_start = i;
             }
-            '|' => {
-                flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                i += 1;
-            }
+            '|' => { flush_tok(&mut b, &mut cur_tok, &mut in_tok); b.flush_stage()?; i += 1; }
             ';' => {
-                flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                flush_seg(i, &mut seg_start, &mut cur_op, ChainOp::Seq, &mut cur_stages, &mut segments);
+                flush_tok(&mut b, &mut cur_tok, &mut in_tok);
+                b.flush_seg(chars[seg_start..i].iter().collect::<String>().trim().to_string(), ChainOp::Seq)?;
                 i += 1;
                 seg_start = i;
             }
-            _ => {
-                in_tok = true;
-                cur_tok.push(ch);
-                i += 1;
-            }
+            ch => { in_tok = true; cur_tok.push(ch); i += 1; }
         }
     }
-    flush_tok(&mut cur_tok, &mut in_tok, &mut cur_tokens);
-    flush_stage(&mut cur_tokens, &mut cur_stages)?;
-    flush_seg(n, &mut seg_start, &mut cur_op, ChainOp::None, &mut cur_stages, &mut segments);
-    Ok(segments)
+    flush_tok(&mut b, &mut cur_tok, &mut in_tok);
+    b.flush_seg(chars[seg_start..n].iter().collect::<String>().trim().to_string(), ChainOp::None)?;
+    Ok(b.segments)
 }
 
 pub fn format_argv_display(argv: &[String]) -> String {
@@ -291,78 +251,27 @@ pub fn format_argv_display(argv: &[String]) -> String {
 /// When `raw == false`, exact standalone elements `&&`, `||`, `;`, `|`, `>`, `>>`, `2>&1`, `2>`
 /// act as chain/pipe/redirection operators while elements merely *containing* those characters stay literal.
 pub fn parse_argv_chain(argv: &[String], raw: bool) -> Result<Vec<PipelineSegment>, ApiError> {
-    if argv.is_empty() {
-        return Err(ApiError::usage("empty argv"));
-    }
+    if argv.is_empty() { return Err(ApiError::usage("empty argv")); }
     if raw {
         return Ok(vec![PipelineSegment {
             op: ChainOp::None,
             raw: format_argv_display(argv),
-            stages: vec![StageSpec {
-                argv: argv.to_vec(),
-                ..Default::default()
-            }],
+            stages: vec![StageSpec { argv: argv.to_vec(), ..Default::default() }],
         }]);
     }
-    let mut segments: Vec<PipelineSegment> = Vec::new();
-    let mut cur_op = ChainOp::None;
-    let mut cur_stages: Vec<StageSpec> = Vec::new();
-    let mut cur_tokens: Vec<String> = Vec::new();
-    let mut seg_tokens: Vec<String> = Vec::new();
-
-    let flush_stage = |cur_tokens: &mut Vec<String>, cur_stages: &mut Vec<StageSpec>| -> Result<(), ApiError> {
-        if !cur_tokens.is_empty() {
-            cur_stages.push(build_stage_spec(std::mem::take(cur_tokens))?);
-        }
-        Ok(())
-    };
-    let flush_seg = |cur_op: &mut ChainOp,
-                     next_op: ChainOp,
-                     cur_stages: &mut Vec<StageSpec>,
-                     seg_tokens: &mut Vec<String>,
-                     segments: &mut Vec<PipelineSegment>| {
-        if !cur_stages.is_empty() {
-            let display = format_argv_display(seg_tokens);
-            segments.push(PipelineSegment {
-                op: *cur_op,
-                raw: display,
-                stages: std::mem::take(cur_stages),
-            });
-        }
-        seg_tokens.clear();
-        *cur_op = next_op;
-    };
-
+    let (mut b, mut seg_tokens) = (ChainBuilder::new(), Vec::new());
     for tok in argv {
         match tok.as_str() {
-            "&&" => {
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                flush_seg(&mut cur_op, ChainOp::And, &mut cur_stages, &mut seg_tokens, &mut segments);
-            }
-            "||" => {
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                flush_seg(&mut cur_op, ChainOp::Or, &mut cur_stages, &mut seg_tokens, &mut segments);
-            }
-            ";" => {
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                flush_seg(&mut cur_op, ChainOp::Seq, &mut cur_stages, &mut seg_tokens, &mut segments);
-            }
-            "|" => {
-                flush_stage(&mut cur_tokens, &mut cur_stages)?;
-                seg_tokens.push(tok.clone());
-            }
-            _ => {
-                cur_tokens.push(tok.clone());
-                seg_tokens.push(tok.clone());
-            }
+            "&&" => { b.flush_seg(format_argv_display(&seg_tokens), ChainOp::And)?; seg_tokens.clear(); }
+            "||" => { b.flush_seg(format_argv_display(&seg_tokens), ChainOp::Or)?; seg_tokens.clear(); }
+            ";" => { b.flush_seg(format_argv_display(&seg_tokens), ChainOp::Seq)?; seg_tokens.clear(); }
+            "|" => { b.flush_stage()?; seg_tokens.push(tok.clone()); }
+            _ => { b.push_tok(tok.clone()); seg_tokens.push(tok.clone()); }
         }
     }
-    flush_stage(&mut cur_tokens, &mut cur_stages)?;
-    flush_seg(&mut cur_op, ChainOp::None, &mut cur_stages, &mut seg_tokens, &mut segments);
-    if segments.is_empty() {
-        return Err(ApiError::usage("empty command"));
-    }
-    Ok(segments)
+    b.flush_seg(format_argv_display(&seg_tokens), ChainOp::None)?;
+    if b.segments.is_empty() { return Err(ApiError::usage("empty command")); }
+    Ok(b.segments)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,14 +493,18 @@ fn is_posix_builtin(prog: &str) -> bool {
     is_readonly_builtin(prog) || is_write_builtin(prog)
 }
 
-fn try_run_posix_builtin(
+fn one_or_many_json(mut vals: Vec<Value>) -> Value {
+    if vals.len() == 1 { vals.pop().unwrap() } else { json!(vals) }
+}
+
+/// Unified single-source-of-truth dispatcher for all built-in commands (shared by CLI and direct/MCP execution).
+pub fn exec_builtin_command(
     ctx: &ExecContext,
-    cwd: &Path,
     prog: &str,
     args: &[String],
     stdin_bytes: &[u8],
     piped_out: bool,
-) -> Option<Result<(Vec<u8>, Vec<u8>, i32), ApiError>> {
+) -> Option<Result<(String, Value), ApiError>> {
     let lower = prog.to_ascii_lowercase();
     if !is_posix_builtin(&lower) || lower == "cd" {
         return None;
@@ -599,102 +512,103 @@ fn try_run_posix_builtin(
     if lower != "help" {
         if let Some(spec) = find_command(&lower) {
             if spec.wants_help(args) {
-                return Some(Ok((format_command_help(spec).into_bytes(), Vec::new(), 0)));
+                let h = format_command_help(spec);
+                return Some(Ok((h.clone(), json!({ "help": h }))));
             }
         }
     }
-    let mut bctx = ctx.clone();
-    bctx.opts.cwd = cwd.display().to_string();
-    let res: Result<String, ApiError> = match lower.as_str() {
+    let check_global = |pre: &[String], name: &str| -> Result<(), ApiError> {
+        if ctx.opts.mcp_mode { Ok(()) } else { check_misplaced_global(pre, name) }
+    };
+    let res: Result<(String, Value), ApiError> = match lower.as_str() {
         "help" => {
             if let Some(target) = args.iter().find(|a| !a.starts_with('-')) {
                 if let Some(spec) = find_command(target) {
-                    Ok(format_command_help(spec))
+                    let h = format_command_help(spec);
+                    Ok((h.clone(), json!({ "help": h })))
                 } else {
-                    Err(ApiError::usage(format!("unknown builtin command '{}'; run `help` to list all builtins", target)))
+                    Err(ApiError::usage(format!("unknown command '{}' (run `hush --help` to list commands)", target)))
                 }
-            } else if bctx.opts.mcp_mode {
-                Ok(format_mcp_help())
             } else {
-                Ok(format_global_help())
+                let h = if ctx.opts.mcp_mode { format_mcp_help() } else { format_global_help() };
+                Ok((h.clone(), json!({ "help": h })))
             }
         }
         "status" | "health" => {
-            let (t, _) = sysinfo(&bctx);
-            let mut s = format!("hush {} OK\n{}", CLI_VERSION, t);
-            if bctx.opts.debug {
-                s.push_str("debug: true\n");
+            let (t, mut v) = sysinfo(ctx);
+            if let Some(m) = v.as_object_mut() {
+                m.insert("ok".into(), json!(true));
+                m.insert("version".into(), json!(CLI_VERSION));
             }
-            Ok(s)
+            let mut s = format!("hush {} OK\n{}", CLI_VERSION, t);
+            if ctx.opts.debug { s.push_str("debug: true\n"); }
+            Ok((s, v))
         }
-        "sysinfo" => Ok(sysinfo(&bctx).0),
+        "sysinfo" => Ok(sysinfo(ctx)),
         "ctx" => (|| {
             let p = CMD_CTX.parse(args)?;
-            Ok(build_workspace_ctx(
-                &bctx,
-                p.pos().last().map(|s| s.as_str()).unwrap_or(""),
-                p.num_or("-d", 2)?,
-                p.num_or("-n", 120)?,
-                !p.has("--no-map"),
-            )?.0)
+            build_workspace_ctx(ctx, p.pos().last().map(|s| s.as_str()).unwrap_or(""), p.num_or("-d", 2)?, p.num_or("-n", 120)?, !p.has("--no-map"))
         })(),
         "map" => (|| {
             let p = CMD_MAP.parse(args)?;
-            Ok(build_repo_map(
-                &bctx,
-                p.pos().last().map(|s| s.as_str()).unwrap_or(""),
-                p.num_or("--max-files", 80)?,
-                p.num_or("--max-symbols", 40)?,
-            )?.0)
+            build_repo_map(ctx, p.pos().last().map(|s| s.as_str()).unwrap_or(""), p.num_or("--max-files", 80)?, p.num_or("--max-symbols", 40)?)
         })(),
-        "history" => run_history_command(&bctx.opts, args).map(|(t, _)| t),
+        "history" => run_history_command(&ctx.opts, args),
         "stats" => (|| {
             let p = CMD_STATS.parse(args)?;
-            Ok(run_stats(p.num_or("-d", 7i64)?)?.0)
+            run_stats(p.num_or("-d", 7i64)?)
         })(),
         "feedback" => {
-            let msg = if !args.is_empty() {
-                args.join(" ")
-            } else {
-                String::from_utf8_lossy(stdin_bytes).into_owned()
-            };
-            record_feedback(&bctx, &msg).map(|(t, _)| t)
-        }
-        "pwd" => Ok(format!("{}\n", cwd.display())),
-        "echo" => {
-            let (no_nl, rest) = if args.first().map(String::as_str) == Some("-n") {
+            let (local_unesc, msg_args) = if args.first().is_some_and(|a| a == "--unescape") {
                 (true, &args[1..])
             } else {
                 (false, args)
             };
+            let raw_msg = if !msg_args.is_empty() {
+                let joined = msg_args.join(" ");
+                if local_unesc && !ctx.opts.unescape { unescape_unicode(&joined) } else { joined }
+            } else if !stdin_bytes.is_empty() {
+                let s = String::from_utf8_lossy(stdin_bytes).into_owned();
+                if local_unesc || ctx.opts.unescape { unescape_unicode(&s) } else { s }
+            } else {
+                String::new()
+            };
+            record_feedback(ctx, &raw_msg)
+        }
+        "pwd" => {
+            let s = format!("{}\n", ctx.effective_cwd().display());
+            Ok((s.clone(), json!({ "cwd": s.trim() })))
+        }
+        "echo" => {
+            let (no_nl, rest) = if args.first().map(String::as_str) == Some("-n") { (true, &args[1..]) } else { (false, args) };
             let mut s = rest.join(" ");
             if !no_nl { s.push('\n'); }
-            Ok(s)
+            Ok((s.clone(), json!({ "output": s })))
         }
         "ls" => (|| {
             let p = CMD_LS.parse(args)?;
-            let path = p.pos().first().map(|s| s.as_str()).unwrap_or(".");
-            Ok(list_dir(&bctx, path, p.num_or("-d", 1)?, p.has("-a"), p.num_or("-n", 500)?)?.0)
+            list_dir(ctx, p.pos().last().map(|s| s.as_str()).unwrap_or(""), p.num_or("-d", 1)?, p.has("-a"), p.num_or("-n", 500)?)
         })(),
         "tree" => (|| {
             let p = CMD_TREE.parse(args)?;
-            let path = p.pos().first().map(|s| s.as_str()).unwrap_or(".");
-            Ok(tree_dir_opts(&bctx, path, p.num_or("-d", 3)?, p.num_or("-n", 200)?, p.has("-a"), p.has("-D"))?.0)
+            tree_dir_opts(ctx, p.pos().last().map(|s| s.as_str()).unwrap_or(""), p.num_or("-d", 3)?, p.num_or("-n", 200)?, p.has("-a"), p.has("-D"))
         })(),
         "cat" => (|| {
             let p = CMD_CAT.parse(args)?;
+            check_global(p.pre_sep_pos(), "cat")?;
             if p.pos().is_empty() {
                 if !stdin_bytes.is_empty() {
-                    return Ok(String::from_utf8_lossy(stdin_bytes).into_owned());
+                    let s = String::from_utf8_lossy(stdin_bytes).into_owned();
+                    return Ok((s.clone(), json!({ "content": s })));
                 }
-                return Err(ApiError::usage("cat requires at least one file path"));
+                return Err(ApiError::usage("usage: hush cat <file[:start-end]> ..."));
             }
             let (start, end, ln) = (p.num_opt("-s")?, p.num_opt("-e")?, p.last_toggle("-n", "--plain", false));
             let paths = merge_split_path_slices(p.pos());
-            let mut out = String::new();
+            let (mut out, mut vals) = (String::new(), Vec::with_capacity(paths.len()));
             for path in &paths {
                 if piped_out {
-                    let bytes = read_text_file_bounded(&bctx.resolve_existing(path)?)?;
+                    let bytes = read_text_file_bounded(&ctx.resolve_existing(path)?)?;
                     let raw = String::from_utf8_lossy(&bytes);
                     if start.is_none() && end.is_none() && !ln {
                         out.push_str(&raw);
@@ -704,22 +618,20 @@ fn try_run_posix_builtin(
                         for (idx, line) in raw.lines().enumerate() {
                             let n = idx + 1;
                             if n >= s && n <= e {
-                                if ln {
-                                    out.push_str(&format!("{}:{}\n", n, line));
-                                } else {
-                                    out.push_str(line);
-                                    out.push('\n');
-                                }
+                                if ln { out.push_str(&format!("{}:{}\n", n, line)); }
+                                else { out.push_str(line); out.push('\n'); }
                             }
                         }
                     }
+                    vals.push(json!({ "path": path }));
                 } else {
-                    let (t, _) = read_file_lines(&bctx, path, start, end, ln)?;
+                    let (t, v) = read_file_lines(ctx, path, start, end, ln)?;
                     if paths.len() > 1 { out.push_str(&format!("=== {} ===\n", path)); }
                     out.push_str(&t);
+                    vals.push(v);
                 }
             }
-            Ok(out)
+            Ok((out, one_or_many_json(vals)))
         })(),
         "head" | "tail" => (|| {
             let spec = if lower == "head" { &CMD_HEAD } else { &CMD_TAIL };
@@ -735,48 +647,54 @@ fn try_run_posix_builtin(
                 }
             }
             let p = spec.parse(&norm)?;
-            let n = p.num_or("-n", 20)?;
+            check_global(p.pre_sep_pos(), spec.name)?;
+            let n = p.num_or("-n", 20usize)?;
             let ln = p.last_toggle("--line-numbers", "--plain", false);
             if p.pos().is_empty() {
                 if !stdin_bytes.is_empty() {
                     let content = String::from_utf8_lossy(stdin_bytes);
-                    return Ok(apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, ..Default::default() })?.0);
+                    let (t, meta) = apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, ..Default::default() })?;
+                    return Ok((t, meta));
                 }
-                return Err(ApiError::usage(format!("{} requires at least one file path", lower)));
+                return Err(ApiError::usage(format!("usage: hush {} [-n N | -N] [--line-numbers] <file> [...]", spec.name)));
             }
-            let mut out = String::new();
+            let (mut out, mut vals) = (String::new(), Vec::with_capacity(p.pos().len()));
             for path in p.pos() {
-                let bytes = read_text_file_bounded(&bctx.resolve_existing(path)?)?;
+                let bytes = read_text_file_bounded(&ctx.resolve_existing(path)?)?;
                 let content = String::from_utf8_lossy(&bytes);
-                let (t, _) = apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, ..Default::default() })?;
+                let (t, meta) = apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, ..Default::default() })?;
+                vals.push(json!({ "path": path, "start_line": meta["start_line"], "end_line": meta["end_line"], "total_lines": meta["total_lines"], "lines": meta["lines"], "content": t }));
                 if p.pos().len() > 1 { out.push_str(&format!("=== {} ===\n", path)); }
                 out.push_str(&t);
             }
-            Ok(out)
+            Ok((out, one_or_many_json(vals)))
         })(),
         "grep" => (|| {
             let p = CMD_GREP.parse(args)?;
+            check_global(p.pre_sep_pos(), "grep")?;
             let pos = p.pos();
-            if pos.is_empty() { return Err(ApiError::usage("grep requires a pattern")); }
+            if pos.is_empty() { return Err(ApiError::usage("usage: hush grep [flags] <pattern> [path...]")); }
+            let local_unesc = p.has("--unescape") && !ctx.opts.unescape;
+            let pattern = if local_unesc { unescape_unicode(&pos[0]) } else { pos[0].clone() };
             if pos.len() == 1 && !stdin_bytes.is_empty() {
                 let content = String::from_utf8_lossy(stdin_bytes);
                 let vo = ViewOptions {
                     mode: "grep".into(),
-                    pattern: pos[0].clone(),
+                    pattern,
                     ignore_case: p.has("-i"),
                     fixed: p.has("-F"),
                     context: p.num_opt("-C")?.unwrap_or(0),
                     limit: p.num_or("-m", 200)?,
                     ..Default::default()
                 };
-                return Ok(apply_view(&content, &vo)?.0);
+                return apply_view(&content, &vo);
             }
             let (explicit_c, explicit_b, explicit_a) = (p.num_opt("-C")?, p.num_opt("-B")?, p.num_opt("-A")?);
             let (before, after) = (explicit_b.unwrap_or(0), explicit_a.unwrap_or(0));
             let explicit_context = explicit_c.is_some() || explicit_b.is_some() || explicit_a.is_some();
             let paths = if pos.len() > 1 { pos[1..].to_vec() } else { Vec::new() };
             let gopts = GrepOptions {
-                pattern: pos[0].clone(),
+                pattern,
                 path: pos.get(1).cloned().unwrap_or_else(|| ".".into()),
                 paths,
                 glob: p.str_or("-g", "").into(),
@@ -792,68 +710,57 @@ fn try_run_posix_builtin(
                 limit: p.num_or("-m", 200)?,
                 max_depth: p.num_or("-d", DEFAULT_WALK_DEPTH)?,
             };
-            Ok(grep_search(&bctx, &gopts)?.0)
+            grep_search(ctx, &gopts)
         })(),
         "find" => (|| {
             let p = CMD_FIND.parse(args)?;
-            let (mut pattern, fuzzy, kind) = (p.str_or("--name", "").to_string(), p.str_or("-q", "").to_string(), p.str_or("-t", "").to_string());
-            let mut path = ".".to_string();
+            let (mut path, mut pattern, fuzzy) = (String::new(), p.str_or("--name", "").to_string(), p.str_or("-q", ""));
+            let kind = match p.str_or("-t", "") { "f" | "file" => "file", "d" | "dir" | "directory" => "dir", o => o };
             let pos = p.pos();
             if pos.len() == 1 {
-                if pattern.is_empty() && fuzzy.is_empty() { pattern = pos[0].clone(); } else { path = pos[0].clone(); }
+                if pattern.is_empty() && fuzzy.is_empty() && !ctx.resolve_path(&pos[0]).is_ok_and(|rp| rp.is_dir()) { pattern = pos[0].clone(); }
+                else { path = pos[0].clone(); }
             } else if pos.len() >= 2 {
                 if pattern.is_empty() && fuzzy.is_empty() { pattern = pos[0].clone(); path = pos[1].clone(); } else { path = pos[0].clone(); }
             }
-            Ok(find_files(&bctx, &path, &pattern, &fuzzy, &kind, p.num_or("-d", 0)?, p.num_or("-n", 200)?)?.0)
+            find_files(ctx, &path, &pattern, fuzzy, kind, p.num_or("-d", 0)?, p.num_or("-n", 200)?)
         })(),
         "stat" => (|| {
             let p = CMD_STAT.parse(args)?;
-            let target = p.pos().first().ok_or_else(|| ApiError::usage("stat requires <path>"))?;
-            Ok(stat_path_opts(&bctx, target, p.has("--sha256"))?.0)
+            let target = p.pos().first().ok_or_else(|| ApiError::usage("usage: hush stat [--sha256] <path>"))?;
+            stat_path_opts(ctx, target, p.has("--sha256"))
         })(),
         "which" => (|| {
-            if args.is_empty() { return Err(ApiError::usage("which requires at least one command name")); }
-            Ok(which_cmds(args).0)
+            if args.is_empty() { return Err(ApiError::usage("usage: hush which <cmd> [cmd...]")); }
+            Ok(which_cmds(args))
         })(),
-        "rm" => (|| {
-            let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-            if targets.is_empty() { return Err(ApiError::usage("rm requires at least one path")); }
-            let mut out = String::new();
-            for t in targets {
-                let v = delete_path(&bctx, t)?;
-                out.push_str(&format!("removed: {}\n", v["path"].as_str().unwrap_or(t)));
+        "rm" | "mkdir" => (|| {
+            let is_rm = lower == "rm";
+            let p = if is_rm { CMD_RM.parse(args)? } else { CMD_MKDIR.parse(args)? };
+            if p.pos().is_empty() { return Err(ApiError::usage(format!("usage: hush {} <path> [path...]", lower))); }
+            let (mut out, mut vals) = (String::new(), Vec::with_capacity(p.pos().len()));
+            for t in p.pos() {
+                let v = if is_rm { delete_path(ctx, t)? } else { mkdir_path(ctx, t)? };
+                out.push_str(&format!("{}: {}\n", if is_rm { "removed" } else { "created" }, v["path"].as_str().unwrap_or(t)));
+                vals.push(v);
             }
-            Ok(out)
+            Ok((out, one_or_many_json(vals)))
         })(),
-        "mkdir" => (|| {
-            let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-            if targets.is_empty() { return Err(ApiError::usage("mkdir requires at least one path")); }
-            let mut out = String::new();
-            for t in targets {
-                let v = mkdir_path(&bctx, t)?;
-                out.push_str(&format!("created: {}\n", v["path"].as_str().unwrap_or(t)));
-            }
-            Ok(out)
-        })(),
-        "cp" => (|| {
-            let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-            if targets.len() < 2 { return Err(ApiError::usage("cp requires <src> <dst>")); }
-            copy_path(&bctx, targets[0], targets[1])?;
-            Ok(format!("copied: {} -> {}\n", targets[0], targets[1]))
-        })(),
-        "mv" => (|| {
-            let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-            if targets.len() < 2 { return Err(ApiError::usage("mv requires <src> <dst>")); }
-            move_path(&bctx, targets[0], targets[1])?;
-            Ok(format!("moved: {} -> {}\n", targets[0], targets[1]))
+        "cp" | "mv" => (|| {
+            let is_mv = lower == "mv";
+            let p = if is_mv { CMD_MV.parse(args)? } else { CMD_CP.parse(args)? };
+            let pos = p.pos();
+            if pos.len() != 2 { return Err(ApiError::usage(format!("usage: hush {} <src> <dst>", lower))); }
+            let val = if is_mv { move_path(ctx, &pos[0], &pos[1])? } else { copy_path(ctx, &pos[0], &pos[1])? };
+            Ok((format!("{}: {} -> {}\n", if is_mv { "moved" } else { "copied" }, pos[0], pos[1]), val))
         })(),
         "touch" => (|| {
-            bctx.check_readonly("write")?;
+            ctx.check_readonly("write")?;
             let p = CMD_TOUCH.parse(args)?;
             let no_create = p.has("-c");
             if p.pos().is_empty() { return Err(ApiError::usage("touch requires at least one path")); }
             for t in p.pos() {
-                let path = bctx.resolve_path(t)?;
+                let path = ctx.resolve_path(t)?;
                 if path.exists() {
                     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
                         let _ = f.set_modified(std::time::SystemTime::now());
@@ -862,7 +769,7 @@ fn try_run_posix_builtin(
                     std::fs::OpenOptions::new().create(true).write(true).open(&path)?;
                 }
             }
-            Ok(String::new())
+            Ok((String::new(), json!({ "touched": p.pos() })))
         })(),
         "wc" => (|| {
             let (mut fl, mut fw, mut fc) = (false, false, false);
@@ -889,22 +796,19 @@ fn try_run_posix_builtin(
                     if fw { parts.push(w.to_string()); }
                     if fc { parts.push(c.to_string()); }
                 }
-                if let Some(name) = label {
-                    format!("{} {}\n", parts.join(" "), name)
-                } else {
-                    format!("{}\n", parts.join(" "))
-                }
+                if let Some(name) = label { format!("{} {}\n", parts.join(" "), name) } else { format!("{}\n", parts.join(" ")) }
             };
-            if files.is_empty() {
-                Ok(fmt_counts(stdin_bytes, None))
+            let out = if files.is_empty() {
+                fmt_counts(stdin_bytes, None)
             } else {
                 let mut out = String::new();
                 for f in files {
-                    let bytes = read_text_file_bounded(&bctx.resolve_existing(f)?)?;
+                    let bytes = read_text_file_bounded(&ctx.resolve_existing(f)?)?;
                     out.push_str(&fmt_counts(&bytes, Some(f)));
                 }
-                Ok(out)
-            }
+                out
+            };
+            Ok((out.clone(), json!({ "output": out })))
         })(),
         "sort" => (|| {
             let (mut rev, mut uniq, mut ci) = (false, false, false);
@@ -923,7 +827,7 @@ fn try_run_posix_builtin(
             } else {
                 let mut buf = String::new();
                 for f in files {
-                    let bytes = read_text_file_bounded(&bctx.resolve_existing(f)?)?;
+                    let bytes = read_text_file_bounded(&ctx.resolve_existing(f)?)?;
                     buf.push_str(&String::from_utf8_lossy(&bytes));
                     if !buf.ends_with('\n') && !buf.is_empty() { buf.push('\n'); }
                 }
@@ -937,7 +841,8 @@ fn try_run_posix_builtin(
             if uniq {
                 if ci { lines.dedup_by(|a, b| a.eq_ignore_ascii_case(b)); } else { lines.dedup(); }
             }
-            if lines.is_empty() { Ok(String::new()) } else { Ok(format!("{}\n", lines.join("\n"))) }
+            let out = if lines.is_empty() { String::new() } else { format!("{}\n", lines.join("\n")) };
+            Ok((out.clone(), json!({ "output": out })))
         })(),
         "uniq" => (|| {
             let (mut count, mut ci) = (false, false);
@@ -954,7 +859,7 @@ fn try_run_posix_builtin(
             let raw = if files.is_empty() {
                 String::from_utf8_lossy(stdin_bytes).into_owned()
             } else {
-                let bytes = read_text_file_bounded(&bctx.resolve_existing(files[0])?)?;
+                let bytes = read_text_file_bounded(&ctx.resolve_existing(files[0])?)?;
                 String::from_utf8_lossy(&bytes).into_owned()
             };
             let mut out = String::new();
@@ -973,11 +878,25 @@ fn try_run_posix_builtin(
                 }
             }
             if let Some(p) = prev { emit(&mut out, p); }
-            Ok(out)
+            Ok((out.clone(), json!({ "output": out })))
         })(),
         _ => unreachable!(),
     };
-    Some(res.map(|s| (s.into_bytes(), Vec::new(), 0)))
+    Some(res)
+}
+
+fn try_run_posix_builtin(
+    ctx: &ExecContext,
+    cwd: &Path,
+    prog: &str,
+    args: &[String],
+    stdin_bytes: &[u8],
+    piped_out: bool,
+) -> Option<Result<(Vec<u8>, Vec<u8>, i32), ApiError>> {
+    let mut bctx = ctx.clone();
+    bctx.opts.cwd = cwd.display().to_string();
+    exec_builtin_command(&bctx, prog, args, stdin_bytes, piped_out)
+        .map(|res| res.map(|(s, _)| (s.into_bytes(), Vec::new(), 0)))
 }
 
 /// Single source of truth for validating & spawning a shell/direct subprocess (used by both sync `exec_shell_raw` and async `JobManager`).
@@ -1311,6 +1230,7 @@ pub fn format_direct_chain_output(
 ) -> String {
     let mut out = String::new();
     for st in &res.steps {
+        let is_stats = st.raw.trim_start().to_ascii_lowercase().starts_with("stats");
         let processed = process_output(OutputRequest {
             command: &st.raw,
             stdout: &st.stdout,
@@ -1321,7 +1241,7 @@ pub fn format_direct_chain_output(
             builtin: st.is_builtin,
             opts: &ctx.opts,
             source_tag,
-            record_stats,
+            record_stats: record_stats && !is_stats,
         });
         out.push_str(&format!("@@ [{}] {} @@\n", st.index, compact_cmd_label(&st.raw, 80)));
         if !processed.text.is_empty() {
@@ -1342,6 +1262,40 @@ pub fn format_direct_chain_output(
         ));
     }
     out
+}
+
+/// Unified single-step & multi-step direct chain renderer shared by CLI and MCP.
+pub fn render_direct_chain_output(
+    ctx: &ExecContext,
+    res: &DirectChainResult,
+    source_tag: &str,
+    include_exit_footer: bool,
+) -> (String, String) {
+    if res.total_steps > 1 {
+        return (format_direct_chain_output(ctx, res, source_tag, true), String::new());
+    }
+    let Some(st) = res.steps.first() else {
+        return (String::new(), String::new());
+    };
+    let is_stats = st.raw.trim_start().to_ascii_lowercase().starts_with("stats");
+    let processed = process_output(OutputRequest {
+        command: &st.raw,
+        stdout: &st.stdout,
+        stderr: &st.stderr,
+        cwd: &res.cwd,
+        exit_code: st.exit_code,
+        duration_ms: st.duration_ms,
+        builtin: st.is_builtin,
+        opts: &ctx.opts,
+        source_tag,
+        record_stats: !is_stats,
+    });
+    let mut text = processed.text;
+    if include_exit_footer && st.exit_code != 0 {
+        if !text.ends_with('\n') && !text.is_empty() { text.push('\n'); }
+        text.push_str(&format!("[exit_code={}]\n", st.exit_code));
+    }
+    (text, processed.summary)
 }
 
 pub fn exec_shell_raw(

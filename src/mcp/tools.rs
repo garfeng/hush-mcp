@@ -12,8 +12,8 @@ use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::sandbox::{validate_sandbox_path, McpExecPolicy};
 use crate::shell::{
     classify_segments_access, compact_cmd_label, exec_direct_argv, exec_direct_chain,
-    exec_shell_raw, format_argv_display, format_direct_chain_output, parse_argv_chain,
-    parse_command_chain, resolve_shell, SegmentAccess, ShellExecRequest,
+    exec_shell_raw, format_argv_display, parse_argv_chain, parse_command_chain,
+    render_direct_chain_output, resolve_shell, SegmentAccess, ShellExecRequest,
 };
 use crate::stats::{record_stat_ext, record_stat_full};
 use crate::types::{ExecContext, GlobalOptions, CLIENT_INLINE_CHARS, CLI_NAME, CLI_VERSION};
@@ -527,32 +527,8 @@ impl McpToolRuntime {
                 if map.len() >= 4096 && !map.contains_key(sid) { map.clear(); }
                 map.insert(sid.to_string(), new_cwd.clone());
             }
-            if chain.total_steps > 1 {
-                let body = format_direct_chain_output(&ctx, &chain, "mcp", true);
-                (format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, body), chain.exit_code)
-            } else if let Some(st) = chain.steps.first() {
-                let is_stats_cmd = st.raw.trim_start().to_ascii_lowercase().starts_with("stats");
-                let processed = process_output(OutputRequest {
-                    command: &st.raw,
-                    stdout: &st.stdout,
-                    stderr: &st.stderr,
-                    cwd: &chain.cwd,
-                    exit_code: st.exit_code,
-                    duration_ms: st.duration_ms,
-                    builtin: st.is_builtin,
-                    opts: &ctx.opts,
-                    source_tag: "mcp",
-                    record_stats: !is_stats_cmd,
-                });
-                let mut o = format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, processed.text);
-                if st.exit_code != 0 {
-                    if !o.ends_with('\n') && !o.is_empty() { o.push('\n'); }
-                    o.push_str(&format!("[exit_code={}]\n", st.exit_code));
-                }
-                (o, st.exit_code)
-            } else {
-                (format!("@@ $ ({}) {} @@\n", cwd_label, cmd_header), chain.exit_code)
-            }
+            let (body, _) = render_direct_chain_output(&ctx, &chain, "mcp", true);
+            (format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, body), chain.exit_code)
         } else {
             let req = ShellExecRequest {
                 command: display_cmd.clone(),
