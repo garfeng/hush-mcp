@@ -248,8 +248,8 @@ pub fn run_stats_from_content(content: &str, days: i64) -> Result<(String, Value
     let total_raw = shell_raw.saturating_add(other_raw);
     let total_out = shell_out.saturating_add(other_out);
     let (bytes_row, saved_bytes, bytes_pct) = byte_row("Bytes", total_raw, total_out);
-    let (shell_row, shell_saved, shell_pct) = byte_row("- Shell", shell_raw, shell_out);
-    let (other_row, other_saved, other_pct) = byte_row("- Other", other_raw, other_out);
+    let (shell_row, shell_saved, shell_pct) = byte_row("- External", shell_raw, shell_out);
+    let (other_row, other_saved, other_pct) = byte_row("- Builtin", other_raw, other_out);
     let total_calls = total_runs.saturating_add(calls_saved);
     let calls_pct = if total_calls > 0 { (calls_saved as f64 / total_calls as f64) * 100.0 } else { 0.0 };
     let (raw_h, out_h, saved_h) = (format_bytes(total_raw as usize), format_bytes(total_out as usize), format_bytes_signed(saved_bytes));

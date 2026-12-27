@@ -482,12 +482,12 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert!(stats_json.get("combined_saved_percent").is_none());
     assert!(stats_txt.contains("| Items"));
     assert!(stats_txt.contains("| Bytes"));
-    assert!(stats_txt.contains("| - Shell"));
+    assert!(stats_txt.contains("| - External"));
     assert!(stats_txt.contains("|   - cargo"));
     assert!(stats_txt.contains("|   - dotnet"));
     assert!(stats_txt.contains("|   - pwsh"));
     assert!(stats_txt.contains("|   - other"));
-    assert!(stats_txt.contains("| - Other"));
+    assert!(stats_txt.contains("| - Builtin"));
     assert!(stats_txt.contains("| Tool Calls"));
     assert!(!stats_txt.contains("Summary (est. tokens)"));
     assert_eq!(hush::stats::format_bytes(512), "512 B");

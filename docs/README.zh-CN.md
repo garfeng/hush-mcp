@@ -1,8 +1,43 @@
-# `hush` — 面向 AI Agent 的原生本地 Shell 与 MCP 服务器
+# `hush` — 为 AI 编程 Agent 降噪、省 Token、减轮数
 
 [English](../README.md) | 简体中文
 
-`hush` 是一个单文件、零依赖的跨平台本地 Shell 与 MCP 服务器，专门用来让 AI 编程 Agent 在本机工作得**更快、更省 Token、更可控**。它能把多步读代码/查文件合并为一次调用，自动过滤编译与测试日志中的噪音而不丢失报错，同时把完整原始日志离线归档，随时按需回查。
+面向 AI 编程 Agent 的输出降噪与代码定位工具：**可编程日志过滤**、**噪音自动压缩**，以及**一步直达目标的符号感知 `grep`** —— 全部集成在一个零依赖单文件里（CLI + 3 工具 MCP 服务器）。
+
+---
+
+## 真实节省效果
+
+以下为本机真实开发 30 天的实测统计（`hush stats -d 30`）：
+
+```text
+hush stats (last 30 days) — runs: 362 (cli: 0, batch: 0/0, mcp: 362)
+```
+
+| Items      | Total    | Actual   | Saved    | Saved % |
+| ---------- | -------- | -------- | -------- | ------- |
+| Bytes      | 906.0 KB | 518.8 KB | 387.2 KB | 42.7%   |
+| - External | 341.0 KB | 48.3 KB  | 292.7 KB | 85.8%   |
+|   - pwsh   | 316.2 KB | 27.3 KB  | 288.9 KB | 91.4%   |
+|   - git    | 16.8 KB  | 16.8 KB  | 0 B      | 0.0%    |
+|   - cargo  | 4.7 KB   | 899 B    | 3.8 KB   | 81.1%   |
+|   - other  | 3.3 KB   | 3.3 KB   | 0 B      | 0.0%    |
+| - Builtin  | 565.0 KB | 470.6 KB | 94.5 KB  | 16.7%   |
+| Tool Calls | 367      | 362      | 5        | 1.4%    |
+
+外部构建与测试命令输出平均压掉 **85.8%**（`pwsh` 省 **91.4%**、`cargo` 省 **81.1%**），同时完整保留报错与关键摘要；原始全文自动归档到 6 位 `history_id`，随时按需回查，永不丢信息。
+
+---
+
+## 为什么用 `hush`？
+
+- **可编程输出过滤与降噪，直省 80%+ 构建/测试噪音**：所有命令输出统一流经按优先级排序的 QuickJS 过滤链与可配置字符预算（`--max-chars` / `--max-total-chars`），剥离进度条和冗余日志、精准留存诊断信息；原始全文随时可用 `history grep|cat|tail|full <id>` 离线检索。
+- **符号感知的一步 `grep`，大幅减少读文件轮数**：内置多语言 JS 符号插件（`rs`、`cs`、`py`、`go`、`ts`、`cpp`、`md`），支持 `-k def|ref|fn|struct|class|ns`。命中 1~2 处定义时直接展开完整函数/结构体，命中多处时自动按文件紧凑折叠，避免 Agent“先 grep 再反复 cat”的无效往返。
+- **语言无关内核 + JS 双插件体系**：Rust 内核零编程语言硬编码，输出过滤器（`filters/*.js`）与符号提取器（`symbols/*.js`）全部用沙箱 JS 编写，支持项目级（`.hush/`）与用户级（`~/.hush/`）热覆盖。
+- **单文件、零依赖、3 工具极简接入**：
+  - **`stdio` 本地精简版（约 2.0 MB）**：CLI + 本地 stdio MCP 服务器 + QuickJS 过滤与符号引擎。
+  - **`http` 完整版（约 3.8 MB，默认）**：在本地版基础上增加远程 Streamable HTTP MCP + OAuth 2.1 + TLS。
+  - 工作区护栏：`--root` 路径边界沙箱、`--readonly` 只读模式、UTF-8 原子编辑与 `--exec-allow` / `--exec-deny` 命令策略。
 
 ---
 
@@ -16,61 +51,34 @@
 
 ---
 
-## 真实节省效果
-
-以下为本机真实开发 7 天的实测统计（`hush stats -d 7`）：
-
-```text
-hush stats (last 7 days) — runs: 1530 (cli: 140, batch: 1211/2655, mcp: 179)
-```
-
-| Items                 | Total   | Actual  | Saved   | Saved % |
-| --------------------- | ------- | ------- | ------- | ------- |
-| Bytes                 | 9.87 MB | 6.54 MB | 3.33 MB | 33.7%   |
-| Tool Calls            | 2974    | 1530    | 1444    | 48.6%   |
-| Summary (est. tokens) | ~2.59M  | ~882.4K | ~1.71M  | 65.9%   |
-
----
-
-## 为什么用 `hush`？
-
-- **大幅减少工具调用轮次**：用 `ctx` / `grep` / `find` / `cat` / `map` 快速探索代码库，或通过 `batch`（支持串行与 `--async` 并发）在一次调用里跑完多条命令。
-- **自动降噪，同时保留完整日志**：构建、测试与 Shell 输出统一经过优先级 QuickJS 过滤链和 16K 预算压缩，原始全文自动归档到 `history_id`，随时可用 `hush history grep/cat/tail <id>` 精准查阅。
-- **单文件同时提供 CLI + MCP Server**：
-  - **`stdio` 本地版（约 1.9 MB）**：本地 CLI + stdio MCP 服务器 + 内置 QuickJS 过滤器。
-  - **`http` 完整版（约 3.8 MB，默认）**：在本地版基础上增加远程 Streamable HTTP MCP + OAuth 2.1 + TLS。
-- **工作区护栏与原子写入**：路径边界沙箱（`--root`）、`--readonly` 只读模式、UTF-8 原子编辑与 `patch` 事务校验、目录遍历深度与扫描数量上限。（注：`hush` 不是 OS 级容器或人工审批防火墙；如需限制命令执行，请使用 `--readonly` 或 `--exec-allow`/`--exec-deny`。）
-
----
-
 ## 快速上手
 
-### 1. 运行 `hush init` 获取配置片段
+### 1. 运行 `hush init`
 
-`hush init` 只打印配置指引，不会直接修改你的 Agent 配置文件（同时会在 `~/.hush/filters/example.js` 生成一份自定义过滤脚本范例）：
+`hush init` 仅打印配置指引（不会改动你的 Agent 配置文件），并自动在 `~/.hush/filters/example.js` 和 `~/.hush/symbols/example.js` 生成过滤与符号插件模板：
 
 ```bash
 hush init
 ```
 
-将输出的规则与 MCP 配置片段直接贴给你的 AI Agent（Antigravity、Claude Code、Codex、Cursor、Windsurf、Cline 等），让它自行添加到配置中即可。
+将输出的规则与 MCP 配置片段直接贴给你的 AI Agent 即可。
 
 ### 2. 常用命令体验
 
 ```bash
-# 一键获取项目快照（目录树 + 多语言代码符号骨架）
-hush ctx
-
-# 多路径精确搜索代码定义
+# 符号感知搜索：直接展开匹配的代码定义，或按类型筛选
 hush grep -k def "fn main" src/ tests/
+
+# 一键获取项目快照（目录树 + 多语言符号骨架）
+hush ctx
 
 # 直接执行命令链（支持 && / | / >，无需经过 PowerShell）
 hush "cargo fmt --check && cargo test"
 
-# 查看本机近期字节、调用轮次与 Token 节省统计
-hush stats -d 7
+# 查看本机近期字节与调用轮次节省统计
+hush stats -d 30
 
-# 按 history_id 离线检索任意一次命令的完整原始日志
+# 按 6 位 history_id 离线检索任意一次命令的完整原始日志
 hush history grep -C 2 "error" <history_id>
 ```
 
@@ -78,7 +86,7 @@ hush history grep -C 2 "error" <history_id>
 
 ## 内置 MCP 服务器（`hush mcp`）
 
-`hush mcp` 提供 **3 个正交工具**，自带标准 MCP `ToolAnnotations`、零转义 `argv` 执行、按需 `--help`、统一过滤链、`history_id` 归档与 `hush stats` 统计：
+`hush mcp` 提供 **3 个正交工具**，自带标准 MCP `ToolAnnotations`、零转义 `argv` 执行、按需 `--help`、统一降噪、`history_id` 归档与 `stats` 统计：
 
 | 工具 | 用途 |
 | --- | --- |
@@ -89,10 +97,10 @@ hush history grep -C 2 "error" <history_id>
 ### 本地 stdio 模式（默认，零网络零鉴权）
 
 ```bash
-hush mcp --root /path/to/workspace [--readonly]
+hush mcp --root /path/to/workspace [--readonly] [--max-chars 9216 --max-total-chars 9216]
 ```
 
-日志输出到 `stderr`，`stdout` 为纯 JSON-RPC 2.0。若 `--root` 指向工作区父目录（如 `C:/work`），调用工具时传入 `cwd`（绝对路径或相对路径）即可切换到目标子项目。
+日志输出到 `stderr`，`stdout` 为纯 JSON-RPC 2.0。若 `--root` 指向工作区父目录（如 `C:/work`），调用工具时传入 `cwd`（或执行 `exec(argv=["cd", "..."])`）即可切换子项目。
 
 ### 远程 Streamable HTTP + OAuth 2.1（`http` 完整版）
 
@@ -106,25 +114,25 @@ hush mcp --http 0.0.0.0:8443 --root /path/to/workspace \
   --public-url https://hush.example.com --tls-cert fullchain.pem --tls-key privkey.pem
 ```
 
-安全特性：
-- **OAuth 2.1 + PKCE (`S256`) + 一次性配对密钥**：启动时开放 2 分钟配对窗口（无人值守重启可加 `--no-initial-handshake`），支持交互式 `wait_handshake` / `cancel` / `clients` / `revoke` 及离线 `hush mcp clients list|revoke`。
-- **可选外部 OIDC/JWKS**：支持 `--oidc-issuer`、`--oidc-audience`、`--oidc-jwks-url`、`--oauth-allow-sub`。
-- **沙箱与细粒度权限**：3 个独立权限域（`hush:read` / `hush:exec` / `hush:write`），拦截路径/符号链接逃逸，支持 `--exec-allow`/`--exec-deny` 命令策略、按 IP 限流与脱敏审计日志。
+支持 OAuth 2.1 + PKCE (`S256`) + 一次性配对密钥、可选外部 OIDC/JWKS（`--oidc-issuer` / `--oidc-jwks-url`）、3 个独立权限域（`hush:read` / `hush:exec` / `hush:write`）、符号链接逃逸拦截、按 IP 限流与脱敏审计日志。
 
 ---
 
-## 自定义输出过滤器（QuickJS 零 IO 沙箱）
+## 自定义过滤器与符号插件（QuickJS 零 IO 沙箱）
 
-所有命令输出统一流经一条按优先级排序的 QuickJS 过滤链（传 `--full` 可直通原始输出；传 `--grep`/`--tail`/`--head`/`--fuzzy` 可直接做视图筛选）：
+输出过滤与符号提取均运行在常驻零 IO QuickJS 沙箱中，采用相同的三级覆盖优先级：
 
-- **覆盖优先级**：项目 `.hush/filters/*.js` > 用户 `~/.hush/filters/*.js` > 内置默认过滤器（`cargo`、`dotnet`、`go`、`node`、`python`、`jvm`、`cpp`、`powershell`、`builtin`、`default`）。
-- **零 IO 沙箱**（单次 50 ms 超时），内置 5 个纯文本辅助函数：`hush.grep`、`hush.formatChunks`、`hush.relpath`、`hush.stripAnsi`、`hush.truncate`。
-- 运行 `hush init` 即可在 `~/.hush/filters/example.js` 查看带详细注释的完整范例脚本。
-
-```bash
-hush filter test mytool.js --cmd "mytool build" --exit 1 --input sample.log
-hush filter install mytool.js [--local]
-```
+- **输出过滤器**（`.hush/filters/*.js` > `~/.hush/filters/*.js` > 内置 `cargo`、`dotnet`、`go`、`node`、`python`、`jvm`、`cpp`、`powershell`、`builtin`、`default`）：
+  - 内置 5 个纯文本辅助函数：`hush.grep`、`hush.formatChunks`、`hush.relpath`、`hush.stripAnsi`、`hush.truncate`。
+  - 范例模板：`~/.hush/filters/example.js`（由 `hush init` 自动生成）。
+  - 本地测试与安装：
+    ```bash
+    hush filter test mytool.js --cmd "mytool build" --exit 1 --input sample.log
+    hush filter install mytool.js [--local]
+    ```
+- **符号插件**（`.hush/symbols/*.js` > `~/.hush/symbols/*.js` > 内置 `rs`、`cs`、`py`、`go`、`ts`、`cpp`、`md`）：
+  - 驱动 `grep` 定义/引用识别展开、`map` 与 `ctx`。
+  - 范例模板：`~/.hush/symbols/example.js`（由 `hush init` 自动生成）。
 
 ---
 
@@ -134,7 +142,7 @@ hush filter install mytool.js [--local]
 # 默认 http 完整版：CLI + stdio MCP + Streamable HTTP MCP + OAuth 2.1
 cargo build --release
 
-# stdio 本地精简版（约 1.9 MB）：CLI + stdio MCP + QuickJS（不含 HTTP/TLS 依赖）
+# stdio 本地精简版（约 2.0 MB）：CLI + stdio MCP + QuickJS（不含 HTTP/TLS 依赖）
 cargo build --release --no-default-features
 ```
 

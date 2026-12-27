@@ -1,8 +1,43 @@
-# `hush` — Agent-Native Local Shell & MCP Server
+# `hush` — Cut AI Coding Agent Token Burn & Tool Turns
 
 English | [简体中文](docs/README.zh-CN.md)
 
-`hush` is a single-binary, zero-dependency local shell and MCP server designed to make AI coding agents **faster, cheaper, and more predictable** on your machine. It merges multi-step workspace reads into single calls, compresses noisy build/test logs without losing diagnostics, and archives every full output locally so nothing is ever lost.
+Cut AI coding agent token burn and tool-call turns: **programmable output denoising**, **noise filtering**, and **symbol-aware one-shot `grep`** — shipped in a single zero-dependency binary (CLI + 3-tool MCP server).
+
+---
+
+## Real-World Savings
+
+Measured on a real development machine over 30 days (`hush stats -d 30`):
+
+```text
+hush stats (last 30 days) — runs: 362 (cli: 0, batch: 0/0, mcp: 362)
+```
+
+| Items      | Total    | Actual   | Saved    | Saved % |
+| ---------- | -------- | -------- | -------- | ------- |
+| Bytes      | 906.0 KB | 518.8 KB | 387.2 KB | 42.7%   |
+| - External | 341.0 KB | 48.3 KB  | 292.7 KB | 85.8%   |
+|   - pwsh   | 316.2 KB | 27.3 KB  | 288.9 KB | 91.4%   |
+|   - git    | 16.8 KB  | 16.8 KB  | 0 B      | 0.0%    |
+|   - cargo  | 4.7 KB   | 899 B    | 3.8 KB   | 81.1%   |
+|   - other  | 3.3 KB   | 3.3 KB   | 0 B      | 0.0%    |
+| - Builtin  | 565.0 KB | 470.6 KB | 94.5 KB  | 16.7%   |
+| Tool Calls | 367      | 362      | 5        | 1.4%    |
+
+External build/test output drops by **85.8%** (`pwsh` **91.4%**, `cargo` **81.1%**) without hiding compiler errors or test failures, and every raw output is archived locally under a 6-char `history_id` so nothing is ever lost.
+
+---
+
+## Why `hush`?
+
+- **Programmable output denoising & noise filtering**: Build, test, and shell logs flow through a priority-ordered QuickJS filter chain and configurable character budget (`--max-chars` / `--max-total-chars`). Diagnostics stay intact while repetitive noise is stripped; full raw logs remain queryable via `history grep|cat|tail|full <id>`.
+- **Symbol-aware one-shot `grep` (fewer turns)**: Powered by per-language JS symbol plugins (`rs`, `cs`, `py`, `go`, `ts`, `cpp`, `md`) with `-k def|ref|fn|struct|class|ns`. Matching 1–2 definitions expands the full function/struct body in one shot; broader matches fold into compact per-file groups so agents stop burning extra `grep` + `cat` round-trips.
+- **Language-agnostic core, JS-extensible plugins**: Zero language rules hardcoded in Rust. Both output filters (`filters/*.js`) and symbol extractors (`symbols/*.js`) live in sandboxed JS and can be overridden per-project (`.hush/`) or globally (`~/.hush/`).
+- **Single binary, 3-tool MCP + CLI**:
+  - **`stdio` edition (~2.0 MB)**: CLI + local stdio MCP server + QuickJS filter & symbol engine.
+  - **`http` edition (~3.8 MB, default)**: Adds remote Streamable HTTP MCP + OAuth 2.1 + TLS.
+  - Workspace guardrails: `--root` path-boundary sandbox, `--readonly` mode, atomic UTF-8 edits, and `--exec-allow` / `--exec-deny` command policies.
 
 ---
 
@@ -16,61 +51,34 @@ Install `hush` from https://github.com/garfeng/hush-mcp (download the latest rel
 
 ---
 
-## Real-World Savings
-
-Measured on a real development machine over 7 days (`hush stats -d 7`):
-
-```text
-hush stats (last 7 days) — runs: 1530 (cli: 140, batch: 1211/2655, mcp: 179)
-```
-
-| Items                 | Total   | Actual  | Saved   | Saved % |
-| --------------------- | ------- | ------- | ------- | ------- |
-| Bytes                 | 9.87 MB | 6.54 MB | 3.33 MB | 33.7%   |
-| Tool Calls            | 2974    | 1530    | 1444    | 48.6%   |
-| Summary (est. tokens) | ~2.59M  | ~882.4K | ~1.71M  | 65.9%   |
-
----
-
-## Why `hush`?
-
-- **Cut tool-call round-trips in half**: Explore a repo (`ctx`, `grep`, `find`, `cat`, `map`) or run multiple read/exec steps in one call via `batch` (serial or `--async` concurrent).
-- **Denoised output with full offline archive**: Compiler, test, and shell logs automatically flow through a priority-ordered QuickJS filter chain and 16K budget, while the full raw output is archived under a `history_id` (`hush history grep/cat/tail <id>`).
-- **CLI + Built-in MCP Server in one binary**:
-  - **`stdio` edition (~1.9 MB)**: Local CLI + stdio MCP server + embedded QuickJS filters.
-  - **`http` edition (~3.8 MB, default)**: Adds remote Streamable HTTP MCP + OAuth 2.1 + TLS.
-- **Workspace guardrails**: Path-boundary sandbox (`--root`), `--readonly` mode, atomic UTF-8 file edits & unified diff patching (`patch`), and bounded directory walks. (Note: `hush` is a local tool, not an OS-level container or interactive approval firewall—use `--readonly` or `--exec-allow`/`--exec-deny` when restricting shell execution.)
-
----
-
 ## Quick Start
 
-### 1. Run `hush init` to Get Setup Snippets
+### 1. Run `hush init`
 
-`hush init` is a print-only setup helper (it creates `~/.hush/filters/example.js` as a filter template if missing, and prints ready-to-paste Agent rules + MCP config):
+`hush init` is print-only for Agent setup rules and creates starter templates at `~/.hush/filters/example.js` and `~/.hush/symbols/example.js` if missing:
 
 ```bash
 hush init
 ```
 
-Copy the printed snippet and paste it to your AI Agent (Antigravity, Claude Code, Codex, Cursor, Windsurf, Cline, etc.) so it can configure itself.
+Paste the printed snippet into your AI Agent (or its rules/MCP config).
 
 ### 2. Try Common Commands
 
 ```bash
+# Symbol-aware grep: expand matching definitions directly, or filter by kind
+hush grep -k def "fn main" src/ tests/
+
 # Instant workspace snapshot (directory tree + multi-language symbol map)
 hush ctx
 
-# Search definitions across multiple paths with symbol filtering
-hush grep -k def "fn main" src/ tests/
-
-# Run commands directly with && / | / > (no PowerShell wrapper)
+# Run chained commands directly with && / | / > (no PowerShell wrapper)
 hush "cargo fmt --check && cargo test"
 
-# Inspect your own token & round-trip savings
-hush stats -d 7
+# Inspect your own token & byte savings
+hush stats -d 30
 
-# Inspect any archived full log by history_id
+# Search any archived full log by its 6-char history_id
 hush history grep -C 2 "error" <history_id>
 ```
 
@@ -78,7 +86,7 @@ hush history grep -C 2 "error" <history_id>
 
 ## Built-in MCP Server (`hush mcp`)
 
-`hush mcp` exposes **3 orthogonal tools** with standard MCP `ToolAnnotations`, zero-escape `argv` execution, on-demand `--help`, unified filtering, `history_id` archiving, and `hush stats` tracking:
+`hush mcp` exposes **3 orthogonal tools** with standard MCP `ToolAnnotations`, zero-escape `argv` execution, on-demand `--help`, unified denoising, `history_id` archiving, and `stats` tracking:
 
 | Tool | Purpose |
 | --- | --- |
@@ -89,10 +97,10 @@ hush history grep -C 2 "error" <history_id>
 ### Local stdio Mode (Default)
 
 ```bash
-hush mcp --root /path/to/workspace [--readonly]
+hush mcp --root /path/to/workspace [--readonly] [--max-chars 9216 --max-total-chars 9216]
 ```
 
-Logs go to `stderr`; `stdout` carries pure JSON-RPC 2.0. When `--root` points to a parent directory (e.g. `C:/work`), pass `cwd` on tool calls to target a specific project.
+Logs go to `stderr`; `stdout` carries pure JSON-RPC 2.0. When `--root` points to a parent directory (e.g. `C:/work`), pass `cwd` on tool calls (or run `exec(argv=["cd", "..."])`) to target a specific project.
 
 ### Remote Streamable HTTP + OAuth 2.1 (`http` edition)
 
@@ -106,25 +114,25 @@ hush mcp --http 0.0.0.0:8443 --root /path/to/workspace \
   --public-url https://hush.example.com --tls-cert fullchain.pem --tls-key privkey.pem
 ```
 
-Security highlights:
-- **OAuth 2.1 + PKCE (`S256`) + One-Time Handshake Key**: Opens a 2-minute pairing window on startup (or `--no-initial-handshake` for unattended restarts); supports interactive `wait_handshake`, `cancel`, `clients`, `revoke`, and offline `hush mcp clients list|revoke`.
-- **Optional External OIDC/JWKS**: `--oidc-issuer`, `--oidc-audience`, `--oidc-jwks-url`, `--oauth-allow-sub`.
-- **Workspace Sandbox & Scopes**: 3 independent scopes (`hush:read`, `hush:exec`, `hush:write`), path/symlink escape blocking, `--exec-allow`/`--exec-deny` policies, per-IP rate limiting, and secret-redacted audit logs.
+Includes OAuth 2.1 + PKCE (`S256`) + one-time pairing handshake, optional external OIDC/JWKS (`--oidc-issuer` / `--oidc-jwks-url`), 3 scopes (`hush:read`, `hush:exec`, `hush:write`), symlink escape blocking, per-IP rate limiting, and secret-redacted audit logs.
 
 ---
 
-## Custom Output Filters (QuickJS Sandbox)
+## Custom Filters & Symbol Plugins (QuickJS Sandbox)
 
-All command outputs pass through a single priority-ordered QuickJS filter chain (`--full` bypasses filtering; `--grep`/`--tail`/`--head`/`--fuzzy` apply explicit views):
+Both output filters and symbol extractors run inside a persistent zero-IO QuickJS sandbox with the same override hierarchy:
 
-- **Override order**: `.hush/filters/*.js` (workspace) > `~/.hush/filters/*.js` (user) > embedded defaults (`cargo`, `dotnet`, `go`, `node`, `python`, `jvm`, `cpp`, `powershell`, `builtin`, `default`).
-- **Zero-IO sandbox** (50 ms timeout) with 5 pure-text host helpers: `hush.grep`, `hush.formatChunks`, `hush.relpath`, `hush.stripAnsi`, `hush.truncate`.
-- Run `hush init` to inspect the commented starter template at `~/.hush/filters/example.js`.
-
-```bash
-hush filter test mytool.js --cmd "mytool build" --exit 1 --input sample.log
-hush filter install mytool.js [--local]
-```
+- **Output Filters** (`.hush/filters/*.js` > `~/.hush/filters/*.js` > embedded `cargo`, `dotnet`, `go`, `node`, `python`, `jvm`, `cpp`, `powershell`, `builtin`, `default`):
+  - 5 pure-text host helpers: `hush.grep`, `hush.formatChunks`, `hush.relpath`, `hush.stripAnsi`, `hush.truncate`.
+  - Starter template: `~/.hush/filters/example.js` (generated by `hush init`).
+  - Test & install locally:
+    ```bash
+    hush filter test mytool.js --cmd "mytool build" --exit 1 --input sample.log
+    hush filter install mytool.js [--local]
+    ```
+- **Symbol Plugins** (`.hush/symbols/*.js` > `~/.hush/symbols/*.js` > embedded `rs`, `cs`, `py`, `go`, `ts`, `cpp`, `md`):
+  - Powers `grep` definition/reference expansion, `map`, and `ctx`.
+  - Starter template: `~/.hush/symbols/example.js` (generated by `hush init`).
 
 ---
 
@@ -134,12 +142,12 @@ hush filter install mytool.js [--local]
 # Default http (full) edition: CLI + stdio MCP + Streamable HTTP MCP + OAuth 2.1
 cargo build --release
 
-# Local stdio edition (~1.9 MB): CLI + stdio MCP + QuickJS (no HTTP/TLS stack)
+# Local stdio edition (~2.0 MB): CLI + stdio MCP + QuickJS (no HTTP/TLS stack)
 cargo build --release --no-default-features
 ```
 
 Release scripts:
-- Windows fast dev test + build + install (`~/.local/bin/hush.exe`): `pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
+- Windows dev test + build + install (`~/.local/bin/hush.exe`): `pwsh -NoProfile -File scripts/dev-win.ps1 -Test -Install`
 - Multi-platform release archives (`dist/*.zip` + `SHA256SUMS.txt`): `pwsh -File scripts/release.ps1` or `./scripts/release.sh`
 
 ---
