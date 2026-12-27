@@ -152,6 +152,10 @@ fn js_host_grep_json(lines_json: &str, pattern: &str, opts_json: &str) -> String
 }
 
 pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, timeout_ms: u64) -> Result<Option<JsFilterOutput>, ApiError> {
+    eval_single_js_filter_inner(name, source, input, timeout_ms, false)
+}
+
+fn eval_single_js_filter_inner(name: &str, source: &str, input: &JsFilterInput, timeout_ms: u64, forced: bool) -> Result<Option<JsFilterOutput>, ApiError> {
     let cwd_cap = input.cwd.clone();
     with_persistent_quickjs(timeout_ms, |js, is_timed_out| -> Result<Option<JsFilterOutput>, String> {
         let g = js.globals();
@@ -172,8 +176,13 @@ pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, ti
         let commands_json: Vec<Value> = heads.iter().map(|h| json!({ "program": h.program, "raw": h.raw_program, "args": h.args })).collect();
         g.set("__lsh_ctx_json", json!({ "cmd": input.cmd, "commands": commands_json, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
 
+        let match_guard = if forced {
+            "if(typeof filter!=='function')return null;"
+        } else {
+            "if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;"
+        };
         let runner = format!(
-            "(function(){{\n{source}\nconst __ctx=JSON.parse(__lsh_ctx_json);if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
+            "(function(){{\n{source}\nconst __ctx=JSON.parse(__lsh_ctx_json);{match_guard}const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
         );
         let val: JsValue = js.eval(runner.as_bytes()).map_err(|e| {
             if is_timed_out() { format!("filter '{}' timed out after {}ms", name, timeout_ms) } else { format!("filter '{}' error: {}", name, e) }
@@ -433,6 +442,10 @@ fn extract_windowed(entries: &[(usize, String)], re: &Regex, before: usize, afte
 }
 
 fn eval_embedded_native(name: &str, input: &JsFilterInput) -> Option<JsFilterOutput> {
+    eval_embedded_native_inner(name, input, false)
+}
+
+fn eval_embedded_native_inner(name: &str, input: &JsFilterInput, forced: bool) -> Option<JsFilterOutput> {
     if name == "builtin.js" {
         if !input.builtin { return None; }
         let trunc = input.max_chars > 0 && input.combined.len() > input.max_chars && input.combined.chars().count() > input.max_chars;
@@ -441,8 +454,10 @@ fn eval_embedded_native(name: &str, input: &JsFilterInput) -> Option<JsFilterOut
     }
     if name == "default.js" { return Some(eval_native_default(input)); }
     if input.builtin { return None; }
-    let heads = extract_command_heads(&input.cmd);
-    if !matches_embedded_filter_cmd(name, &heads) { return None; }
+    if !forced {
+        let heads = extract_command_heads(&input.cmd);
+        if !matches_embedded_filter_cmd(name, &heads) { return None; }
+    }
     if name == "dotnet.js" { return eval_native_dotnet(input); }
 
     let rule = compiled_rules().iter().find(|r| r.spec.name == name)?;
@@ -548,7 +563,55 @@ fn eval_native_default(input: &JsFilterInput) -> JsFilterOutput {
     JsFilterOutput { filter_name: "default.js".into(), text, summary, truncated }
 }
 
+fn detect_script_filter_directive(cmd: &str, cwd: &Path) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?i)(?:^|[\s#;:]|\bREM\s)lsh-filter\s*:\s*([a-zA-Z0-9_.-]+)").unwrap());
+    let heads = extract_command_heads(cmd);
+    for h in &heads {
+        for raw_tok in std::iter::once(h.raw_program.as_str()).chain(h.args.iter().map(|s| s.as_str())) {
+            let tok = raw_tok.trim_matches(|c| c == '"' || c == '\'');
+            let lower = tok.to_ascii_lowercase();
+            if !(lower.ends_with(".ps1") || lower.ends_with(".sh") || lower.ends_with(".bash") || lower.ends_with(".bat") || lower.ends_with(".cmd")) {
+                continue;
+            }
+            let p = Path::new(tok);
+            let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+            let Ok(file) = fs::File::open(&full) else { continue };
+            let mut buf = Vec::with_capacity(512);
+            if std::io::Read::read_to_end(&mut std::io::Read::take(file, 512), &mut buf).is_err() { continue; }
+            let header = String::from_utf8_lossy(&buf);
+            let header = header.trim_start_matches('\u{FEFF}');
+            for line in header.lines().take(2) {
+                if let Some(cap) = re.captures(line) {
+                    return Some(cap[1].to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn run_js_filters(input: &JsFilterInput, cwd: &Path) -> Option<JsFilterOutput> {
+    if !input.builtin {
+        if let Some(directive) = detect_script_filter_directive(&input.cmd, cwd) {
+            if matches!(directive.as_str(), "none" | "raw" | "off") {
+                return None;
+            }
+            let target = if directive.ends_with(".js") { directive } else { format!("{}.js", directive) };
+            if has_custom_js_filters(cwd) {
+                for f in collect_js_filters(cwd) {
+                    if f.tier < 2 && f.name.eq_ignore_ascii_case(&target) {
+                        if let Ok(Some(res)) = eval_single_js_filter_inner(&f.name, &f.source, input, DEFAULT_JS_FILTER_TIMEOUT_MS, true) {
+                            return Some(res);
+                        }
+                    }
+                }
+            }
+            if let Some(res) = eval_embedded_native_inner(&target, input, true) {
+                return Some(res);
+            }
+        }
+    }
     if !has_custom_js_filters(cwd) {
         return EMBEDDED_JS_FILTERS.iter().find_map(|(name, _)| eval_embedded_native(name, input));
     }

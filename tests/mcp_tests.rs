@@ -152,7 +152,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     assert!(explore_tool["description"].as_str().unwrap().contains("action='map'"));
     let batch_tool = tools.iter().find(|t| t["name"] == "lsh_batch").unwrap();
     let script_desc = batch_tool["inputSchema"]["properties"]["script"]["description"].as_str().unwrap();
-    assert!(script_desc.contains("@cat path:1-120"));
+    assert!(script_desc.contains("@stat path"));
     assert!(script_desc.contains("@grep -C 0 pat path"));
     assert!(script_desc.contains("@map"));
 
@@ -1317,7 +1317,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     // 10. Single-source-of-truth: MCP instructions derive from AGENT_USAGE.md & tools/list derives from args.rs
     let info = runtime.server_info();
     let instr = info["instructions"].as_str().unwrap();
-    assert!(instr.contains("Batch 2+ read/check steps"));
+    assert!(instr.contains("parallel `lsh_explore`"));
     assert!(instr.contains("lsh_meta(action=\"feedback\""));
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
@@ -1621,6 +1621,7 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     .unwrap();
     assert_eq!(exp_res["result"]["isError"], json!(false));
     let exp_txt = exp_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(exp_txt.starts_with("@@ grep \"shared_sym\" src, tests, src @@\n"), "header should list paths, got:\n{}", exp_txt);
     assert!(exp_txt.contains("lib.rs"), "missing lib.rs:\n{}", exp_txt);
     assert!(exp_txt.contains("t.rs"), "missing t.rs:\n{}", exp_txt);
     assert_eq!(exp_txt.matches("pub fn shared_sym").count(), 1, "duplicate match:\n{}", exp_txt);

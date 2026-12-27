@@ -446,8 +446,8 @@ impl McpToolRuntime {
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
             }), &[], "Explore Workspace", true, false, true, false),
             tool_def("lsh_batch", &batch_desc, json!({
-                "script": { "type": "string", "description": "Multi-line @directive batch DSL (prefix built-ins with '@' e.g. '@map path', '@cat path:1-120', '@grep -C 0 pat path'; prefer '@map' for file structure/function line ranges; bare lines run in the system shell) or JSON step array" },
-                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings (e.g. ['@map src/lib.rs', '@cat src/lib.rs:1-120', '@grep -C 0 fn src/']; prefer '@map' for file structure/function line ranges)" },
+                "script": { "type": "string", "description": "Multi-line @directive batch DSL (prefix built-ins with '@' e.g. '@map path', '@grep -C 0 pat path', '@stat path'; prefer '@map' for file structure/function line ranges; bare lines run in the system shell) or JSON step array" },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings (e.g. ['@map src/lib.rs', '@grep -C 0 fn src/', '@stat Cargo.toml']; prefer '@map' for file structure/function line ranges)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "async": pf(CMD_BATCH.flags, "--async", None),
                 "full": pf(CMD_BATCH.flags, "--full", None),
@@ -607,6 +607,7 @@ impl McpToolRuntime {
         }
         ctx.resolve_cwd()?;
         let path = a.path.as_deref().unwrap_or(".");
+        let grep_paths: Vec<String> = a.paths.unwrap_or_default().into_iter().filter(|s| !s.trim().is_empty()).collect();
         let mut stat_op = "";
         let mut stat_files: Vec<String> = Vec::new();
         let text = match action.as_str() {
@@ -615,9 +616,8 @@ impl McpToolRuntime {
                 let pat = a.pattern.as_deref().unwrap_or("");
                 let (before, after) = (a.before_context.unwrap_or(0), a.after_context.unwrap_or(0));
                 let explicit_context = a.context.is_some() || a.before_context.is_some() || a.after_context.is_some();
-                let paths: Vec<String> = a.paths.unwrap_or_default().into_iter().filter(|s| !s.trim().is_empty()).collect();
                 let gopts = GrepOptions {
-                    pattern: pat.into(), path: path.into(), paths, glob: a.glob.unwrap_or_default(),
+                    pattern: pat.into(), path: path.into(), paths: grep_paths.clone(), glob: a.glob.unwrap_or_default(),
                     kind: a.kind.unwrap_or_else(|| "all".into()),
                     ignore_case: a.ignore_case, fixed: a.fixed,
                     context: GrepOptions::resolve_context(a.context, before, after),
@@ -657,12 +657,20 @@ impl McpToolRuntime {
             other => return Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported explore action '{}'", other))),
         };
         let cwd_str = ctx.effective_cwd().display().to_string();
-        let cmd_label = format!("{} {}", action, path);
+        let target_disp = if action == "grep" && !grep_paths.is_empty() {
+            grep_paths.iter().map(|p| format_mcp_target(a.cwd.as_deref(), p)).collect::<Vec<_>>().join(", ")
+        } else {
+            format_mcp_target(a.cwd.as_deref(), path)
+        };
+        let cmd_label = if action == "grep" && !grep_paths.is_empty() {
+            format!("{} {}", action, grep_paths.join(" "))
+        } else {
+            format!("{} {}", action, path)
+        };
         let res = process_output(OutputRequest { command: &cmd_label, stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: stat_op.is_empty() });
         if !stat_op.is_empty() {
             record_stat_full(&cmd_label, res.raw_bytes, res.text.len(), &res.filter_name, 0, "mcp", 0, stat_op, stat_files);
         }
-        let target_disp = format_mcp_target(a.cwd.as_deref(), path);
         let header = if action == "grep" {
             format!("@@ grep {:?} {} @@\n", a.pattern.as_deref().unwrap_or(""), target_disp)
         } else {

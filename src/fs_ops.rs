@@ -532,12 +532,12 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
 
     let (mut text, mut results, mut matched_files_set, mut truncated) = (String::new(), Vec::new(), HashSet::new(), false);
     let mut matched_files: Vec<MatchedGrepFile> = Vec::new();
+    let dedup_files = roots.len() > 1;
     let mut seen_files = HashSet::new();
 
     let mut scan_file = |file: &Path, is_symlink: bool| -> bool {
         if !entry_within_sandbox(canon_sb.as_deref(), file, is_symlink) { return false; }
-        let file_key = resolve_real_path(file);
-        if !seen_files.insert(file_key) { return false; }
+        if dedup_files && !seen_files.insert(resolve_real_path(file)) { return false; }
         let rel = rel_display(&base_cwd, file);
         if let Some(g) = &compiled_glob {
             let fname = file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();

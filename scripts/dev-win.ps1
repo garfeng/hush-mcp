@@ -1,3 +1,4 @@
+# lsh-filter: cargo
 <#
 .SYNOPSIS
   Fast local Windows-only build script for lsh (builds x86_64-pc-windows-gnu stdio + http).

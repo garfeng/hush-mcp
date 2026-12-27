@@ -2748,3 +2748,53 @@ fn test_unified_line_diff_large_span_patience_anchoring() {
     let summary = format_edit_compact_summary("big.rs", &json!({ "changed": true, "diff": diff }));
     assert_eq!(summary, "OK big.rs (+2 -2 @ L10,L800)\n");
 }
+
+#[test]
+fn test_script_header_lsh_filter_directive_cargo_and_none() {
+    let dir = temp_dir("script_filter_directive");
+    fs::write(dir.join("build.ps1"), "# lsh-filter: cargo\nWrite-Host 'hi'\n").unwrap();
+    fs::write(dir.join("calc.ps1"), "# lsh-filter: none\nWrite-Host 42\n").unwrap();
+    fs::write(dir.join("build.sh"), "#!/usr/bin/env bash\n# lsh-filter: cargo\ncargo test\n").unwrap();
+
+    let raw_cargo = [
+        "   Compiling lsh v2.0.58",
+        "running 3 tests",
+        "test a ... ok",
+        "test b ... ok",
+        "test c ... ok",
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+        r#"{"timestamp":"2026-12-27T00:00:00Z","event":"mcp_tool_denied_or_error"}"#,
+    ]
+    .join("\n");
+
+    // 1. .ps1 with `# lsh-filter: cargo` on line 1 routes to cargo.js
+    let inp_ps1 = JsFilterInput {
+        cmd: "pwsh -NoProfile -File build.ps1".into(),
+        stdout: raw_cargo.clone(),
+        stderr: String::new(),
+        lines: raw_cargo.lines().map(str::to_string).collect(),
+        combined: raw_cargo.clone(),
+        cwd: dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 50,
+        builtin: false,
+        max_chars: 16384,
+    };
+    let out_ps1 = run_js_filters(&inp_ps1, &dir).expect("should match cargo.js");
+    assert_eq!(out_ps1.filter_name, "cargo.js");
+    assert!(out_ps1.text.contains("test result: ok. 3 passed"), "got:\n{}", out_ps1.text);
+    assert!(!out_ps1.text.contains("mcp_tool_denied_or_error"), "got:\n{}", out_ps1.text);
+
+    // 2. .sh with `# lsh-filter: cargo` on line 2 (after shebang) routes to cargo.js
+    let mut inp_sh = inp_ps1.clone();
+    inp_sh.cmd = "bash build.sh".into();
+    let out_sh = run_js_filters(&inp_sh, &dir).expect("should match cargo.js for .sh");
+    assert_eq!(out_sh.filter_name, "cargo.js");
+
+    // 3. .ps1 with `# lsh-filter: none` bypasses all filters (returns None)
+    let mut inp_none = inp_ps1;
+    inp_none.cmd = "pwsh -File calc.ps1".into();
+    assert!(run_js_filters(&inp_none, &dir).is_none(), "lsh-filter: none must bypass filtering");
+
+    let _ = fs::remove_dir_all(&dir);
+}
