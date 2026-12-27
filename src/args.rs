@@ -301,7 +301,7 @@ pub const GLOBAL_FLAGS: &[FlagDef] = &[
     sw!(&["--from-json"], "Read structured JSON invocation {\"argv\":[...],\"stdin\"?:...} from stdin").surface(SurfaceMode::Shell),
     vl!(&["--shell"], "<name>", Some("auto"), "Shell (auto|pwsh|powershell|cmd|bash|sh)"),
     vl!(&["--env"], "<KEY=VAL>", None, "Extra environment variable").surface(SurfaceMode::Shell),
-    vl!(&["--timeout"], "<sec>", None, "Command timeout in seconds", &["--job-timeout", "--timeout-sec"]),
+    vl!(&["--timeout-sec"], "<sec>", None, "Command timeout in seconds", &["--timeout", "--job-timeout"]),
     vl!(&["--history-dir"], "<dir>", None, "Override offline history directory").surface(SurfaceMode::Shell),
     vl!(&["--tail"], "<N>", None, "First-call tail N lines view"),
     vl!(&["--head"], "<N>", None, "First-call head N lines view"),
@@ -340,7 +340,7 @@ cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy que
     flags: &[
         vl!(&["--name"], "<PAT>", None, "Glob or case-insensitive substring pattern", &["-name"]),
         vl!(&["-q", "--fuzzy"], "<QUERY>", None, "Fuzzy filename query"),
-        vl!(&["-t", "--type"], "<f|d>", None, "Filter by type: file (f) or dir (d)", &["-type"]),
+        vl!(&["-t", "--type"], "<file|dir>", None, "Filter by type: file (f) or dir (d)", &["-type"]),
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max depth (default 20, hard cap 64)", &["-maxdepth", "--max-depth"]),
         vl!(&["-n", "--limit"], "<N>", Some("200"), "Max matches"),
     ],
@@ -348,11 +348,11 @@ cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy que
 
 cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "lsh grep [flags] <pattern> [path...]",
     flags: &[
-        sw!(&["-i", "--ignore-case"], "Case-insensitive search"), sw!(&["-F", "--fixed-strings"], "Literal substring search (disable regex)"),
+        sw!(&["-i", "--ignore-case"], "Case-insensitive search"), sw!(&["-F", "--literal"], "Literal substring search (disable regex)", &["--fixed-strings"]),
         sw!(&["-l", "--files-with-matches"], "Print matching file paths only"), sw!(&["-c", "--count"], "Print match count per matching file"),
         sw!(&["-n", "--line-number"], "Include line numbers (always enabled)").surface(SurfaceMode::Shell),
         vl!(&["-g", "--glob"], "<PAT>", None, "Filter files by glob (e.g. \"*.rs\")"),
-        vl!(&["--kind"], "<KIND>", Some("all"), "Symbol kind filter: all|def|ref or language kind/alias (e.g. fn, struct, class, ns, method; omit -C to enable)"),
+        vl!(&["-k", "--symbol-kind"], "<KIND>", Some("all"), "Symbol kind filter: all|def|ref or language kind/alias (e.g. fn, struct, class, ns, method; omit -C to enable)", &["--kind"]),
         vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines before & after match"),
         vl!(&["-A", "--after-context"], "<N>", Some("0"), "Context lines after match"),
         vl!(&["-B", "--before-context"], "<N>", Some("0"), "Context lines before match"),
@@ -360,12 +360,12 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)", &["--max-depth"]),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern").surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh grep \"fn main\" src tests", "lsh grep --kind fn compute src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
+    examples: &["lsh grep \"fn main\" src tests", "lsh grep --symbol-kind fn compute src", "lsh grep -i -C 0 TODO .", "lsh grep -g \"*.rs\" -A 3 \"pub struct\" src"],
     notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
 
 cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "lsh cat [options] <file[:start-end]> [...]",
     flags: &[
-        vl!(&["-s", "--start"], "<N>", None, "1-based start line", &["--start-line"]), vl!(&["-e", "--end"], "<N>", None, "1-based inclusive end line", &["--end-line"]),
+        vl!(&["-s", "--start-line"], "<N>", None, "1-based start line", &["--start"]), vl!(&["-e", "--end-line"], "<N>", None, "1-based inclusive end line", &["--end"]),
         sw!(&["-n", "--line-numbers"], "Prefix each line with line numbers", &["--line-number"]),
         sw!(&["--plain"], "Omit per-line numbers (default)", &["--no-line-numbers"]).surface(SurfaceMode::Shell),
     ],
@@ -397,8 +397,8 @@ cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line rang
         vl!(&["--new-text"], "<TEXT>", None, "Replacement text (replace mode)", &["--new", "--new-str", "--new-string"]),
         sw!(&["--all", "--replace-all"], "Replace all occurrences (replace mode)"),
         vl!(&["--edits"], "<ARRAY>", None, "Atomic batch of string replacements [{old_text, new_text, replace_all?}] (applied sequentially in memory; all must match before writing)").surface(SurfaceMode::Mcp),
-        vl!(&["--start"], "<N>", None, "1-based start line (lines mode)", &["--start-line"]),
-        vl!(&["--end"], "<N>", None, "1-based inclusive end line (lines mode)", &["--end-line"]),
+        vl!(&["--start-line"], "<N>", None, "1-based start line (lines mode)", &["--start"]),
+        vl!(&["--end-line"], "<N>", None, "1-based inclusive end line (lines mode)", &["--end"]),
         vl!(&["--content"], "<TEXT>", None, "Replacement lines (lines mode)", &["--text"]),
         vl!(&["--sha256"], "<HASH>", None, "Optimistic lock against current file sha256"),
         sw!(&["--dry-run"], "Preview diff only"),
@@ -408,7 +408,7 @@ cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line rang
         sw!(&["--backup"], "Save a `.bak` copy before writing"),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in --old-text/--new-text/--content").surface(SurfaceMode::Shell),
     ],
-    examples: &["lsh edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "lsh edit --mode lines --start 10 --end 12 --content \"let x = 1;\" src/main.rs", "lsh --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
+    examples: &["lsh edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "lsh edit --mode lines --start-line 10 --end-line 12 --content \"let x = 1;\" src/main.rs", "lsh --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
     notes: "Supports UTF-8 text files; use --unescape or `lsh --from-json` for Unicode escapes & multi-line edits.");
 
 cmd!(CMD_RM, "rm", "Edit", "Delete files, directories, or symlinks safely", "lsh rm <path> [path...]", flags: &[], examples: &["lsh rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore);
@@ -416,15 +416,15 @@ cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "lsh cp <src>
 cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "lsh mv <src> <dst>", flags: &[], examples: &["lsh mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "lsh mkdir <path> [path...]", flags: &[], examples: &["lsh mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore);
 
-cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --async)", "lsh batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
+cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --parallel)", "lsh batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
     flags: &[
         sw!(&["--full"], "Bypass per-step JS filters and 16K cap"),
         vl!(&["--max-chars"], "<N>", None, "Override per-step inline character budget"),
         sw!(&["--json"], "Emit structured JSON step results").surface(SurfaceMode::Shell),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in batch steps").surface(SurfaceMode::Shell),
-        sw!(&["--async"], "Run steps concurrently", &["--parallel"]),
+        sw!(&["--parallel"], "Run steps concurrently", &["--async"]),
     ],
-    examples: &["lsh batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "lsh batch --async \"@run cargo fmt --check\" \"@run cargo test\""],
+    examples: &["lsh batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "lsh batch --parallel \"@run cargo fmt --check\" \"@run cargo test\""],
     notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run.");
 
 cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "lsh [global-options] run <command...>\n  lsh [global-options] <any-shell-command...>",
@@ -436,11 +436,10 @@ cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS f
 
 cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by history_id", "lsh history <list|tail|head|grep|cat|full> [options] [history_id]",
     flags: &[
-        vl!(&["-n", "--lines", "--limit"], "<N>", None, "Line count (tail/head default 80) or list limit (20)"),
-        vl!(&["-s", "--start"], "<N>", Some("1"), "1-based start line (cat)"), vl!(&["-e", "--end"], "<N>", None, "1-based inclusive end line (cat)"),
-        vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines (grep)"), vl!(&["-m"], "<N>", Some("100"), "Max matches (grep)"),
-        sw!(&["-i", "--ignore-case"], "Case-insensitive search (grep)"), sw!(&["-F", "--fixed-strings"], "Literal search (grep)"),
-        sw!(&["-E", "--regex"], "Regex search (grep)"),
+        vl!(&["-n", "--lines"], "<N>", None, "Line count (tail/head default 80)"),
+        vl!(&["-s", "--start-line"], "<N>", Some("1"), "1-based start line (cat)", &["--start"]), vl!(&["-e", "--end-line"], "<N>", None, "1-based inclusive end line (cat)", &["--end"]),
+        vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines (grep)"), vl!(&["-m", "--limit"], "<N>", Some("100"), "Max matches (grep) or list limit (list, default 20)"),
+        sw!(&["-i", "--ignore-case"], "Case-insensitive search (grep)"), sw!(&["-F", "--literal"], "Literal substring search (disable regex) (grep)", &["--fixed-strings"]),
         sw!(&["--line-numbers"], "Prefix each line with line numbers (tail/head/cat/full)").surface(SurfaceMode::Shell),
         sw!(&["--full"], "Verbatim output without chunk headers (full)").surface(SurfaceMode::Shell),
     ],

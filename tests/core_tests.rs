@@ -1594,7 +1594,7 @@ function filter(ctx) {
         None,
     )
     .unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 7);
 
     // 5. Depth bounds for grep & find (default cap + explicit depth + hard clamp at 64)
     let deep = dir.join("d1/d2/d3/d4");
@@ -2842,8 +2842,8 @@ fn test_grep_compact_multi_match_threshold_and_kind_tip() {
         out_all
     );
     assert!(
-        out_all.contains("[tip: narrow matches with kind='def'|'ref'|'fn'|'struct'|'class'|'ns']"),
-        "missing kind tip when kind omitted:\n{}",
+        out_all.contains("[tip: narrow matches with symbol_kind='def'|'ref'|'fn'|'struct'|'class'|'ns']"),
+        "missing symbol_kind tip when symbol_kind omitted:\n{}",
         out_all
     );
 
@@ -2854,7 +2854,7 @@ fn test_grep_compact_multi_match_threshold_and_kind_tip() {
     let (out_ref, _) = grep_search(&ctx, &g_ref).unwrap();
     assert!(out_ref.contains("@@ a_use1.rs (1 match, first: L2) @@"), "got:\n{}", out_ref);
     assert!(!out_ref.contains("z_def.rs"), "kind=ref should exclude def:\n{}", out_ref);
-    assert!(!out_ref.contains("narrow matches with kind="), "must not show kind tip when kind was specified:\n{}", out_ref);
+    assert!(!out_ref.contains("narrow matches with symbol_kind="), "must not show symbol_kind tip when symbol_kind was specified:\n{}", out_ref);
 
     // 3. Explicit kind='def' -> 1 match (<= 2) -> expanded full function body, no [fn] tag, no kind tip
     let mut g_def = GrepOptions::default();
@@ -2864,7 +2864,7 @@ fn test_grep_compact_multi_match_threshold_and_kind_tip() {
     assert!(out_def.contains("@@ z_def.rs:1-4 / 4 (match: L1) @@"), "got:\n{}", out_def);
     assert!(out_def.contains("let y = x + 1;"), "single def should expand:\n{}", out_def);
     assert!(!out_def.contains("[fn]"), "must not include [fn] tag:\n{}", out_def);
-    assert!(!out_def.contains("narrow matches with kind="), "must not show kind tip:\n{}", out_def);
+    assert!(!out_def.contains("narrow matches with symbol_kind="), "must not show symbol_kind tip:\n{}", out_def);
 
     let _ = fs::remove_dir_all(&dir);
 }

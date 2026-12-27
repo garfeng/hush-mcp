@@ -380,7 +380,7 @@ fn cmd_grep(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     let paths: Vec<String> = if pos.len() > 1 { pos[1..].to_vec() } else { Vec::new() };
     let gopts = GrepOptions {
         pattern, path: pos.get(1).cloned().unwrap_or_else(|| ".".into()), paths, glob: p.str_or("-g", "").into(),
-        kind: p.str_or("--kind", "all").into(),
+        kind: p.str_or("--symbol-kind", "all").into(),
         ignore_case: p.has("-i"), fixed: p.has("-F"), files_only: p.has("-l"), count_only: p.has("-c"),
         context: GrepOptions::resolve_context(explicit_c, before, after), before_context: before, after_context: after,
         explicit_context,
@@ -463,7 +463,7 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     let dec = |s: &str| if local_unesc { args::unescape_unicode(s) } else { s.to_string() };
     let val = match p.str_or("--mode", "replace").to_ascii_lowercase().as_str() {
         "replace" => edit_file_replace(ctx, &pos[0], &dec(p.str_or("--old-text", "")), &dec(p.str_or("--new-text", "")), p.has("--all"), sha, dry_run, backup)?,
-        "lines" => edit_file_lines(ctx, &pos[0], p.num_or("--start", 0)?, p.num_or("--end", 0)?, &dec(p.str_or("--content", "")), sha, dry_run, backup)?,
+        "lines" => edit_file_lines(ctx, &pos[0], p.num_or("--start-line", 0)?, p.num_or("--end-line", 0)?, &dec(p.str_or("--content", "")), sha, dry_run, backup)?,
         _ => return Err(ApiError::usage("edit --mode must be replace or lines")),
     };
     let diff_len = val["diff"].as_str().map(|s| s.len()).unwrap_or(0);
@@ -511,7 +511,7 @@ fn cmd_batch(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
     } else {
         return Err(ApiError::usage("batch requires step arguments or piped stdin"));
     };
-    let (t, v, ok) = execute_batch_opts(&lc, &input, p.has("--async"), None)?;
+    let (t, v, ok) = execute_batch_opts(&lc, &input, p.has("--parallel"), None)?;
     emit_text_or_json(&lc, &t, &v)?;
     Ok(if ok { 0 } else { 1 })
 }

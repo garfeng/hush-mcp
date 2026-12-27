@@ -9,7 +9,7 @@ CLI one-liners: `claude mcp add lsh -- lsh mcp` | `codex mcp add lsh -- lsh mcp`
 
 2. Add these rules to your Agent:
 - Prefer `lsh` MCP tools for workspace exploration, shell commands, and file edits.
-- Use parallel `lsh_explore` calls for multi-file `cat`/large reads (independent budgets); batch 2+ small read/check steps into `lsh_batch`; use `lsh_edit` for single-file edits.
+- Use `lsh_grep` for content search (`paths`, `symbol_kind`), parallel `lsh_explore` calls for multi-file `cat`/large reads (independent budgets), `lsh_batch` for 2+ small read/check steps, and `lsh_edit` for single-file edits.
 - Output is automatically filtered and bounded; inspect archived logs via `lsh_meta(action="history", history_id="...")`, or pass `full: true` to bypass filtering.
 - Record tool friction or bugs via `lsh_meta(action="feedback", message="<note>")`.
 

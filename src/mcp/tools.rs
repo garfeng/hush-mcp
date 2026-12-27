@@ -66,35 +66,54 @@ struct ExploreArgs {
     action: Option<String>,
     #[serde(alias = "file_path", alias = "file", alias = "dir")]
     path: Option<String>,
-    paths: Option<Vec<String>>,
     cwd: Option<String>,
-    pattern: Option<String>,
-    query: Option<String>,
-    glob: Option<String>,
-    kind: Option<String>,
+    #[serde(alias = "pattern")]
+    name: Option<String>,
+    #[serde(alias = "query")]
+    fuzzy: Option<String>,
+    #[serde(rename = "type", alias = "entry_type", alias = "kind")]
+    entry_type: Option<String>,
     #[serde(alias = "max_depth")]
     depth: Option<usize>,
-    max_entries: Option<usize>,
     limit: Option<usize>,
     include_map: Option<bool>,
     show_hidden: bool,
     dirs_only: bool,
-    ignore_case: bool,
-    fixed: bool,
-    files_only: bool,
-    count_only: bool,
-    context: Option<usize>,
-    before_context: Option<usize>,
-    after_context: Option<usize>,
-    #[serde(alias = "start_line")]
-    start: Option<usize>,
-    #[serde(alias = "end_line")]
-    end: Option<usize>,
+    #[serde(alias = "start")]
+    start_line: Option<usize>,
+    #[serde(alias = "end")]
+    end_line: Option<usize>,
     #[serde(alias = "n", alias = "count")]
     lines: Option<usize>,
     line_numbers: bool,
     max_files: Option<usize>,
     max_symbols: Option<usize>,
+    full: bool,
+    max_chars: usize,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct GrepArgs {
+    pattern: String,
+    paths: Option<Vec<String>>,
+    #[serde(alias = "file_path", alias = "file", alias = "dir")]
+    path: Option<String>,
+    cwd: Option<String>,
+    glob: Option<String>,
+    #[serde(alias = "kind")]
+    symbol_kind: Option<String>,
+    ignore_case: bool,
+    #[serde(alias = "fixed", alias = "fixed_strings")]
+    literal: bool,
+    files_only: bool,
+    count_only: bool,
+    context: Option<usize>,
+    before_context: Option<usize>,
+    after_context: Option<usize>,
+    #[serde(alias = "max_depth")]
+    depth: Option<usize>,
+    limit: Option<usize>,
     full: bool,
     max_chars: usize,
 }
@@ -113,12 +132,13 @@ struct MetaArgs {
     history_id: Option<String>,
     pattern: Option<String>,
     lines: Option<u64>,
-    #[serde(alias = "start_line")]
-    start: Option<u64>,
-    #[serde(alias = "end_line")]
-    end: Option<u64>,
+    #[serde(alias = "start")]
+    start_line: Option<u64>,
+    #[serde(alias = "end")]
+    end_line: Option<u64>,
     ignore_case: bool,
-    is_regex: bool,
+    #[serde(alias = "fixed", alias = "fixed_strings")]
+    literal: bool,
     context: Option<u64>,
     limit: Option<u64>,
     job_id: Option<String>,
@@ -128,19 +148,11 @@ struct MetaArgs {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct HistoryArgs {
-    action: Option<String>, history_id: Option<String>, pattern: Option<String>,
-    lines: Option<u64>, start: Option<u64>, end: Option<u64>,
-    ignore_case: bool, is_regex: bool, context: Option<u64>, limit: Option<u64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
 struct BatchArgs {
     cwd: Option<String>,
     full: bool,
     max_chars: usize,
-    #[serde(rename = "async", alias = "parallel")]
+    #[serde(alias = "async")]
     parallel: bool,
 }
 
@@ -150,8 +162,8 @@ struct RunArgs {
     #[serde(alias = "cmd")]
     command: String,
     cwd: Option<String>, shell: Option<String>,
-    #[serde(alias = "timeout_sec", alias = "job_timeout")]
-    timeout: Option<i64>,
+    #[serde(alias = "timeout", alias = "job_timeout")]
+    timeout_sec: Option<i64>,
     background: bool,
     wait_sec: Option<u64>,
     full: bool, max_chars: usize, tail: Option<usize>, head: Option<usize>, grep: Option<String>,
@@ -195,10 +207,10 @@ struct EditArgs {
     #[serde(alias = "all")]
     replace_all: bool,
     edits: Option<Vec<EditItem>>,
-    #[serde(alias = "start_line")]
-    start: Option<usize>,
-    #[serde(alias = "end_line")]
-    end: Option<usize>,
+    #[serde(alias = "start")]
+    start_line: Option<usize>,
+    #[serde(alias = "end")]
+    end_line: Option<usize>,
     #[serde(alias = "text")]
     content: Option<String>,
     eol: Option<String>,
@@ -344,7 +356,7 @@ impl McpToolRuntime {
 
     pub fn required_scope_for_call(&self, tool_name: &str, args: &Value) -> &'static str {
         match tool_name {
-            "lsh_write" | "lsh_edit" | "lsh_fs" => SCOPE_WRITE,
+            "lsh_edit" | "lsh_fs" => SCOPE_WRITE,
             "lsh_run" => SCOPE_EXEC,
             "lsh_batch" => {
                 if let Some(script) = extract_batch_script(args) {
@@ -389,8 +401,12 @@ impl McpToolRuntime {
         let root_str = self.workspace_root.display().to_string();
         let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use parallel lsh_explore calls for multi-file cat/large reads so each gets an independent budget; use lsh_batch for 2+ small read/check steps; prefer action='map' for symbol/function line ranges; use kind='def'|'ref'|'fn'|'class'|'ns' in grep to filter definitions vs references). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
+            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use parallel lsh_explore calls for multi-file cat/large reads so each gets an independent budget; use lsh_batch for 2+ small read/check steps; prefer action='map' for symbol/function line ranges; use lsh_grep for content search). Default 'ctx': {}; also find, cat, head, tail, ls, tree, map, stat.",
             root_str, CMD_CTX.summary
+        );
+        let grep_desc = format!(
+            "{} (MCP root: {}; pass 'cwd' for subprojects; use symbol_kind='def'|'ref'|'fn'|'struct'|'class'|'ns' to filter definitions vs references; >2 matches auto-compact by file).",
+            CMD_GREP.summary, root_str
         );
         let batch_ops = if executable {
             "@ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run"
@@ -414,35 +430,21 @@ impl McpToolRuntime {
             "Preferred for 2+ small read/check steps or serial shell steps: {} ({}; {}; MCP root: {}; pass 'cwd' for subprojects).",
             CMD_BATCH.summary, batch_ops, budget_note, root_str
         );
-        let kind_desc = format!(
-            "{}; {}",
-            pf(CMD_FIND.flags, "--type", Some("find"))["description"].as_str().unwrap_or(""),
-            pf(CMD_GREP.flags, "--kind", Some("grep"))["description"].as_str().unwrap_or("")
-        );
         let mut tools = vec![
             tool_def("lsh_explore", &explore_desc, json!({
-                "action": { "type": "string", "enum": ["ctx", "grep", "find", "cat", "head", "tail", "ls", "tree", "map", "stat"], "description": "Explore action (default 'ctx')" },
+                "action": { "type": "string", "enum": ["ctx", "find", "cat", "head", "tail", "ls", "tree", "map", "stat"], "description": "Explore action (default 'ctx')" },
                 "path": { "type": "string", "description": "File or directory path within workspace root (default '.')" },
-                "paths": { "type": "array", "items": { "type": "string" }, "description": "Multiple file or directory paths to search (overrides 'path' when non-empty) [grep]" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "pattern": { "type": "string", "description": "Search regex/literal (grep) or filename glob/substring (find)" },
-                "query": pf(CMD_FIND.flags, "--fuzzy", Some("find")),
-                "glob": pf(CMD_GREP.flags, "--glob", Some("grep")),
-                "kind": { "type": "string", "description": &kind_desc },
-                "depth": pf(CMD_GREP.flags, "--depth", Some("ctx/tree/ls/find/grep")),
-                "limit": pf(CMD_GREP.flags, "--limit", Some("grep/find/tree/ls/ctx")),
+                "name": pf(CMD_FIND.flags, "--name", Some("find")),
+                "fuzzy": pf(CMD_FIND.flags, "--fuzzy", Some("find")),
+                "type": pf(CMD_FIND.flags, "--type", Some("find")),
+                "depth": pf(CMD_FIND.flags, "--depth", Some("ctx/tree/ls/find")),
+                "limit": pf(CMD_FIND.flags, "--limit", Some("find/tree/ls/ctx")),
                 "include_map": { "type": "boolean", "description": "Include code symbol skeleton map in ctx (default true)" },
                 "show_hidden": pf(CMD_TREE.flags, "--all", Some("tree/ls")),
                 "dirs_only": pf(CMD_TREE.flags, "--dirs-only", Some("tree")),
-                "ignore_case": pf(CMD_GREP.flags, "--ignore-case", Some("grep")),
-                "fixed": pf(CMD_GREP.flags, "--fixed-strings", Some("grep")),
-                "files_only": pf(CMD_GREP.flags, "--files-with-matches", Some("grep")),
-                "count_only": pf(CMD_GREP.flags, "--count", Some("grep")),
-                "context": pf(CMD_GREP.flags, "--context", Some("grep")),
-                "before_context": pf(CMD_GREP.flags, "--before-context", Some("grep")),
-                "after_context": pf(CMD_GREP.flags, "--after-context", Some("grep")),
-                "start": pf(CMD_CAT.flags, "--start", Some("cat")),
-                "end": pf(CMD_CAT.flags, "--end", Some("cat")),
+                "start_line": pf(CMD_CAT.flags, "--start-line", Some("cat")),
+                "end_line": pf(CMD_CAT.flags, "--end-line", Some("cat")),
                 "lines": pf(CMD_HEAD.flags, "--lines", Some("head/tail")),
                 "line_numbers": pf(CMD_CAT.flags, "--line-numbers", Some("cat/head/tail")),
                 "max_files": pf(CMD_MAP.flags, "--max-files", Some("map")),
@@ -450,14 +452,31 @@ impl McpToolRuntime {
                 "full": pf(GLOBAL_FLAGS, "--full", None),
                 "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
             }), &[], "Explore Workspace", true, false, true, false),
-            tool_def("lsh_batch", &batch_desc, json!({
-                "script": { "type": "string", "description": "Multi-line @directive batch DSL (prefix built-ins with '@' e.g. '@map path', '@grep -C 0 pat path', '@stat path'; prefer '@map' for file structure/function line ranges; bare lines run in the system shell) or JSON step array" },
-                "steps": { "type": "array", "items": { "type": "string" }, "description": "Alias for script: array of @directive strings (e.g. ['@map src/lib.rs', '@grep -C 0 fn src/', '@stat Cargo.toml']; prefer '@map' for file structure/function line ranges)" },
+            tool_def("lsh_grep", &grep_desc, json!({
+                "pattern": { "type": "string", "description": "ERE regex or literal search pattern (use literal=true to disable regex)" },
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "File or directory paths to search within workspace root (default ['.'])" },
                 "cwd": { "type": "string", "description": &cwd_desc },
-                "async": pf(CMD_BATCH.flags, "--async", None),
+                "glob": pf(CMD_GREP.flags, "--glob", None),
+                "symbol_kind": pf(CMD_GREP.flags, "--symbol-kind", None),
+                "ignore_case": pf(CMD_GREP.flags, "--ignore-case", None),
+                "literal": pf(CMD_GREP.flags, "--literal", None),
+                "files_only": pf(CMD_GREP.flags, "--files-with-matches", None),
+                "count_only": pf(CMD_GREP.flags, "--count", None),
+                "context": pf(CMD_GREP.flags, "--context", None),
+                "before_context": pf(CMD_GREP.flags, "--before-context", None),
+                "after_context": pf(CMD_GREP.flags, "--after-context", None),
+                "depth": pf(CMD_GREP.flags, "--depth", None),
+                "limit": pf(CMD_GREP.flags, "--limit", None),
+                "full": pf(GLOBAL_FLAGS, "--full", None),
+                "max_chars": pf(GLOBAL_FLAGS, "--max-chars", None)
+            }), &["pattern"], "Search File Contents", true, false, true, false),
+            tool_def("lsh_batch", &batch_desc, json!({
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Array of @directive strings (e.g. ['@map src/lib.rs', '@grep -C 0 fn src/', '@stat Cargo.toml']; prefer '@map' for file structure/function line ranges; bare lines run in system shell)" },
+                "cwd": { "type": "string", "description": &cwd_desc },
+                "parallel": pf(CMD_BATCH.flags, "--parallel", None),
                 "full": pf(CMD_BATCH.flags, "--full", None),
                 "max_chars": pf(CMD_BATCH.flags, "--max-chars", None)
-            }), &[], "Run Batch DSL", !executable, executable, false, executable),
+            }), &["steps"], "Run Batch DSL", !executable, executable, false, executable),
             tool_def("lsh_meta", "Inspect lsh status, set session cwd ('cd'), manage background jobs ('jobs'), view stats/archived history, or record feedback.", json!({
                 "action": { "type": "string", "enum": ["status", "cd", "jobs", "stats", "history", "feedback"], "description": "Meta action (default 'status'; use 'cd' for session cwd, 'jobs' for background jobs)" },
                 "cwd": { "type": "string", "description": &cwd_desc },
@@ -468,21 +487,21 @@ impl McpToolRuntime {
                 "message": { "type": "string", "description": CMD_FEEDBACK.summary },
                 "history_action": { "type": "string", "enum": ["tail", "head", "grep", "cat", "full", "list"], "description": "History view action (when action='history', default 'list')" },
                 "history_id": { "type": "string", "description": "22-char base62 history ID" },
-                "pattern": { "type": "string", "description": "Search pattern for history grep" },
+                "pattern": { "type": "string", "description": "ERE regex or literal search pattern for history grep" },
                 "lines": pf(CMD_HISTORY.flags, "--lines", Some("history")),
-                "start": pf(CMD_HISTORY.flags, "--start", Some("history")),
-                "end": pf(CMD_HISTORY.flags, "--end", Some("history")),
+                "start_line": pf(CMD_HISTORY.flags, "--start-line", Some("history")),
+                "end_line": pf(CMD_HISTORY.flags, "--end-line", Some("history")),
                 "ignore_case": pf(CMD_HISTORY.flags, "--ignore-case", Some("history")),
-                "is_regex": pf(CMD_HISTORY.flags, "--regex", Some("history")),
+                "literal": pf(CMD_HISTORY.flags, "--literal", Some("history")),
                 "context": pf(CMD_HISTORY.flags, "--context", Some("history")),
-                "limit": pf(CMD_HISTORY.flags, "-m", Some("history"))
+                "limit": pf(CMD_HISTORY.flags, "--limit", Some("history"))
             }), &[], "Meta & History Info", true, false, true, false),
         ];
         if writable {
             let edit_desc = format!("{} Or create/overwrite via mode='write' (mode auto-inferred from args).", CMD_EDIT.summary);
             tools.push(tool_def("lsh_edit", &edit_desc, json!({
                 "path": { "type": "string", "description": "Target file path within workspace root" },
-                "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old_text/edits->replace, start->lines, content->write)" },
+                "mode": { "type": "string", "enum": ["replace", "lines", "write"], "description": "Edit mode (auto-inferred: old_text/edits->replace, start_line->lines, content->write)" },
                 "old_text": pf(CMD_EDIT.flags, "--old-text", None),
                 "new_text": pf(CMD_EDIT.flags, "--new-text", None),
                 "replace_all": pf(CMD_EDIT.flags, "--replace-all", None),
@@ -495,8 +514,8 @@ impl McpToolRuntime {
                     },
                     "required": ["old_text", "new_text"]
                 })),
-                "start": pf(CMD_EDIT.flags, "--start", None),
-                "end": pf(CMD_EDIT.flags, "--end", None),
+                "start_line": pf(CMD_EDIT.flags, "--start-line", None),
+                "end_line": pf(CMD_EDIT.flags, "--end-line", None),
                 "content": pf(CMD_EDIT.flags, "--content", Some("write/lines")),
                 "eol": pf(CMD_WRITE.flags, "--eol", Some("write")),
                 "cwd": { "type": "string", "description": &cwd_desc },
@@ -507,8 +526,7 @@ impl McpToolRuntime {
             }), &["path"], "Edit or Write Single File", false, true, false, false));
             tools.push(tool_def("lsh_fs", "Manage files and directories inside the workspace sandbox: mkdir, cp, mv, rm.", json!({
                 "action": { "type": "string", "enum": ["mkdir", "cp", "mv", "rm"], "description": "Filesystem action" },
-                "path": { "type": "string", "description": "Target path (mkdir/rm)" },
-                "paths": { "type": "array", "items": { "type": "string" }, "description": "Multiple target paths (mkdir/rm)" },
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "Target paths (mkdir/rm)" },
                 "src": { "type": "string", "description": "Source path (cp/mv)" },
                 "dst": { "type": "string", "description": "Destination path (cp/mv)" },
                 "cwd": { "type": "string", "description": &cwd_desc }
@@ -516,14 +534,14 @@ impl McpToolRuntime {
         }
         if executable {
             let run_desc = format!(
-                "{} Do not invoke 'lsh ...' via lsh_run; use lsh_explore / lsh_batch / lsh_edit / lsh_fs / lsh_meta directly.",
+                "{} Do not invoke 'lsh ...' via lsh_run; use lsh_explore / lsh_grep / lsh_batch / lsh_edit / lsh_fs / lsh_meta directly.",
                 CMD_RUN.summary
             );
             tools.push(tool_def("lsh_run", &run_desc, json!({
                 "command": { "type": "string", "description": "Command line to execute" },
                 "cwd": { "type": "string", "description": &cwd_desc },
                 "shell": pf(GLOBAL_FLAGS, "--shell", None),
-                "timeout": pf(GLOBAL_FLAGS, "--timeout", None),
+                "timeout_sec": pf(GLOBAL_FLAGS, "--timeout-sec", None),
                 "background": pf(CMD_RUN.flags, "--background", None),
                 "wait_sec": pf(CMD_RUN.flags, "--wait-sec", None),
                 "full": pf(GLOBAL_FLAGS, "--full", None),
@@ -531,7 +549,7 @@ impl McpToolRuntime {
                 "tail": pf(GLOBAL_FLAGS, "--tail", None),
                 "head": pf(GLOBAL_FLAGS, "--head", None),
                 "grep": pf(GLOBAL_FLAGS, "--grep", None)
-            }), &[], "Run Shell Command", false, true, false, true));
+            }), &["command"], "Run Shell Command", false, true, false, true));
         }
         json!({ "tools": tools })
     }
@@ -547,14 +565,11 @@ impl McpToolRuntime {
 
         let result: Result<(String, Option<i32>), ApiError> = match tool_name {
             "lsh_explore" => self.exec_explore(args, !executable, session_id),
-            "lsh_ctx" => self.exec_explore(&merge_action(args, "ctx"), !executable, session_id), // hidden compat alias
+            "lsh_grep" => self.exec_grep(args, !executable, session_id),
             "lsh_batch" => self.exec_batch(args, !executable, session_id, cancel),
             "lsh_meta" => self.exec_meta(args, !executable, session_id),
-            "lsh_history" => self.exec_history(args, !executable, session_id), // hidden compat alias
             "lsh_run" if !executable => Err(ApiError::new("EXEC_DENIED", "lsh_run requires exec permission (readonly mode or missing lsh:exec scope)")),
             "lsh_run" => self.exec_run(args, session_id, cancel),
-            "lsh_write" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_write requires write permission (readonly mode or missing lsh:write scope)")),
-            "lsh_write" => self.exec_edit(&merge_mode(args, "write"), session_id), // hidden compat alias
             "lsh_edit" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_edit requires write permission (readonly mode or missing lsh:write scope)")),
             "lsh_edit" => self.exec_edit(args, session_id),
             "lsh_fs" if !writable => Err(ApiError::new("WRITE_DENIED", "lsh_fs requires write permission (readonly mode or missing lsh:write scope)")),
@@ -578,7 +593,7 @@ impl McpToolRuntime {
                     text = clamp_chars_head_tail(&text, self.max_total_chars);
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
-                let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_ctx" | "lsh_run" | "lsh_batch" | "lsh_edit" | "lsh_write");
+                let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_grep" | "lsh_run" | "lsh_batch" | "lsh_edit");
                 let is_stats_query = tool_name == "lsh_meta"
                     && args.get("action").and_then(|v| v.as_str()).is_some_and(|a| a.eq_ignore_ascii_case("stats"));
                 if !already_recorded && !is_stats_query {
@@ -600,6 +615,63 @@ impl McpToolRuntime {
         }
     }
 
+    fn exec_grep(&self, args: &Value, ro: bool, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
+        let a: GrepArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
+        let mut ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
+        if self.max_total_chars > 0 && !a.full {
+            let cap = self.max_total_chars.saturating_sub(128).max(1);
+            if ctx.opts.max_chars > cap {
+                ctx.opts.max_chars = cap;
+            }
+        }
+        ctx.resolve_cwd()?;
+        let fallback_path = a.path.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
+        let grep_paths: Vec<String> = a.paths.unwrap_or_default().into_iter().filter(|s| !s.trim().is_empty()).collect();
+        let (before, after) = (a.before_context.unwrap_or(0), a.after_context.unwrap_or(0));
+        let explicit_context = a.context.is_some() || a.before_context.is_some() || a.after_context.is_some();
+        let gopts = GrepOptions {
+            pattern: a.pattern.clone(),
+            path: fallback_path.into(),
+            paths: grep_paths.clone(),
+            glob: a.glob.unwrap_or_default(),
+            kind: a.symbol_kind.unwrap_or_else(|| "all".into()),
+            ignore_case: a.ignore_case,
+            fixed: a.literal,
+            context: GrepOptions::resolve_context(a.context, before, after),
+            before_context: before,
+            after_context: after,
+            explicit_context,
+            limit: a.limit.unwrap_or(200),
+            max_depth: a.depth.unwrap_or(DEFAULT_WALK_DEPTH),
+            files_only: a.files_only,
+            count_only: a.count_only,
+        };
+        let (text, v) = grep_search(&ctx, &gopts)?;
+        let mut stat_op = "";
+        let mut stat_files: Vec<String> = Vec::new();
+        if let Some(arr) = v["def_files"].as_array() {
+            stat_files = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+            if !stat_files.is_empty() { stat_op = "grep_def"; }
+        }
+        let cwd_str = ctx.effective_cwd().display().to_string();
+        let target_disp = if !grep_paths.is_empty() {
+            grep_paths.iter().map(|p| format_mcp_target(a.cwd.as_deref(), p)).collect::<Vec<_>>().join(", ")
+        } else {
+            format_mcp_target(a.cwd.as_deref(), fallback_path)
+        };
+        let cmd_label = if !grep_paths.is_empty() {
+            format!("grep {}", grep_paths.join(" "))
+        } else {
+            format!("grep {}", fallback_path)
+        };
+        let res = process_output(OutputRequest { command: &cmd_label, stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: stat_op.is_empty() });
+        if !stat_op.is_empty() {
+            record_stat_full(&cmd_label, res.raw_bytes, res.text.len(), &res.filter_name, 0, "mcp", 0, stat_op, stat_files);
+        }
+        let header = format!("@@ grep {:?} {} @@\n", a.pattern, target_disp);
+        Ok((format!("{}{}", header, res.text), Some(0)))
+    }
+
     fn exec_explore(&self, args: &Value, ro: bool, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
         let a: ExploreArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let action = a.action.as_deref().unwrap_or("ctx").trim().to_ascii_lowercase();
@@ -612,34 +684,14 @@ impl McpToolRuntime {
         }
         ctx.resolve_cwd()?;
         let path = a.path.as_deref().unwrap_or(".");
-        let grep_paths: Vec<String> = a.paths.unwrap_or_default().into_iter().filter(|s| !s.trim().is_empty()).collect();
         let mut stat_op = "";
         let mut stat_files: Vec<String> = Vec::new();
         let text = match action.as_str() {
-            "" | "ctx" => build_workspace_ctx(&ctx, path, a.depth.unwrap_or(2), a.max_entries.or(a.limit).unwrap_or(120), a.include_map.unwrap_or(true))?.0,
-            "grep" => {
-                let pat = a.pattern.as_deref().unwrap_or("");
-                let (before, after) = (a.before_context.unwrap_or(0), a.after_context.unwrap_or(0));
-                let explicit_context = a.context.is_some() || a.before_context.is_some() || a.after_context.is_some();
-                let gopts = GrepOptions {
-                    pattern: pat.into(), path: path.into(), paths: grep_paths.clone(), glob: a.glob.unwrap_or_default(),
-                    kind: a.kind.unwrap_or_else(|| "all".into()),
-                    ignore_case: a.ignore_case, fixed: a.fixed,
-                    context: GrepOptions::resolve_context(a.context, before, after),
-                    before_context: before, after_context: after, explicit_context,
-                    limit: a.limit.unwrap_or(200), max_depth: a.depth.unwrap_or(DEFAULT_WALK_DEPTH), files_only: a.files_only, count_only: a.count_only,
-                };
-                let (t, v) = grep_search(&ctx, &gopts)?;
-                if let Some(arr) = v["def_files"].as_array() {
-                    stat_files = arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
-                    if !stat_files.is_empty() { stat_op = "grep_def"; }
-                }
-                t
-            }
-            "find" => find_files(&ctx, path, a.pattern.as_deref().unwrap_or(""), a.query.as_deref().unwrap_or(""), a.kind.as_deref().unwrap_or(""), a.depth.unwrap_or(0), a.limit.unwrap_or(200))?.0,
+            "" | "ctx" => build_workspace_ctx(&ctx, path, a.depth.unwrap_or(2), a.limit.unwrap_or(120), a.include_map.unwrap_or(true))?.0,
+            "find" => find_files(&ctx, path, a.name.as_deref().unwrap_or(""), a.fuzzy.as_deref().unwrap_or(""), a.entry_type.as_deref().unwrap_or(""), a.depth.unwrap_or(0), a.limit.unwrap_or(200))?.0,
             "cat" => {
                 let target = a.path.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "cat requires 'path'"))?;
-                let (t, v) = read_file_lines(&ctx, target, a.start, a.end, a.line_numbers)?;
+                let (t, v) = read_file_lines(&ctx, target, a.start_line, a.end_line, a.line_numbers)?;
                 if let Some(p) = v["path"].as_str().filter(|s| !s.is_empty()) {
                     stat_op = "cat";
                     stat_files = vec![p.to_string()];
@@ -653,7 +705,7 @@ impl McpToolRuntime {
                 apply_view(&content, &ViewOptions { mode: action.clone(), lines: a.lines.unwrap_or(20), line_numbers: a.line_numbers, ..Default::default() })?.0
             }
             "ls" => list_dir(&ctx, path, a.depth.unwrap_or(1), a.show_hidden, a.limit.unwrap_or(500))?.0,
-            "tree" => tree_dir_opts(&ctx, path, a.depth.unwrap_or(3), a.limit.or(a.max_entries).unwrap_or(200), a.show_hidden, a.dirs_only)?.0,
+            "tree" => tree_dir_opts(&ctx, path, a.depth.unwrap_or(3), a.limit.unwrap_or(200), a.show_hidden, a.dirs_only)?.0,
             "map" => build_repo_map(&ctx, path, a.max_files.or(a.limit).unwrap_or(80), a.max_symbols.unwrap_or(40))?.0,
             "stat" => {
                 let target = a.path.as_deref().filter(|s| !s.trim().is_empty()).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "stat requires 'path'"))?;
@@ -662,25 +714,13 @@ impl McpToolRuntime {
             other => return Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported explore action '{}'", other))),
         };
         let cwd_str = ctx.effective_cwd().display().to_string();
-        let target_disp = if action == "grep" && !grep_paths.is_empty() {
-            grep_paths.iter().map(|p| format_mcp_target(a.cwd.as_deref(), p)).collect::<Vec<_>>().join(", ")
-        } else {
-            format_mcp_target(a.cwd.as_deref(), path)
-        };
-        let cmd_label = if action == "grep" && !grep_paths.is_empty() {
-            format!("{} {}", action, grep_paths.join(" "))
-        } else {
-            format!("{} {}", action, path)
-        };
+        let target_disp = format_mcp_target(a.cwd.as_deref(), path);
+        let cmd_label = format!("{} {}", action, path);
         let res = process_output(OutputRequest { command: &cmd_label, stdout: &text, stderr: "", cwd: &cwd_str, exit_code: 0, duration_ms: 0, builtin: true, opts: &ctx.opts, source_tag: "mcp", record_stats: stat_op.is_empty() });
         if !stat_op.is_empty() {
             record_stat_full(&cmd_label, res.raw_bytes, res.text.len(), &res.filter_name, 0, "mcp", 0, stat_op, stat_files);
         }
-        let header = if action == "grep" {
-            format!("@@ grep {:?} {} @@\n", a.pattern.as_deref().unwrap_or(""), target_disp)
-        } else {
-            format!("@@ {} {} @@\n", action, target_disp)
-        };
+        let header = format!("@@ {} {} @@\n", action, target_disp);
         Ok((format!("{}{}", header, res.text), Some(0)))
     }
 
@@ -749,41 +789,25 @@ impl McpToolRuntime {
                 if let Some(p) = a.pattern.filter(|s| !s.is_empty()) { cli.push(p); }
                 if let Some(id) = a.history_id.filter(|s| !s.is_empty()) { cli.push(id); }
                 if let Some(n) = a.lines { cli.extend(["-n".into(), n.to_string()]); }
-                if let Some(s) = a.start { cli.extend(["--start".into(), s.to_string()]); }
-                if let Some(e) = a.end { cli.extend(["--end".into(), e.to_string()]); }
+                if let Some(s) = a.start_line { cli.extend(["--start-line".into(), s.to_string()]); }
+                if let Some(e) = a.end_line { cli.extend(["--end-line".into(), e.to_string()]); }
                 if a.ignore_case { cli.push("-i".into()); }
-                if a.is_regex { cli.push("-E".into()); }
+                if a.literal { cli.push("-F".into()); }
                 if let Some(c) = a.context { cli.extend(["-C".into(), c.to_string()]); }
                 if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
                 Ok((format!("@@ history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
             }
-            other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported meta action '{}' (expected status|cd|stats|history|feedback)", other))),
+            other => Err(ApiError::new("INVALID_ARGUMENT", format!("unsupported meta action '{}' (expected status|cd|jobs|stats|history|feedback)", other))),
         }
     }
 
-    fn exec_history(&self, args: &Value, ro: bool, session_id: Option<&str>) -> Result<(String, Option<i32>), ApiError> {
-        let a: HistoryArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
-        let ctx = self.build_exec_context_with_session(session_id, ro, None, 0, false);
-        let mut cli = vec![a.action.unwrap_or_else(|| "list".into())];
-        if let Some(p) = a.pattern.filter(|s| !s.is_empty()) { cli.push(p); }
-        if let Some(id) = a.history_id.filter(|s| !s.is_empty()) { cli.push(id); }
-        if let Some(n) = a.lines { cli.extend(["-n".into(), n.to_string()]); }
-        if let Some(s) = a.start { cli.extend(["--start".into(), s.to_string()]); }
-        if let Some(e) = a.end { cli.extend(["--end".into(), e.to_string()]); }
-        if a.ignore_case { cli.push("-i".into()); }
-        if a.is_regex { cli.push("-E".into()); }
-        if let Some(c) = a.context { cli.extend(["-C".into(), c.to_string()]); }
-        if let Some(l) = a.limit { cli.extend(["--limit".into(), l.to_string()]); }
-        Ok((format!("@@ $ lsh history {} @@\n{}", cli.join(" "), run_history_command(&ctx.opts, &cli)?.0), Some(0)))
-    }
-
     fn exec_batch(&self, args: &Value, ro: bool, session_id: Option<&str>, cancel: Option<Arc<AtomicBool>>) -> Result<(String, Option<i32>), ApiError> {
-        let script = extract_batch_script(args).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "script (or steps) is required"))?;
+        let script = extract_batch_script(args).ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "steps is required"))?;
         let a: BatchArgs = serde_json::from_value(args.clone()).map_err(|e| ApiError::new("INVALID_ARGUMENT", e.to_string()))?;
         let ctx = self.build_exec_context_with_session(session_id, ro, a.cwd.as_deref(), a.max_chars, a.full);
         ctx.resolve_cwd()?; // Validate cwd inside sandbox before executing any step!
         let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
-        let mode_flag = if a.parallel { " --async" } else { "" };
+        let mode_flag = if a.parallel { " --parallel" } else { "" };
         let header = format!("@@ ({}) batch{} @@\n", cwd_label, mode_flag);
         let body_budget = if self.max_total_chars > 0 && !a.full {
             self.max_total_chars.saturating_sub(header.chars().count())
@@ -814,7 +838,7 @@ impl McpToolRuntime {
             command: command.to_string(),
             shell: Some(resolve_shell(a.shell.as_deref().unwrap_or("auto"))),
             cwd: None, // already validated & set in ctx.opts.cwd (no double-join!)
-            env: HashMap::new(), timeout_sec: a.timeout,
+            env: HashMap::new(), timeout_sec: a.timeout_sec,
         };
         if a.background || a.wait_sec.is_some() {
             let snap = self.jobs.start(session_id.unwrap_or("default"), &ctx, &req, a.wait_sec.unwrap_or(0))?;
@@ -835,7 +859,7 @@ impl McpToolRuntime {
         }
         if crate::jsfilter::extract_command_heads(command).iter().any(|h| h.program == "lsh") {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
-            out.push_str("[tip: prefer MCP tools (lsh_explore/lsh_batch/lsh_edit/lsh_fs/lsh_meta) directly instead of shelling out to 'lsh']\n");
+            out.push_str("[tip: prefer MCP tools (lsh_explore/lsh_grep/lsh_batch/lsh_edit/lsh_fs/lsh_meta) directly instead of shelling out to 'lsh']\n");
         }
         Ok((out, Some(exit_code)))
     }
@@ -849,7 +873,7 @@ impl McpToolRuntime {
             m.to_ascii_lowercase()
         } else if a.edits.is_some() || a.old_text.is_some() {
             "replace".into()
-        } else if a.start.is_some() || a.end.is_some() {
+        } else if a.start_line.is_some() || a.end_line.is_some() {
             "lines".into()
         } else if a.content.is_some() {
             "write".into()
@@ -888,7 +912,7 @@ impl McpToolRuntime {
                 }
             }
             "lines" => edit_file_lines(
-                &ctx, &a.path, a.start.unwrap_or(0), a.end.unwrap_or(0),
+                &ctx, &a.path, a.start_line.unwrap_or(0), a.end_line.unwrap_or(0),
                 a.content.as_deref().unwrap_or(""), a.sha256.as_deref(), a.dry_run, a.backup,
             )?,
             _ => return Err(ApiError::new("INVALID_ARGUMENT", "mode must be 'replace', 'lines', or 'write'")),
@@ -948,18 +972,6 @@ fn format_mcp_target(cwd: Option<&str>, path: &str) -> String {
     if p.is_empty() || p == "." { return c.replace('\\', "/"); }
     if std::path::Path::new(p).is_absolute() { return p.replace('\\', "/"); }
     format!("{}/{}", c.replace('\\', "/"), p.replace('\\', "/"))
-}
-
-fn merge_action(args: &Value, action: &str) -> Value {
-    let mut map = args.as_object().cloned().unwrap_or_default();
-    map.insert("action".into(), json!(action));
-    Value::Object(map)
-}
-
-fn merge_mode(args: &Value, mode: &str) -> Value {
-    let mut map = args.as_object().cloned().unwrap_or_default();
-    map.insert("mode".into(), json!(mode));
-    Value::Object(map)
 }
 
 fn extract_batch_script(args: &Value) -> Option<String> {

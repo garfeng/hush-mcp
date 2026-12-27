@@ -132,10 +132,11 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     )
     .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     assert!(tools.iter().all(|t| t.get("annotations").is_some()));
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(names.contains(&"lsh_explore"));
+    assert!(names.contains(&"lsh_grep"));
     assert!(names.contains(&"lsh_batch"));
     assert!(names.contains(&"lsh_meta"));
     assert!(names.contains(&"lsh_edit"));
@@ -147,34 +148,46 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     assert!(!names.contains(&"lsh_ctx"));
     assert!(!names.contains(&"lsh_write"));
 
-    // Verify lsh_explore & lsh_batch description guidance
+    // Verify lsh_explore, lsh_grep & lsh_batch description guidance
     let explore_tool = tools.iter().find(|t| t["name"] == "lsh_explore").unwrap();
     assert!(explore_tool["description"].as_str().unwrap().contains("action='map'"));
     let batch_tool = tools.iter().find(|t| t["name"] == "lsh_batch").unwrap();
-    let script_desc = batch_tool["inputSchema"]["properties"]["script"]["description"].as_str().unwrap();
-    assert!(script_desc.contains("@stat path"));
-    assert!(script_desc.contains("@grep -C 0 pat path"));
-    assert!(script_desc.contains("@map"));
+    let steps_desc = batch_tool["inputSchema"]["properties"]["steps"]["description"].as_str().unwrap();
+    assert!(steps_desc.contains("@stat Cargo.toml"));
+    assert!(steps_desc.contains("@grep -C 0 fn src/"));
+    assert!(steps_desc.contains("@map"));
 
-    // Calling removed lsh_patch returns UNKNOWN_TOOL error
-    let removed_patch = handle_jsonrpc_request(
+    // Calling removed legacy tools returns UNKNOWN_TOOL error
+    for legacy in ["lsh_patch", "lsh_ctx", "lsh_history", "lsh_write"] {
+        let res = handle_jsonrpc_request(
+            &runtime,
+            &json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":legacy,"arguments":{}}}),
+            None,
+            "stdio",
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["result"]["isError"], json!(true), "legacy tool {} must be rejected", legacy);
+        assert!(res["result"]["content"][0]["text"].as_str().unwrap().contains("UNKNOWN_TOOL"));
+    }
+
+    // Calling lsh_explore(action="grep") is rejected (use lsh_grep)
+    let old_grep = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"lsh_patch","arguments":{"patch":"x"}}}),
+        &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"lsh_explore","arguments":{"action":"grep","pattern":"hello"}}}),
         None,
         "stdio",
         None,
         None,
     )
     .unwrap();
-    assert_eq!(removed_patch["result"]["isError"], json!(true));
-    assert!(removed_patch["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .contains("UNKNOWN_TOOL"));
+    assert_eq!(old_grep["result"]["isError"], json!(true));
+    assert!(old_grep["result"]["content"][0]["text"].as_str().unwrap().contains("INVALID_ARGUMENT"));
 
     let ctx_res = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lsh_ctx","arguments":{}}}),
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"lsh_explore","arguments":{}}}),
         None,
         "stdio",
         None,
@@ -210,7 +223,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     assert!(!ro_names.contains(&"lsh_patch"));
     assert!(!ro_names.contains(&"lsh_fs"));
     assert!(!ro_names.contains(&"lsh_run"));
-    assert_eq!(ro_names.len(), 3);
+    assert_eq!(ro_names.len(), 4);
 
     let denied_edit = handle_jsonrpc_request(
         &ro_runtime,
@@ -229,7 +242,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         scopes: vec![SCOPE_READ.into()],
     };
     let scoped_list = runtime.list_tools(Some(&read_only_principal));
-    assert_eq!(scoped_list["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(scoped_list["tools"].as_array().unwrap().len(), 4);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -978,7 +991,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "id": 14,
                         "method": "tools/call",
                         "params": {
-                            "name": "lsh_ctx",
+                            "name": "lsh_explore",
                             "arguments": {},
                             "_meta": { "progressToken": "tok-1" }
                         }
@@ -1091,8 +1104,9 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
-                "name": "lsh_write",
+                "name": "lsh_edit",
                 "arguments": {
+                    "mode": "write",
                     "path": "docs/note.md",
                     "content": "标题：\u{201C}测试\u{201D}\n第二行\n"
                 }
@@ -1198,7 +1212,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "lsh_write", "arguments": { "path": "../escape.txt", "content": "x" } }
+            "params": { "name": "lsh_edit", "arguments": { "mode": "write", "path": "../escape.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1210,12 +1224,11 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &ro_runtime,
         &json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "lsh_write", "arguments": { "path": "a.txt", "content": "x" } }
+            "params": { "name": "lsh_edit", "arguments": { "mode": "write", "path": "a.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(ro_w["result"]["isError"], json!(true));
-    assert_eq!(runtime.required_scope_for_call("lsh_write", &json!({})), "lsh:write");
     assert_eq!(runtime.required_scope_for_call("lsh_edit", &json!({})), "lsh:write");
     assert_eq!(runtime.required_scope_for_call("lsh_fs", &json!({})), "lsh:write");
 
@@ -1230,7 +1243,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let exp_grep = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "lsh_explore", "arguments": { "action": "grep", "pattern": "\u{201C}通过\u{201D}", "fixed": true } } }),
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "lsh_grep", "arguments": { "pattern": "\u{201C}通过\u{201D}", "literal": true } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_grep["result"]["isError"], json!(false));
@@ -1321,7 +1334,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     assert!(instr.contains("lsh_meta(action=\"feedback\""));
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
-    assert_eq!(tools_arr.len(), 6);
+    assert_eq!(tools_arr.len(), 7);
     for t in tools_arr {
         let props = t["inputSchema"]["properties"].as_object().unwrap();
         for (k, v) in props {
@@ -1601,15 +1614,14 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(batch_txt.contains("t.rs"), "missing tests/t.rs:\n{}", batch_txt);
     assert!(!batch_txt.contains("z.rs"), "must not scan ignored/z.rs:\n{}", batch_txt);
 
-    // 2. lsh_explore(action="grep", paths=[...]) hits both and deduplicates
+    // 2. lsh_grep(paths=[...]) hits both and deduplicates
     let exp_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 302, "method": "tools/call",
             "params": {
-                "name": "lsh_explore",
+                "name": "lsh_grep",
                 "arguments": {
-                    "action": "grep",
                     "pattern": "shared_sym",
                     "paths": ["src", "tests", "src"],
                     "context": 0
@@ -1626,15 +1638,14 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(exp_txt.contains("t.rs"), "missing t.rs:\n{}", exp_txt);
     assert_eq!(exp_txt.matches("pub fn shared_sym").count(), 1, "duplicate match:\n{}", exp_txt);
 
-    // 3. lsh_explore(action="grep") zero match with \| emits (0 matches) + ERE hint
+    // 3. lsh_grep zero match with \| emits (0 matches) + ERE hint
     let hint_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 303, "method": "tools/call",
             "params": {
-                "name": "lsh_explore",
+                "name": "lsh_grep",
                 "arguments": {
-                    "action": "grep",
                     "pattern": "foo\\|bar",
                     "paths": ["src", "tests"]
                 }
@@ -1648,17 +1659,16 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(hint_txt.contains("(0 matches)"), "got: {:?}", hint_txt);
     assert!(hint_txt.contains("use '|' instead of '\\|'"), "got: {:?}", hint_txt);
 
-    // 4. lsh_explore(action="grep", fixed=true) zero match with \| does not emit ERE hint
+    // 4. lsh_grep(literal=true) zero match with \| does not emit ERE hint
     let fixed_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 304, "method": "tools/call",
             "params": {
-                "name": "lsh_explore",
+                "name": "lsh_grep",
                 "arguments": {
-                    "action": "grep",
                     "pattern": "foo\\|bar",
-                    "fixed": true,
+                    "literal": true,
                     "paths": ["src", "tests"]
                 }
             }
@@ -1720,11 +1730,15 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
     let list = tools["tools"].as_array().unwrap();
     let exp_tool = list.iter().find(|t| t["name"] == "lsh_explore").unwrap();
     let exp_desc = exp_tool["description"].as_str().unwrap();
-    let kind_desc = exp_tool["inputSchema"]["properties"]["kind"]["description"].as_str().unwrap();
+    let find_type_prop = &exp_tool["inputSchema"]["properties"]["type"];
+    assert_eq!(find_type_prop["enum"], json!(["file", "dir"]));
+    let grep_tool = list.iter().find(|t| t["name"] == "lsh_grep").unwrap();
+    let grep_desc = grep_tool["description"].as_str().unwrap();
+    let sym_kind_desc = grep_tool["inputSchema"]["properties"]["symbol_kind"]["description"].as_str().unwrap();
     let bat_desc = list.iter().find(|t| t["name"] == "lsh_batch").unwrap()["description"].as_str().unwrap();
     assert!(exp_desc.contains("parallel lsh_explore"), "explore desc: {}", exp_desc);
-    assert!(exp_desc.contains("kind='def'|'ref'"), "explore desc missing grep kind guidance: {}", exp_desc);
-    assert!(kind_desc.contains("fn, struct, class, ns"), "kind desc should inherit args.rs examples: {}", kind_desc);
+    assert!(grep_desc.contains("symbol_kind='def'|'ref'"), "grep desc missing symbol_kind guidance: {}", grep_desc);
+    assert!(sym_kind_desc.contains("fn, struct, class, ns"), "symbol_kind desc should inherit args.rs examples: {}", sym_kind_desc);
     assert!(bat_desc.contains("parallel lsh_explore"), "batch desc: {}", bat_desc);
 
     // 2. Two large steps both truncated -> emits shared batch budget tip and stays <= 1400

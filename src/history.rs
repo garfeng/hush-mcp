@@ -219,7 +219,11 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
     if args.is_empty() { return render_history_list(&dir, 20); }
     let (sub, rest) = (args[0].to_ascii_lowercase(), &args[1..]);
     match sub.as_str() {
-        "list" | "ls" | "l" => render_history_list(&dir, CMD_HISTORY.parse(rest)?.num_or("-n", 20)?),
+        "list" | "ls" | "l" => {
+            let p = CMD_HISTORY.parse(rest)?;
+            let lim = p.num_opt("--limit")?.or(p.num_opt("-n")?).unwrap_or(20);
+            render_history_list(&dir, lim)
+        }
         "tail" | "t" | "head" | "h" => {
             let p = CMD_HISTORY.parse(rest)?;
             let mode = if matches!(sub.as_str(), "head" | "h") { "head" } else { "tail" };
@@ -232,7 +236,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             if p.pos().len() < 2 {
                 return Err(history_missing_arg_err(opts, "grep", "usage: lsh history grep [-i] [-F] [-C N] <pattern> <history_id>", "requires 'pattern' and 'history_id'"));
             }
-            let v = ViewOptions { mode: "grep".into(), pattern: p.pos()[0].clone(), ignore_case: p.has("-i"), fixed: p.has("-F"), is_regex: p.has("-E"), context: p.num_or("-C", 1)?, limit: p.num_or("-m", 100)?, ..Default::default() };
+            let v = ViewOptions { mode: "grep".into(), pattern: p.pos()[0].clone(), ignore_case: p.has("-i"), fixed: p.has("-F"), is_regex: false, context: p.num_or("-C", 1)?, limit: p.num_or("-m", 100)?, ..Default::default() };
             let (out, meta) = apply_view(&load_history(&dir, &p.pos()[1])?, &v)?;
             Ok((out, json!({ "history_id": p.pos()[1], "view": meta })))
         }
@@ -241,8 +245,8 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             let (mut start, mut end, mut ln, mut pos, mut i) = (1usize, 0usize, false, Vec::new(), 0);
             while i < rest.len() {
                 match rest[i].as_str() {
-                    "--start" | "-s" if i + 1 < rest.len() => { start = crate::error::parse_num_flag::<usize>(&rest[i], &rest[i + 1])?.max(1); i += 2; }
-                    "--end" | "-e" if i + 1 < rest.len() => { end = crate::error::parse_num_flag(&rest[i], &rest[i + 1])?; i += 2; }
+                    "--start-line" | "--start" | "-s" if i + 1 < rest.len() => { start = crate::error::parse_num_flag::<usize>(&rest[i], &rest[i + 1])?.max(1); i += 2; }
+                    "--end-line" | "--end" | "-e" if i + 1 < rest.len() => { end = crate::error::parse_num_flag(&rest[i], &rest[i + 1])?; i += 2; }
                     "-n" | "--line-number" | "--line-numbers" => { ln = true; i += 1; }
                     "--plain" | "--no-line-numbers" => { ln = false; i += 1; }
                     s => { pos.push(s.to_string()); i += 1; }

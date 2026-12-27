@@ -681,7 +681,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 let ordered: Vec<&GrepChunk> = all_defs.iter().chain(all_refs.iter()).collect();
                 text.push_str(&format_compact_grep_groups(&matched_files, &ordered));
                 if req_kind == "all" {
-                    text.push_str("[tip: narrow matches with kind='def'|'ref'|'fn'|'struct'|'class'|'ns']\n");
+                    text.push_str("[tip: narrow matches with symbol_kind='def'|'ref'|'fn'|'struct'|'class'|'ns']\n");
                 }
             } else {
                 for ch in &all_defs {

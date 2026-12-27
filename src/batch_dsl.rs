@@ -171,7 +171,7 @@ pub fn parse_dsl_line(line: &str) -> Result<BatchStep, ApiError> {
             s.files_only = p.has("-l");
             s.count_only = p.has("-c");
             s.glob = p.str_or("-g", "").to_string();
-            s.kind = p.str_or("--kind", "").to_string();
+            s.kind = p.str_or("--symbol-kind", "").to_string();
             let explicit_c = p.num_opt("-C")?;
             let explicit_a = p.num_opt("-A")?;
             let explicit_b = p.num_opt("-B")?;
