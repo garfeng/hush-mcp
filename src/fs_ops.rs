@@ -276,12 +276,13 @@ struct MatchedGrepFile {
     hit_lines: Vec<usize>, // 1-based sorted
 }
 
+const GREP_EXPAND_MAX_CHUNKS: usize = 2;
+
 struct GrepChunk {
     file_idx: usize,
     start: usize, // 1-based inclusive
     end: usize,   // 1-based inclusive
     full_end_line: Option<usize>, // true symbol end when capped by maxLines
-    kind: Option<String>,
     match_lines: Vec<usize>, // 1-based sorted unique
 }
 
@@ -295,10 +296,7 @@ fn format_grep_chunk(file: &MatchedGrepFile, chunk: &GrepChunk) -> String {
         .map(|l| format!("L{}", l))
         .collect::<Vec<_>>()
         .join(",");
-    let mut out = match &chunk.kind {
-        Some(k) => format!("@@ {}:{}-{} / {} [{}] (match: {}) @@\n", file.rel, start, end, total, k, matches_str),
-        None => format!("@@ {}:{}-{} / {} (match: {}) @@\n", file.rel, start, end, total, matches_str),
-    };
+    let mut out = format!("@@ {}:{}-{} / {} (match: {}) @@\n", file.rel, start, end, total, matches_str);
     for line in &file.lines[(start - 1)..end] {
         out.push_str(line);
         out.push('\n');
@@ -309,6 +307,35 @@ fn format_grep_chunk(file: &MatchedGrepFile, chunk: &GrepChunk) -> String {
             full_end,
             full_end - end
         ));
+    }
+    out
+}
+
+fn format_compact_grep_groups(matched_files: &[MatchedGrepFile], chunks: &[&GrepChunk]) -> String {
+    let mut order: Vec<usize> = Vec::new();
+    let mut by_file: HashMap<usize, Vec<usize>> = HashMap::new();
+    for ch in chunks {
+        let entry = by_file.entry(ch.file_idx).or_insert_with(|| {
+            order.push(ch.file_idx);
+            Vec::new()
+        });
+        entry.extend(ch.match_lines.iter().copied());
+    }
+    let mut out = String::new();
+    for fi in order {
+        let mf = &matched_files[fi];
+        let Some(lines) = by_file.get_mut(&fi) else { continue };
+        lines.sort_unstable();
+        lines.dedup();
+        if lines.is_empty() { continue; }
+        let first = lines[0];
+        let noun = if lines.len() == 1 { "match" } else { "matches" };
+        out.push_str(&format!("@@ {} ({} {}, first: L{}) @@\n", mf.rel, lines.len(), noun, first));
+        for &ln in lines.iter() {
+            if let Some(txt) = mf.lines.get(ln.saturating_sub(1)) {
+                out.push_str(&format!("{}|{}\n", ln, txt));
+            }
+        }
     }
     out
 }
@@ -331,7 +358,7 @@ fn build_explicit_chunks(file_idx: usize, file: &MatchedGrepFile, before_ctx: us
                 continue;
             }
         }
-        out.push(GrepChunk { file_idx, start: lo, end: hi, full_end_line: None, kind: None, match_lines: vec![hit] });
+        out.push(GrepChunk { file_idx, start: lo, end: hi, full_end_line: None, match_lines: vec![hit] });
     }
     out
 }
@@ -458,7 +485,6 @@ fn classify_file_chunks(
                     start: lo,
                     end: hi,
                     full_end_line: (true_end > hi).then_some(true_end),
-                    kind: Some(sym.kind.clone()),
                     match_lines: vec![hit],
                 });
             }
@@ -497,7 +523,7 @@ fn classify_file_chunks(
                 continue;
             }
         }
-        ref_chunks.push(GrepChunk { file_idx, start: lo, end: hi, full_end_line: None, kind: None, match_lines: vec![hit] });
+        ref_chunks.push(GrepChunk { file_idx, start: lo, end: hi, full_end_line: None, match_lines: vec![hit] });
     }
 
     (def_chunks, ref_chunks)
@@ -603,9 +629,17 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     let mut def_files_seen: HashSet<String> = HashSet::new();
     if !opts.files_only && !opts.count_only && !matched_files.is_empty() {
         if opts.explicit_context {
+            let mut explicit_chunks = Vec::new();
             for (fi, mf) in matched_files.iter().enumerate() {
-                for ch in build_explicit_chunks(fi, mf, before_ctx, after_ctx) {
-                    text.push_str(&format_grep_chunk(mf, &ch));
+                explicit_chunks.extend(build_explicit_chunks(fi, mf, before_ctx, after_ctx));
+            }
+            let total_hits: usize = explicit_chunks.iter().map(|c| c.match_lines.len()).sum();
+            if before_ctx == 0 && after_ctx == 0 && total_hits > GREP_EXPAND_MAX_CHUNKS {
+                let refs: Vec<&GrepChunk> = explicit_chunks.iter().collect();
+                text.push_str(&format_compact_grep_groups(&matched_files, &refs));
+            } else {
+                for ch in &explicit_chunks {
+                    text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
                 }
             }
         } else {
@@ -640,10 +674,22 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 if def_files_seen.insert(mf.full_path.clone()) {
                     def_files.push(mf.full_path.clone());
                 }
-                text.push_str(&format_grep_chunk(mf, ch));
             }
-            for ch in &all_refs {
-                text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
+
+            let total_chunks = all_defs.len() + all_refs.len();
+            if total_chunks > GREP_EXPAND_MAX_CHUNKS {
+                let ordered: Vec<&GrepChunk> = all_defs.iter().chain(all_refs.iter()).collect();
+                text.push_str(&format_compact_grep_groups(&matched_files, &ordered));
+                if req_kind == "all" {
+                    text.push_str("[tip: narrow matches with kind='def'|'ref'|'fn'|'struct'|'class'|'ns']\n");
+                }
+            } else {
+                for ch in &all_defs {
+                    text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
+                }
+                for ch in &all_refs {
+                    text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
+                }
             }
 
             if kind_fallback {

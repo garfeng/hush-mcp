@@ -913,8 +913,8 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
 
     let (g_zero, _, ok) = execute_batch(&ctx, "@grep -C 0 hit multi.txt\n", None).unwrap();
     assert!(ok);
-    assert!(g_zero.contains("@@ multi.txt:2-2 / 9 (match: L2) @@"), "got:\n{}", g_zero);
-    assert!(g_zero.contains("l2_hit_a\n"), "got:\n{}", g_zero);
+    assert!(g_zero.contains("@@ multi.txt (3 matches, first: L2) @@"), "got:\n{}", g_zero);
+    assert!(g_zero.contains("2|l2_hit_a\n"), "got:\n{}", g_zero);
     assert!(!g_zero.contains("l3_shared"));
     assert!(!g_zero.contains("l7"));
 
@@ -2205,12 +2205,13 @@ fn test_grep_chunks_def_priority_kind_fallback_and_explicit_context() {
     gopts.pattern = "compute_val".into();
     let (out, val) = grep_search(&ctx, &gopts).unwrap();
     assert_eq!(val["kind"], "all");
-    let def_pos = out.find("@@ z_def.rs:1-6 / 6 [fn] (match: L2,L3) @@")
-        .or_else(|| out.find("@@ z_def.rs:1-6 / 6 [fn] (match: L3) @@"))
+    let def_pos = out.find("@@ z_def.rs:1-6 / 6 (match: L2,L3) @@")
+        .or_else(|| out.find("@@ z_def.rs:1-6 / 6 (match: L3) @@"))
         .expect(&format!("expected def chunk header, got:\n{}", out));
     let ref_pos = out.find("@@ a_caller.rs:1-5 / 5 (match: L3) @@")
         .expect(&format!("expected ref chunk header, got:\n{}", out));
     assert!(def_pos < ref_pos, "definition chunk must be sorted above reference chunk:\n{}", out);
+    assert!(!out.contains("[fn]"), "expanded chunks must not include [kind] tag:\n{}", out);
     // Pure code lines without path/line prefix
     assert!(out.contains("\npub fn compute_val(x: i32) -> i32 {\n"), "got:\n{}", out);
     assert!(!out.contains("z_def.rs:3:"), "must not have legacy path:line: prefix:\n{}", out);
@@ -2221,7 +2222,8 @@ fn test_grep_chunks_def_priority_kind_fallback_and_explicit_context() {
     gpy.kind = "fn".into();
     let (py_out, py_val) = grep_search(&ctx, &gpy).unwrap();
     assert_eq!(py_val["kind_fallback"], false);
-    assert!(py_out.contains("[def] (match: L1) @@"), "got:\n{}", py_out);
+    assert!(py_out.contains("@@ script.py:1-2 / 4 (match: L1) @@"), "got:\n{}", py_out);
+    assert!(!py_out.contains("[def]"), "expanded chunks must not include [kind] tag:\n{}", py_out);
     assert!(!py_out.contains("res = py_calc(7)"), "kind=fn should exclude ref-only chunk:\n{}", py_out);
 
     // 3. Kind 0-match auto fallback
@@ -2238,13 +2240,14 @@ fn test_grep_chunks_def_priority_kind_fallback_and_explicit_context() {
     );
     assert!(fb_out.contains("; showing all matches]"), "got:\n{}", fb_out);
 
-    // 4. Explicit -C 0 overrides symbol expansion
+    // 4. Explicit -C 0 with >2 hits switches to compact grouped format without def expansion
     let mut gexp = GrepOptions::default();
     gexp.pattern = "compute_val".into();
     gexp.context = 0;
     gexp.explicit_context = true;
     let (exp_out, _) = grep_search(&ctx, &gexp).unwrap();
-    assert!(exp_out.contains("@@ a_caller.rs:3-3 / 5 (match: L3) @@"), "got:\n{}", exp_out);
+    assert!(exp_out.contains("@@ a_caller.rs (1 match, first: L3) @@"), "got:\n{}", exp_out);
+    assert!(exp_out.contains("3|    let b = compute_val(a);"), "got:\n{}", exp_out);
     assert!(!exp_out.contains("[fn]"), "explicit context should not do def expansion:\n{}", exp_out);
 
     let _ = fs::remove_dir_all(&dir);
@@ -2427,7 +2430,7 @@ fn test_grep_invalid_regex_note_ref_extension_and_stats_grep_edit_saved() {
     glong.path = "long.rs".into();
     glong.kind = "fn".into();
     let (gl_out, _) = grep_search(&ctx, &glong).unwrap();
-    assert!(gl_out.contains("@@ long.rs:1-80 / 95 [fn] (match: L1) @@"), "got:\n{}", gl_out);
+    assert!(gl_out.contains("@@ long.rs:1-80 / 95 (match: L1) @@"), "got:\n{}", gl_out);
     assert!(
         gl_out.contains("... [truncated: symbol continues to L95 (15 more lines)]"),
         "expected maxLines continuation hint, got:\n{}",
@@ -2795,6 +2798,73 @@ fn test_script_header_lsh_filter_directive_cargo_and_none() {
     let mut inp_none = inp_ps1;
     inp_none.cmd = "pwsh -File calc.ps1".into();
     assert!(run_js_filters(&inp_none, &dir).is_none(), "lsh-filter: none must bypass filtering");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_grep_compact_multi_match_threshold_and_kind_tip() {
+    let dir = temp_dir("grep_compact_multi");
+    fs::write(
+        dir.join("z_def.rs"),
+        "pub fn shared_op(x: i32) -> i32 {\n    let y = x + 1;\n    y * 2\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("a_use1.rs"),
+        "fn u1() {\n    let _ = shared_op(1);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b_use2.rs"),
+        "fn u2() {\n    let _ = shared_op(2);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("c_use3.rs"),
+        "fn u3() {\n    let _ = shared_op(3);\n}\n",
+    )
+    .unwrap();
+
+    let ctx = ctx_for(&dir);
+
+    // 1. No kind passed + >2 matches (1 def + 3 refs = 4 chunks) -> compact grouped output, def file first, NO expansion, + kind tip
+    let mut g_all = GrepOptions::default();
+    g_all.pattern = "shared_op".into();
+    let (out_all, _) = grep_search(&ctx, &g_all).unwrap();
+    assert!(out_all.contains("@@ z_def.rs (1 match, first: L1) @@\n1|pub fn shared_op(x: i32) -> i32 {\n"), "got:\n{}", out_all);
+    assert!(out_all.contains("@@ a_use1.rs (1 match, first: L2) @@\n2|    let _ = shared_op(1);\n"), "got:\n{}", out_all);
+    assert!(!out_all.contains("let y = x + 1;"), "compact mode must not expand function body:\n{}", out_all);
+    assert!(!out_all.contains("[fn]"), "must not include [fn] tag:\n{}", out_all);
+    assert!(
+        out_all.find("@@ z_def.rs").unwrap() < out_all.find("@@ a_use1.rs").unwrap(),
+        "def file must still be sorted before ref files:\n{}",
+        out_all
+    );
+    assert!(
+        out_all.contains("[tip: narrow matches with kind='def'|'ref'|'fn'|'struct'|'class'|'ns']"),
+        "missing kind tip when kind omitted:\n{}",
+        out_all
+    );
+
+    // 2. Explicit kind='ref' + >2 matches (3 refs) -> compact grouped output, NO kind tip
+    let mut g_ref = GrepOptions::default();
+    g_ref.pattern = "shared_op".into();
+    g_ref.kind = "ref".into();
+    let (out_ref, _) = grep_search(&ctx, &g_ref).unwrap();
+    assert!(out_ref.contains("@@ a_use1.rs (1 match, first: L2) @@"), "got:\n{}", out_ref);
+    assert!(!out_ref.contains("z_def.rs"), "kind=ref should exclude def:\n{}", out_ref);
+    assert!(!out_ref.contains("narrow matches with kind="), "must not show kind tip when kind was specified:\n{}", out_ref);
+
+    // 3. Explicit kind='def' -> 1 match (<= 2) -> expanded full function body, no [fn] tag, no kind tip
+    let mut g_def = GrepOptions::default();
+    g_def.pattern = "shared_op".into();
+    g_def.kind = "def".into();
+    let (out_def, _) = grep_search(&ctx, &g_def).unwrap();
+    assert!(out_def.contains("@@ z_def.rs:1-4 / 4 (match: L1) @@"), "got:\n{}", out_def);
+    assert!(out_def.contains("let y = x + 1;"), "single def should expand:\n{}", out_def);
+    assert!(!out_def.contains("[fn]"), "must not include [fn] tag:\n{}", out_def);
+    assert!(!out_def.contains("narrow matches with kind="), "must not show kind tip:\n{}", out_def);
 
     let _ = fs::remove_dir_all(&dir);
 }
