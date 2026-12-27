@@ -21,25 +21,36 @@ pub struct FeedbackRecord {
     pub message: String,
 }
 
-pub fn feedback_file_path() -> Result<PathBuf, ApiError> {
+fn resolve_feedback_path() -> Result<(PathBuf, bool), ApiError> {
     if let Ok(custom) = std::env::var("HUSH_FEEDBACK_FILE") {
         let t = custom.trim();
         if !t.is_empty() {
-            return Ok(PathBuf::from(t));
+            return Ok((PathBuf::from(t), true));
         }
     }
     home_dir()
-        .map(|h| h.join(".hush").join("feedback.jsonl"))
+        .map(|h| (h.join(".hush").join("feedback.jsonl"), false))
         .ok_or_else(|| ApiError::internal("cannot determine home directory"))
 }
 
-pub fn record_feedback(ctx: &ExecContext, message: &str) -> Result<(String, Value), ApiError> {
-    let path = feedback_file_path()?;
-    if let Some(sb) = &ctx.sandbox_root {
-        if !crate::sandbox::is_path_within_root(sb, &path) {
-            return Err(ApiError::new("SANDBOX_VIOLATION", format!("feedback path escapes sandbox: {}", path.display())));
+pub fn feedback_file_path() -> Result<PathBuf, ApiError> {
+    resolve_feedback_path().map(|(p, _)| p)
+}
+
+pub fn check_feedback_sandbox(sandbox_root: Option<&Path>, path: &Path, is_custom: bool) -> Result<(), ApiError> {
+    if is_custom {
+        if let Some(sb) = sandbox_root {
+            if !crate::sandbox::is_path_within_root(sb, path) {
+                return Err(ApiError::new("SANDBOX_VIOLATION", format!("feedback path escapes sandbox: {}", path.display())));
+            }
         }
     }
+    Ok(())
+}
+
+pub fn record_feedback(ctx: &ExecContext, message: &str) -> Result<(String, Value), ApiError> {
+    let (path, is_custom) = resolve_feedback_path()?;
+    check_feedback_sandbox(ctx.sandbox_root.as_deref(), &path, is_custom)?;
     record_feedback_to_path(ctx, message, &path)
 }
 

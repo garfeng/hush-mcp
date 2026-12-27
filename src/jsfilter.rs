@@ -475,7 +475,7 @@ fn eval_embedded_native_inner(name: &str, input: &JsFilterInput, forced: bool) -
             return Some(JsFilterOutput { filter_name: name.into(), text, summary, truncated });
         }
         let non_empty: Vec<_> = entries.into_iter().filter(|(_, l)| !l.trim().is_empty()).collect();
-        if name == "powershell.js" && non_empty.len() <= 12 { return None; }
+        if name == "powershell.js" && non_empty.len() <= 80 { return None; }
         if name == "go.js" && non_empty.is_empty() { return Some(JsFilterOutput { filter_name: name.into(), text: "OK".into(), summary: "go OK".into(), truncated: false }); }
         let (text, truncated) = format_hunks(&non_empty[non_empty.len().saturating_sub(rule.spec.ok_tail)..], total, input.max_chars);
         return Some(JsFilterOutput { filter_name: name.into(), text, summary: rule.spec.ok_lbl.into(), truncated });

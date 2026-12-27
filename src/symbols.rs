@@ -2,11 +2,11 @@ use crate::error::ApiError;
 use crate::types::home_dir;
 use rquickjs::{Context, Ctx, Runtime, Value as JsValue};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -112,10 +112,8 @@ impl Drop for DeadlineGuard {
     }
 }
 
-static JS_INIT_COUNT: AtomicUsize = AtomicUsize::new(0);
-
 pub fn persistent_js_init_count() -> usize {
-    JS_INIT_COUNT.load(Ordering::Relaxed)
+    JS_INIT_COUNT.with(|c| c.get())
 }
 
 fn monotonic_ms() -> u64 {
@@ -124,6 +122,7 @@ fn monotonic_ms() -> u64 {
 }
 
 thread_local! {
+    static JS_INIT_COUNT: Cell<usize> = const { Cell::new(0) };
     static JS_ENGINE: RefCell<Option<PersistentJsEngine>> = const { RefCell::new(None) };
 }
 
@@ -146,7 +145,7 @@ impl PersistentJsEngine {
             Ok(())
         })
         .map_err(ApiError::internal)?;
-        JS_INIT_COUNT.fetch_add(1, Ordering::Relaxed);
+        JS_INIT_COUNT.with(|c| c.set(c.get() + 1));
         Ok(Self {
             _rt: rt,
             ctx,

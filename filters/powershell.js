@@ -18,7 +18,7 @@ function filter(ctx) {
       return { text: r.text, summary: slice[slice.length - 1][1].trim(), truncated: Boolean(r.truncated) };
     }
     const nonEmpty = entries.filter(([, l]) => l.trim() !== "");
-    if (nonEmpty.length <= 12) return null;
+    if (nonEmpty.length <= 80) return null;
     const r = hush.formatChunks(nonEmpty.slice(-6), total, ctx.max_chars || 0);
     return { text: r.text, summary: `pwsh OK (${nonEmpty.length}L -> 6L)`, truncated: Boolean(r.truncated) };
   }

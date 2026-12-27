@@ -2866,3 +2866,59 @@ fn test_direct_exec_posix_builtins_pipeline_and_chain_headers() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
+    use hush::feedback::check_feedback_sandbox;
+    use hush::jsfilter::{eval_single_js_filter, run_js_filters, JsFilterInput, EMBEDDED_JS_FILTERS};
+
+    let dir = temp_dir("pwsh_fb_fix");
+    let vec_47: Vec<String> = (1..=47).map(|i| format!("{:4} src/file_{}.rs", i * 10, i)).collect();
+    let lines_47 = vec_47.join("\n") + "\n";
+    let input_47 = JsFilterInput {
+        cmd: "pwsh -NoProfile -Command \"Get-ChildItem\"".into(),
+        stdout: lines_47.clone(),
+        stderr: String::new(),
+        combined: lines_47,
+        lines: vec_47,
+        cwd: dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 50,
+        builtin: false,
+        max_chars: 9216,
+    };
+    let ps_js = EMBEDDED_JS_FILTERS
+        .iter()
+        .find(|(name, _)| *name == "powershell.js")
+        .map(|(_, src)| *src)
+        .expect("embedded powershell.js");
+    // 47 non-empty lines: neither JS nor native powershell.js should tail-truncate
+    assert!(eval_single_js_filter("powershell.js", ps_js, &input_47, 500).unwrap().is_none());
+    let native_res = run_js_filters(&input_47, &dir);
+    assert!(
+        native_res.as_ref().map(|r| r.filter_name.as_str()) != Some("powershell.js"),
+        "expected powershell.js to pass through <=80L clean output, got: {:?}",
+        native_res
+    );
+
+    // 100 non-empty lines: still compressed by powershell.js
+    let vec_100: Vec<String> = (1..=100).map(|i| format!("row {}", i)).collect();
+    let lines_100 = vec_100.join("\n") + "\n";
+    let input_100 = JsFilterInput {
+        stdout: lines_100.clone(),
+        combined: lines_100,
+        lines: vec_100,
+        ..input_47
+    };
+    let res_100 = eval_single_js_filter("powershell.js", ps_js, &input_100, 500).unwrap();
+    assert!(res_100.is_some(), "expected >80L pwsh output to be compressed");
+
+    // Default ~/.hush/feedback.jsonl is exempt from workspace sandbox; custom path outside sandbox is blocked
+    let outside = dir.parent().unwrap().join("outside_feedback.jsonl");
+    assert!(check_feedback_sandbox(Some(&dir), &outside, false).is_ok());
+    let err = check_feedback_sandbox(Some(&dir), &outside, true).unwrap_err();
+    assert_eq!(err.code, "SANDBOX_VIOLATION");
+    assert!(check_feedback_sandbox(Some(&dir), &dir.join("inside.jsonl"), true).is_ok());
+
+    let _ = fs::remove_dir_all(&dir);
+}
