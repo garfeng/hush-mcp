@@ -8,7 +8,7 @@ use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
 use crate::feedback::record_feedback;
 use crate::fs_ops::{
-    copy_path, delete_path, find_files, grep_search, list_dir, merge_split_path_slices,
+    copy_path, delete_path, find_files, glob_match, grep_search, list_dir, merge_split_path_slices,
     mkdir_path, move_path, read_file_lines, read_text_file_bounded, stat_path_opts, sysinfo,
     tree_dir_opts, which_cmd, which_cmds, GrepOptions, DEFAULT_WALK_DEPTH,
 };
@@ -574,11 +574,41 @@ pub fn exec_builtin_command(
         }
         "ls" => (|| {
             let p = CMD_LS.parse(args)?;
-            list_dir(ctx, p.pos().last().map(|s| s.as_str()).unwrap_or(""), p.num_or("-d", 1)?, p.has("-a"), p.num_or("-n", 500)?)
+            let depth = p.num_opt("-d")?.unwrap_or_else(|| if p.has("-R") { DEFAULT_WALK_DEPTH } else { 1 });
+            let (show_hidden, lim) = (p.has("-a"), p.num_or("-n", 500)?);
+            let paths = p.pos();
+            if paths.len() <= 1 {
+                return list_dir(ctx, paths.first().map(|s| s.as_str()).unwrap_or(""), depth, show_hidden, lim);
+            }
+            let (mut out, mut vals) = (String::new(), Vec::with_capacity(paths.len()));
+            for path in paths {
+                let (t, v) = list_dir(ctx, path, depth, show_hidden, lim)?;
+                out.push_str(&format!("=== {} ===\n{}", path, t));
+                vals.push(v);
+            }
+            Ok((out, one_or_many_json(vals)))
         })(),
         "tree" => (|| {
-            let p = CMD_TREE.parse(args)?;
-            tree_dir_opts(ctx, p.pos().last().map(|s| s.as_str()).unwrap_or(""), p.num_or("-d", 3)?, p.num_or("-n", 200)?, p.has("-a"), p.has("-D"))
+            let mut norm = Vec::with_capacity(args.len());
+            let mut i = 0;
+            while i < args.len() {
+                if args[i] == "-I" && i + 1 < args.len() { i += 2; continue; }
+                norm.push(args[i].clone());
+                i += 1;
+            }
+            let p = CMD_TREE.parse(&norm)?;
+            let (depth, lim, hidden, dirs_only) = (p.num_or("-d", 3)?, p.num_or("-n", 200)?, p.has("-a"), p.has("-D"));
+            let paths = p.pos();
+            if paths.len() <= 1 {
+                return tree_dir_opts(ctx, paths.first().map(|s| s.as_str()).unwrap_or(""), depth, lim, hidden, dirs_only);
+            }
+            let (mut out, mut vals) = (String::new(), Vec::with_capacity(paths.len()));
+            for path in paths {
+                let (t, v) = tree_dir_opts(ctx, path, depth, lim, hidden, dirs_only)?;
+                out.push_str(&format!("=== {} ===\n{}", path, t));
+                vals.push(v);
+            }
+            Ok((out, one_or_many_json(vals)))
         })(),
         "cat" => (|| {
             let p = CMD_CAT.parse(args)?;
@@ -657,19 +687,52 @@ pub fn exec_builtin_command(
             Ok((out, one_or_many_json(vals)))
         })(),
         "grep" => (|| {
-            let p = CMD_GREP.parse(args)?;
+            let mut norm = Vec::with_capacity(args.len());
+            let (mut i, mut after_sep) = (0, false);
+            while i < args.len() {
+                let tok = args[i].as_str();
+                if !after_sep && tok == "--" { after_sep = true; norm.push(args[i].clone()); i += 1; continue; }
+                if !after_sep {
+                    if matches!(tok, "--exclude-dir" | "--exclude") && i + 1 < args.len() { i += 2; continue; }
+                    if tok.starts_with("--exclude-dir=") || tok.starts_with("--exclude=") || tok.starts_with("--color=") || tok == "--color" { i += 1; continue; }
+                }
+                norm.push(args[i].clone());
+                i += 1;
+            }
+            let p = CMD_GREP.parse(&norm)?;
             check_global(p.pre_sep_pos(), "grep")?;
             let pos = p.pos();
-            if pos.is_empty() { return Err(ApiError::usage("usage: hush grep [flags] <pattern> [path...]")); }
+            let (raw_pat, paths_slice): (String, &[String]) = if let Some(ep) = p.str_opt("-e") {
+                (ep.to_string(), pos)
+            } else {
+                if pos.is_empty() { return Err(ApiError::usage("usage: hush grep [flags] <pattern> [path...]")); }
+                (pos[0].clone(), &pos[1..])
+            };
             let local_unesc = p.has("--unescape") && !ctx.opts.unescape;
-            let pattern = if local_unesc { unescape_unicode(&pos[0]) } else { pos[0].clone() };
-            if pos.len() == 1 && !stdin_bytes.is_empty() {
+            let mut pattern = if local_unesc { unescape_unicode(&raw_pat) } else { raw_pat };
+            let mut fixed = p.has("-F");
+            if p.has("-w") {
+                if fixed {
+                    let mut esc = String::with_capacity(pattern.len() * 2);
+                    for c in pattern.chars() {
+                        if matches!(c, '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$') {
+                            esc.push('\\');
+                        }
+                        esc.push(c);
+                    }
+                    pattern = format!(r"\b{}\b", esc);
+                    fixed = false;
+                } else {
+                    pattern = format!(r"\b(?:{})\b", pattern);
+                }
+            }
+            if paths_slice.is_empty() && !stdin_bytes.is_empty() {
                 let content = String::from_utf8_lossy(stdin_bytes);
                 let vo = ViewOptions {
                     mode: "grep".into(),
                     pattern,
                     ignore_case: p.has("-i"),
-                    fixed: p.has("-F"),
+                    fixed,
                     context: p.num_opt("-C")?.unwrap_or(0),
                     limit: p.num_or("-m", 200)?,
                     ..Default::default()
@@ -679,15 +742,15 @@ pub fn exec_builtin_command(
             let (explicit_c, explicit_b, explicit_a) = (p.num_opt("-C")?, p.num_opt("-B")?, p.num_opt("-A")?);
             let (before, after) = (explicit_b.unwrap_or(0), explicit_a.unwrap_or(0));
             let explicit_context = explicit_c.is_some() || explicit_b.is_some() || explicit_a.is_some();
-            let paths = if pos.len() > 1 { pos[1..].to_vec() } else { Vec::new() };
+            let paths = paths_slice.to_vec();
             let gopts = GrepOptions {
                 pattern,
-                path: pos.get(1).cloned().unwrap_or_else(|| ".".into()),
+                path: paths.first().cloned().unwrap_or_else(|| ".".into()),
                 paths,
                 glob: p.str_or("-g", "").into(),
                 kind: p.str_or("--symbol-kind", "all").into(),
                 ignore_case: p.has("-i"),
-                fixed: p.has("-F"),
+                fixed,
                 files_only: p.has("-l"),
                 count_only: p.has("-c"),
                 context: GrepOptions::resolve_context(explicit_c, before, after),
@@ -700,17 +763,77 @@ pub fn exec_builtin_command(
             grep_search(ctx, &gopts)
         })(),
         "find" => (|| {
-            let p = CMD_FIND.parse(args)?;
-            let (mut path, mut pattern, fuzzy) = (String::new(), p.str_or("--name", "").to_string(), p.str_or("-q", ""));
-            let kind = match p.str_or("-t", "") { "f" | "file" => "file", "d" | "dir" | "directory" => "dir", o => o };
-            let pos = p.pos();
-            if pos.len() == 1 {
-                if pattern.is_empty() && fuzzy.is_empty() && !ctx.resolve_path(&pos[0]).is_ok_and(|rp| rp.is_dir()) { pattern = pos[0].clone(); }
-                else { path = pos[0].clone(); }
-            } else if pos.len() >= 2 {
-                if pattern.is_empty() && fuzzy.is_empty() { pattern = pos[0].clone(); path = pos[1].clone(); } else { path = pos[0].clone(); }
+            let mut norm = Vec::with_capacity(args.len());
+            let (mut exclude_globs, mut include_path_globs) = (Vec::<String>::new(), Vec::<String>::new());
+            let (mut i, mut negate) = (0, false);
+            while i < args.len() {
+                let tok = args[i].as_str();
+                if matches!(tok, "-not" | "!") { negate = true; i += 1; continue; }
+                if matches!(tok, "-a" | "-and" | "-o" | "-or" | "(" | ")") { i += 1; continue; }
+                if tok == "-mindepth" && i + 1 < args.len() { i += 2; continue; }
+                if matches!(tok, "-path" | "-ipath" | "-wholename" | "-iwholename") && i + 1 < args.len() {
+                    if negate { exclude_globs.push(args[i + 1].clone()); negate = false; }
+                    else { include_path_globs.push(args[i + 1].clone()); }
+                    i += 2;
+                    continue;
+                }
+                if negate && matches!(tok, "-name" | "-iname" | "--name") && i + 1 < args.len() {
+                    exclude_globs.push(args[i + 1].clone());
+                    negate = false;
+                    i += 2;
+                    continue;
+                }
+                negate = false;
+                norm.push(args[i].clone());
+                i += 1;
             }
-            find_files(ctx, &path, &pattern, fuzzy, kind, p.num_or("-d", 0)?, p.num_or("-n", 200)?)
+            let p = CMD_FIND.parse(&norm)?;
+            let (mut pattern, fuzzy) = (p.str_or("--name", "").to_string(), p.str_or("-q", ""));
+            let kind = match p.str_or("-t", "") { "f" | "file" => "file", "d" | "dir" | "directory" => "dir", o => o };
+            let (depth, lim) = (p.num_or("-d", 0)?, p.num_or("-n", 200)?);
+            let pos = p.pos();
+            let has_explicit_filter = !pattern.is_empty() || !fuzzy.is_empty() || !kind.is_empty()
+                || !exclude_globs.is_empty() || !include_path_globs.is_empty();
+            let search_paths: Vec<String> = if pos.is_empty() {
+                vec![String::new()]
+            } else if has_explicit_filter || pos.iter().all(|s| ctx.resolve_path(s).is_ok_and(|rp| rp.exists())) {
+                pos.to_vec()
+            } else if pos.len() == 1 {
+                pattern = pos[0].clone();
+                vec![String::new()]
+            } else {
+                pattern = pos[0].clone();
+                pos[1..].to_vec()
+            };
+            let filter_lines = |raw_text: String| -> String {
+                if exclude_globs.is_empty() && include_path_globs.is_empty() { return raw_text; }
+                let mut kept = String::new();
+                for line in raw_text.lines() {
+                    if line.starts_with("... [") { kept.push_str(line); kept.push('\n'); continue; }
+                    let clean = line.trim_end_matches('/');
+                    let fname = clean.rsplit('/').next().unwrap_or(clean);
+                    let excluded = exclude_globs.iter().any(|g| glob_match(g, clean) || glob_match(g, fname));
+                    if excluded { continue; }
+                    if !include_path_globs.is_empty() && !include_path_globs.iter().any(|g| glob_match(g, clean)) { continue; }
+                    kept.push_str(line);
+                    kept.push('\n');
+                }
+                kept
+            };
+            if search_paths.len() == 1 {
+                let (t, v) = find_files(ctx, &search_paths[0], &pattern, fuzzy, kind, depth, lim)?;
+                return Ok((filter_lines(t), v));
+            }
+            let (mut out, mut vals) = (String::new(), Vec::with_capacity(search_paths.len()));
+            for sp in &search_paths {
+                let (t, v) = find_files(ctx, sp, &pattern, fuzzy, kind, depth, lim)?;
+                let ft = filter_lines(t);
+                if !ft.is_empty() {
+                    out.push_str(&format!("=== {} ===\n{}", sp, ft));
+                }
+                vals.push(v);
+            }
+            Ok((out, one_or_many_json(vals)))
         })(),
         "stat" => (|| {
             let p = CMD_STAT.parse(args)?;

@@ -3009,5 +3009,42 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     assert!(dn_out.text.contains("warning CS0219 x 2"), "missing aggregated warning:\n{}", dn_out.text);
     assert!(dn_out.text.contains("FAIL: overdraft"), "missing FAIL line:\n{}", dn_out.text);
 
+    // GNU bundled flags & multi-path compatibility for ls / tree / find / grep
+    fs::create_dir_all(dir.join("d1/sub")).unwrap();
+    fs::create_dir_all(dir.join("d2/skip")).unwrap();
+    fs::write(dir.join("d1/sub/a.rs"), "pub fn target_word() {}\npub fn target_word_extra() {}\n").unwrap();
+    fs::write(dir.join("d2/b.rs"), "pub fn target_word() {}\n").unwrap();
+    fs::write(dir.join("d2/skip/c.rs"), "pub fn target_word() {}\n").unwrap();
+    let gctx = ctx_for(&dir);
+
+    let (ls_out, _) = hush::shell::exec_builtin_command(
+        &gctx, "ls", &["-laR".into(), "d1".into(), "d2".into()], &[], false
+    ).unwrap().unwrap();
+    assert!(ls_out.contains("=== d1 ==="), "ls multi-dir missing d1:\n{}", ls_out);
+    assert!(ls_out.contains("=== d2 ==="), "ls multi-dir missing d2:\n{}", ls_out);
+    assert!(ls_out.contains("a.rs"), "ls -R missing nested a.rs:\n{}", ls_out);
+
+    let (tree_out, _) = hush::shell::exec_builtin_command(
+        &gctx, "tree", &["-L".into(), "3".into(), "d1".into(), "d2".into()], &[], false
+    ).unwrap().unwrap();
+    assert!(tree_out.contains("=== d1 ==="), "tree multi-dir missing d1:\n{}", tree_out);
+    assert!(tree_out.contains("=== d2 ==="), "tree multi-dir missing d2:\n{}", tree_out);
+
+    let (find_out, _) = hush::shell::exec_builtin_command(
+        &gctx, "find",
+        &["d1".into(), "d2".into(), "-type".into(), "f".into(), "-not".into(), "-path".into(), "*skip*".into()],
+        &[], false
+    ).unwrap().unwrap();
+    assert!(find_out.contains("a.rs") && find_out.contains("b.rs"), "find multi-path missing files:\n{}", find_out);
+    assert!(!find_out.contains("c.rs"), "find -not -path should exclude skip/c.rs:\n{}", find_out);
+
+    let (grep_out, _) = hush::shell::exec_builtin_command(
+        &gctx, "grep",
+        &["-rnI".into(), "-w".into(), "--include=*.rs".into(), "--exclude-dir=target".into(), "-e".into(), "target_word".into(), "d1".into()],
+        &[], false
+    ).unwrap().unwrap();
+    assert!(grep_out.contains("target_word()"), "grep -rnI -w -e missing match:\n{}", grep_out);
+    assert!(!grep_out.contains("target_word_extra"), "grep -w should not match partial word:\n{}", grep_out);
+
     let _ = fs::remove_dir_all(&dir);
 }

@@ -224,6 +224,50 @@ impl CommandSpec {
                 i += 1;
                 continue;
             }
+            // GNU bundled short switches (e.g. `-laR`, `-rnI`, `-in`, `-il`, `-rC 2`)
+            if tok.starts_with('-') && !tok.starts_with("--") && tok.len() > 2 && tok.is_ascii() {
+                let chars: Vec<char> = tok[1..].chars().collect();
+                let mut matched_defs: Vec<&FlagDef> = Vec::with_capacity(chars.len());
+                let mut all_ok = true;
+                for (idx, ch) in chars.iter().enumerate() {
+                    let single = format!("-{}", ch);
+                    if let Some(def) = self.flags.iter().find(|f| f.surface.supports_shell() && f.matches(&single)) {
+                        if def.value.is_some() && idx + 1 != chars.len() {
+                            all_ok = false;
+                            break;
+                        }
+                        matched_defs.push(def);
+                    } else {
+                        all_ok = false;
+                        break;
+                    }
+                }
+                if all_ok && !matched_defs.is_empty() {
+                    for def in &matched_defs {
+                        let key = def.canonical();
+                        if def.value.is_some() {
+                            if parsed.values.contains_key(key) {
+                                return Err(ApiError::usage(format!(
+                                    "duplicate flag '{}' for 'hush {}' (pass each value flag at most once)",
+                                    tok, self.name
+                                )));
+                            }
+                            if i + 1 < args.len() {
+                                parsed.values.insert(key, args[i + 1].clone());
+                                parsed.order.push(key);
+                                i += 1;
+                            } else {
+                                return Err(ApiError::usage(format!("flag '{}' requires a value", tok)));
+                            }
+                        } else {
+                            parsed.values.insert(key, "true".into());
+                            parsed.order.push(key);
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+            }
             if tok.starts_with('-') && tok != "-" {
                 match self.unknown_flags {
                     UnknownFlagMode::Ignore => { i += 1; continue; }
@@ -330,6 +374,7 @@ pub const GLOBAL_FLAGS: &[FlagDef] = &[
 const HEAD_TAIL_FLAGS: &[FlagDef] = &[
     vl!(&["-n", "--lines"], "<N>", Some("20"), "Number of lines to show (also accepts -nN or -N)"),
     sw!(&["--line-numbers"], "Prefix each line with 1-based line numbers", &["--line-number"]),
+    sw!(&["-q", "--quiet"], "Suppress file headers compatibility switch", &["--silent", "-v", "--verbose"]).surface(SurfaceMode::Shell),
 ];
 
 cmd!(CMD_CTX, "ctx", "Read", "Workspace snapshot (directory tree and optional symbol map)", "hush ctx [options] [path]",
@@ -340,30 +385,48 @@ cmd!(CMD_MAP, "map", "Read", "Multi-language code symbol skeleton with line rang
     flags: &[vl!(&["--max-files"], "<N>", Some("80"), "Max source files to scan"), vl!(&["--max-symbols"], "<N>", Some("40"), "Max symbols per file")],
     examples: &["hush map", "hush map src --max-files 40"]);
 
-cmd!(CMD_TREE, "tree", "Read", "Compact indented directory tree with file sizes", "hush tree [options] [path]",
-    flags: &[vl!(&["-d", "--depth", "-L"], "<N>", Some("3"), "Max traversal depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("200"), "Max entries to display"), sw!(&["-a", "--all"], "Include hidden files and directories"), sw!(&["-D", "--dirs-only"], "Show directories only")],
-    examples: &["hush tree -d 2", "hush tree --dirs-only src"]);
-
-cmd!(CMD_LS, "ls", "Read", "List directory entries with type, size, and mtime", "hush ls [options] [path]",
-    flags: &[vl!(&["-d", "--depth"], "<N>", Some("1"), "Listing depth", &["--max-depth"]), vl!(&["-n", "--limit"], "<N>", Some("500"), "Max entries"), sw!(&["-a", "--all"], "Include hidden entries", &["-la", "-al"]), sw!(&["-l"], "Long listing compatibility switch").surface(SurfaceMode::Shell)],
-    examples: &["hush ls", "hush ls -d 2 src"]);
-
-cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "hush find [options] [pattern] [path]",
+cmd!(CMD_TREE, "tree", "Read", "Compact indented directory tree with file sizes", "hush tree [options] [path...]",
     flags: &[
-        vl!(&["--name"], "<PAT>", None, "Glob or case-insensitive substring pattern", &["-name"]),
+        vl!(&["-d", "--depth", "-L"], "<N>", Some("3"), "Max traversal depth", &["--max-depth"]),
+        vl!(&["-n", "--limit"], "<N>", Some("200"), "Max entries to display"),
+        sw!(&["-a", "--all"], "Include hidden files and directories"),
+        sw!(&["-D", "--dirs-only"], "Show directories only"),
+        sw!(&["--noreport"], "GNU tree compatibility switch", &["-f", "-C", "--dirsfirst"]).surface(SurfaceMode::Shell),
+    ],
+    examples: &["hush tree -d 2", "hush tree --dirs-only src", "hush tree src tests"]);
+
+cmd!(CMD_LS, "ls", "Read", "List directory entries with type, size, and mtime", "hush ls [options] [path...]",
+    flags: &[
+        vl!(&["-d", "--depth"], "<N>", Some("1"), "Listing depth", &["--max-depth"]),
+        vl!(&["-n", "--limit"], "<N>", Some("500"), "Max entries"),
+        sw!(&["-a", "--all"], "Include hidden entries", &["-A", "--almost-all", "-la", "-al"]),
+        sw!(&["-R", "--recursive"], "List subdirectories recursively"),
+        sw!(&["-l"], "GNU ls compatibility switches", &["-h", "--human-readable", "-1", "-F", "--classify", "-S", "-t", "-r"]).surface(SurfaceMode::Shell),
+    ],
+    examples: &["hush ls", "hush ls -la src tests", "hush ls -R src"]);
+
+cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "hush find [options] [path...]",
+    flags: &[
+        vl!(&["--name"], "<PAT>", None, "Glob or case-insensitive substring pattern", &["-name", "-iname"]),
         vl!(&["-q", "--fuzzy"], "<QUERY>", None, "Fuzzy filename query"),
         vl!(&["-t", "--type"], "<file|dir>", None, "Filter by type: file (f) or dir (d)", &["-type"]),
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max depth (default 20, hard cap 64)", &["-maxdepth", "--max-depth"]),
         vl!(&["-n", "--limit"], "<N>", Some("200"), "Max matches"),
+        sw!(&["-print"], "GNU find compatibility switch", &["-print0"]).surface(SurfaceMode::Shell),
     ],
-    examples: &["hush find \"*.rs\" src", "hush find handler src", "hush find -t d -d 2 ."]);
+    examples: &["hush find \"*.rs\" src", "hush find src tests -type f", "hush find -t d -d 2 ."]);
 
 cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "hush grep [flags] <pattern> [path...]",
     flags: &[
-        sw!(&["-i", "--ignore-case"], "Case-insensitive search"), sw!(&["-F", "--literal"], "Literal substring search (disable regex)", &["--fixed-strings"]),
-        sw!(&["-l", "--files-with-matches"], "Print matching file paths only"), sw!(&["-c", "--count"], "Print match count per matching file"),
+        vl!(&["-e", "--regexp"], "<PAT>", None, "Search pattern (optional explicit form)"),
+        sw!(&["-i", "--ignore-case"], "Case-insensitive search"),
+        sw!(&["-F", "--literal"], "Literal substring search (disable regex)", &["--fixed-strings"]),
+        sw!(&["-w", "--word-regexp"], "Match whole words only"),
+        sw!(&["-l", "--files-with-matches"], "Print matching file paths only"),
+        sw!(&["-c", "--count"], "Print match count per matching file"),
         sw!(&["-n", "--line-number"], "Include line numbers (always enabled)").surface(SurfaceMode::Shell),
-        vl!(&["-g", "--glob"], "<PAT>", None, "Filter files by glob (e.g. \"*.rs\")"),
+        sw!(&["-r", "--recursive"], "GNU grep compatibility switches (recursive & regex enabled by default)", &["-R", "-E", "--extended-regexp", "-I", "-H", "--with-filename", "--no-heading"]).surface(SurfaceMode::Shell),
+        vl!(&["-g", "--glob"], "<PAT>", None, "Filter files by glob (e.g. \"*.rs\")", &["--include"]),
         vl!(&["-k", "--symbol-kind"], "<KIND>", Some("all"), "Symbol kind filter: all|def|ref or language kind/alias (e.g. fn, struct, class, ns, method; omit -C to enable)", &["--kind"]),
         vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines before & after match"),
         vl!(&["-A", "--after-context"], "<N>", Some("0"), "Context lines after match"),
@@ -372,7 +435,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
         vl!(&["-d", "--depth"], "<N>", Some("20"), "Max directory traversal depth (hard cap 64)", &["--max-depth"]),
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern").surface(SurfaceMode::Shell),
     ],
-    examples: &["hush grep \"fn main\" src tests", "hush grep --symbol-kind fn compute src", "hush grep -i -C 0 TODO .", "hush grep -g \"*.rs\" -A 3 \"pub struct\" src"],
+    examples: &["hush grep \"fn main\" src tests", "hush grep -rn \"foo\" src", "hush grep -k fn compute src", "hush grep -g \"*.rs\" -A 3 \"pub struct\" src"],
     notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
 
 cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "hush cat [options] <file[:start-end]> [...]",
