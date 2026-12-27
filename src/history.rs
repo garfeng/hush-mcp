@@ -210,8 +210,8 @@ pub fn apply_client_output_policy(opts: &GlobalOptions, data: &mut Map<String, V
     Ok(())
 }
 
-fn history_missing_arg_err(opts: &GlobalOptions, sub: &str, cli_usage: &str, mcp_msg: &str) -> ApiError {
-    if opts.mcp_mode { ApiError::usage(format!("history {} {}", sub, mcp_msg)) } else { ApiError::usage(cli_usage) }
+fn history_missing_arg_err(usage: &str) -> ApiError {
+    ApiError::usage(usage)
 }
 
 pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(String, Value), ApiError> {
@@ -227,14 +227,14 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
         "tail" | "t" | "head" | "h" => {
             let p = CMD_HISTORY.parse(rest)?;
             let mode = if matches!(sub.as_str(), "head" | "h") { "head" } else { "tail" };
-            let id = p.pos().first().ok_or_else(|| history_missing_arg_err(opts, mode, "history subcommand requires <history_id>", "requires 'history_id'"))?;
+            let id = p.pos().first().ok_or_else(|| history_missing_arg_err("usage: history <tail|head> [-n N] <history_id>"))?;
             let (out, meta) = apply_view(&load_history(&dir, id)?, &ViewOptions { mode: mode.into(), lines: p.num_or("-n", 80)?, line_numbers: p.has("--line-numbers"), ..Default::default() })?;
             Ok((out, json!({ "history_id": id, "view": meta })))
         }
         "grep" | "g" => {
             let p = CMD_HISTORY.parse(rest)?;
             if p.pos().len() < 2 {
-                return Err(history_missing_arg_err(opts, "grep", "usage: hush history grep [-i] [-F] [-C N] <pattern> <history_id>", "requires 'pattern' and 'history_id'"));
+                return Err(history_missing_arg_err("usage: history grep [-i] [-F] [-C N] <pattern> <history_id>"));
             }
             let v = ViewOptions { mode: "grep".into(), pattern: p.pos()[0].clone(), ignore_case: p.has("-i"), fixed: p.has("-F"), is_regex: false, context: p.num_or("-C", 1)?, limit: p.num_or("-m", 100)?, ..Default::default() };
             let (out, meta) = apply_view(&load_history(&dir, &p.pos()[1])?, &v)?;
@@ -252,7 +252,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                     s => { pos.push(s.to_string()); i += 1; }
                 }
             }
-            let id = pos.first().ok_or_else(|| history_missing_arg_err(opts, "cat", "usage: hush history cat [--start N] [--end N] [-n] <history_id>", "requires 'history_id'"))?;
+            let id = pos.first().ok_or_else(|| history_missing_arg_err("usage: history cat [-s N] [-e N] [-n] <history_id>"))?;
             let content = load_history(&dir, id)?;
             let norm = normalize_lines(&content);
             let lines = split_normalized_lines(&norm);
@@ -265,7 +265,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
             let (mut ln, mut verbatim, mut id) = (false, opts.full_output, String::new());
             for a in rest { match a.as_str() { "-n" | "--line-number" | "--line-numbers" => ln = true, "--full" => verbatim = true, s if id.is_empty() => id = s.into(), _ => {} } }
             if id.is_empty() {
-                return Err(history_missing_arg_err(opts, "full", "usage: hush history full [-n] [--full] <history_id>", "requires 'history_id'"));
+                return Err(history_missing_arg_err("usage: history full [-n] [--full] <history_id>"));
             }
             let content = load_history(&dir, &id)?;
             let norm = normalize_lines(&content);

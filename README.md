@@ -61,11 +61,11 @@ Copy the printed snippet and paste it to your AI Agent (Antigravity, Claude Code
 # Instant workspace snapshot (directory tree + multi-language symbol map)
 hush ctx
 
-# Combine multiple exploration steps in one turn
-hush batch "@tree src -d 2" "@grep TODO src" "@cat Cargo.toml:1-30"
+# Search definitions across multiple paths with symbol filtering
+hush grep -k def "fn main" src/ tests/
 
-# Run build/test checks concurrently (each step still filtered & archived)
-hush batch --async "@run cargo fmt --check" "@run cargo test"
+# Run commands directly with && / | / > (no PowerShell wrapper)
+hush "cargo fmt --check && cargo test"
 
 # Inspect your own token & round-trip savings
 hush stats -d 7
@@ -78,17 +78,13 @@ hush history grep -C 2 "error" <history_id>
 
 ## Built-in MCP Server (`hush mcp`)
 
-`hush mcp` exposes **7 orthogonal tools** with standard MCP `ToolAnnotations`, unified filtering, `history_id` archiving, and `hush stats` tracking:
+`hush mcp` exposes **3 orthogonal tools** with standard MCP `ToolAnnotations`, zero-escape `argv` execution, on-demand `--help`, unified filtering, `history_id` archiving, and `hush stats` tracking:
 
 | Tool | Purpose |
 | --- | --- |
-| `hush_explore` | Read-only explorer (default `ctx`; also `grep`, `find`, `cat`, `head`, `tail`, `ls`, `tree`, `map`, `stat`) |
-| `hush_batch` | Multi-step `@directive` DSL in one call (serial or `async: true`) |
-| `hush_edit` | Single-file UTF-8 edit (`replace` via `old_text`/`new_text`, `lines`, or `write`) |
-| `hush_patch` | Atomic multi-file unified diff (`git apply --check` + apply) |
-| `hush_fs` | Sandboxed filesystem operations (`mkdir`, `cp`, `mv`, `rm`) |
-| `hush_run` | Shell command execution with denoising, QuickJS filters, and `history_id` |
-| `hush_meta` | Server `status`, `stats`, `history`, and `feedback` |
+| `hush` | Run POSIX builtins, hush builtins (`ctx`, `map`, `tree`, `history`, `stats`, `jobs`, `feedback`, `help`), or external commands via zero-escape `argv` (supports standalone `&&`/`||`/`;`/`|`/`>`/`>>`/`2>&1`/`KEY=VAL`; call with no args or `["help"]` for builtin index, `["<cmd>", "--help"]` for flags) |
+| `hush_edit` | Targeted search-and-replace or line-range edit on an existing file (single or atomic batch `edits[]`) |
+| `hush_write` | Create, overwrite, or append to a file inside the workspace sandbox |
 
 ### Local stdio Mode (Default)
 

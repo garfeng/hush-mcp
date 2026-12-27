@@ -61,11 +61,11 @@ hush init
 # 一键获取项目快照（目录树 + 多语言代码符号骨架）
 hush ctx
 
-# 一次调用完成多步探索
-hush batch "@tree src -d 2" "@grep TODO src" "@cat Cargo.toml:1-30"
+# 多路径精确搜索代码定义
+hush grep -k def "fn main" src/ tests/
 
-# 并发运行多项检查（每步独立过滤与归档）
-hush batch --async "@run cargo fmt --check" "@run cargo test"
+# 直接执行命令链（支持 && / | / >，无需经过 PowerShell）
+hush "cargo fmt --check && cargo test"
 
 # 查看本机近期字节、调用轮次与 Token 节省统计
 hush stats -d 7
@@ -78,17 +78,13 @@ hush history grep -C 2 "error" <history_id>
 
 ## 内置 MCP 服务器（`hush mcp`）
 
-`hush mcp` 提供 **7 个正交的一级工具**，自带标准 MCP `ToolAnnotations`、统一过滤链、`history_id` 归档与 `hush stats` 统计：
+`hush mcp` 提供 **3 个正交工具**，自带标准 MCP `ToolAnnotations`、零转义 `argv` 执行、按需 `--help`、统一过滤链、`history_id` 归档与 `hush stats` 统计：
 
 | 工具 | 用途 |
 | --- | --- |
-| `hush_explore` | 只读工作区探索（默认 `ctx`，支持 `grep`、`find`、`cat`、`head`、`tail`、`ls`、`tree`、`map`、`stat`） |
-| `hush_batch` | 单次调用执行多步 `@directive` 批处理（支持串行或 `async: true` 并发） |
-| `hush_edit` | 单文件 UTF-8 原子编辑（支持 `old_text`/`new_text` 替换、`lines` 行范围替换与 `write` 整文件写入） |
-| `hush_patch` | 多文件 Unified Diff 原子校验与应用（`git apply --check` + 应用） |
-| `hush_fs` | 沙箱内文件与目录管理（`mkdir`、`cp`、`mv`、`rm`） |
-| `hush_run` | 执行 Shell 命令，自动降噪过滤并归档 `history_id` |
-| `hush_meta` | 查询服务 `status`、`stats` 统计、`history` 历史日志或记录 `feedback` 反馈 |
+| `hush` | 通过零转义 `argv` 运行 POSIX 内置命令、hush 专属命令（`ctx`/`map`/`tree`/`history`/`stats`/`jobs`/`feedback`/`help`）或任意外部命令（支持独立操作符 `&&`/`||`/`;`/`|`/`>`/`>>`/`2>&1`/`KEY=VAL`；无参或 `["help"]` 查目录，`["<cmd>", "--help"]` 查选项） |
+| `hush_edit` | 现有文件精准局部替换或行范围编辑（单点替换与原子批量 `edits[]`） |
+| `hush_write` | 沙箱内新建、覆盖或追加文件 |
 
 ### 本地 stdio 模式（默认，零网络零鉴权）
 
