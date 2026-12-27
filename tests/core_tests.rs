@@ -2905,3 +2905,13 @@ fn test_grep_compact_multi_match_threshold_and_kind_tip() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_default_filter_preserves_blank_lines_without_false_compression() {
+    let dir = temp_dir("default_no_blank_collapse");
+    let raw = "\nColA  ColB\n----  ----\n1     2\n\n\n";
+    let res = denoise_command_output("echo table", raw, "", &dir.display().to_string(), 0, 10, "", 16384);
+    assert!(!res.compressed, "blank-only lines must not falsely mark output as compressed:\n{}", res.text);
+    assert!(!res.text.contains("[filtered by default.js"), "must not emit footer when nothing was filtered:\n{}", res.text);
+    let _ = fs::remove_dir_all(&dir);
+}

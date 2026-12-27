@@ -10,7 +10,6 @@ function dedupEntries(entries) {
   const out = [];
   let prev = null;
   let repeatCount = 0;
-  let blankRun = 0;
 
   function flushRepeat() {
     if (repeatCount > 0) {
@@ -23,12 +22,10 @@ function dedupEntries(entries) {
     const [n, line] = entries[i];
     if (line.trim() === "") {
       flushRepeat();
-      blankRun++;
-      if (blankRun <= 1) out.push([n, ""]);
-      prev = "";
+      out.push([n, line]);
+      prev = null;
       continue;
     }
-    blankRun = 0;
     if (prev === line) {
       repeatCount++;
       continue;

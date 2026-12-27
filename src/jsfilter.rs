@@ -531,12 +531,11 @@ fn eval_native_default(input: &JsFilterInput) -> JsFilterOutput {
         Regex::new(r"(?i)^.+?:\d+(?::\d+)?:\s*(?:error|fatal|warning)|^(?:error|fatal|panic|traceback|exception|fail(?:ed)?)\b|\b(?:CS\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b").unwrap(),
         Regex::new(r"(?i)\bwarning(?:\s+[A-Z0-9]+)?\s*:").unwrap(),
     ));
-    let (mut deduped, mut prev, mut rc, mut blanks) = (Vec::with_capacity(input.lines.len()), None::<String>, 0usize, 0usize);
+    let (mut deduped, mut prev, mut rc) = (Vec::with_capacity(input.lines.len()), None::<String>, 0usize);
     let flush = |out: &mut Vec<(usize, String)>, rc: &mut usize| { if *rc > 0 { out.push((0, format!("  ... (repeated {} more times)", *rc))); *rc = 0; } };
     for (i, raw) in input.lines.iter().enumerate() {
         let line = relativize_path_in_line(raw, &input.cwd);
-        if line.trim().is_empty() { flush(&mut deduped, &mut rc); blanks += 1; if blanks <= 1 { deduped.push((i + 1, String::new())); } prev = Some(String::new()); continue; }
-        blanks = 0;
+        if line.trim().is_empty() { flush(&mut deduped, &mut rc); deduped.push((i + 1, line)); prev = None; continue; }
         if prev.as_deref() == Some(line.as_str()) { rc += 1; continue; }
         flush(&mut deduped, &mut rc);
         prev = Some(line.clone());
@@ -557,7 +556,13 @@ fn eval_native_default(input: &JsFilterInput) -> JsFilterOutput {
         }
         if total_w > 6 { non_warn.push((0, format!("[aggregated {} warnings across {} distinct types]", total_w, counts.len()))); non_warn } else { deduped }
     };
-    let (text, truncated) = format_hunks(&entries, input.lines.len(), input.max_chars);
+    let unchanged = entries.len() == input.lines.len()
+        && entries.iter().zip(input.lines.iter()).all(|((_, l), raw)| l == raw);
+    let (text, truncated) = if unchanged && (input.max_chars == 0 || input.combined.chars().count() <= input.max_chars) {
+        (input.combined.clone(), false)
+    } else {
+        format_hunks(&entries, input.lines.len(), input.max_chars)
+    };
     let dur = format_duration_ms(input.duration_ms);
     let summary = if input.exit_code == 0 { format!("OK ({}L, {})", entries.len(), dur) } else { format!("exit={} ({}L, {})", input.exit_code, entries.len(), dur) };
     JsFilterOutput { filter_name: "default.js".into(), text, summary, truncated }

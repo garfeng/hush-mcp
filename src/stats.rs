@@ -5,12 +5,54 @@ use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock};
 
 static STATS_LOCK: Mutex<()> = Mutex::new(());
+
+enum StatsMsg {
+    Write(PathBuf, String),
+    Flush(mpsc::Sender<()>),
+}
+
+static STATS_TX: OnceLock<SyncSender<StatsMsg>> = OnceLock::new();
+
+fn stats_writer_tx() -> &'static SyncSender<StatsMsg> {
+    STATS_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<StatsMsg>(512);
+        let _ = std::thread::Builder::new()
+            .name("lsh-stats-writer".into())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        StatsMsg::Write(path, line) => {
+                            let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+                                let _ = f.lock();
+                                let _ = f.write_all(line.as_bytes());
+                            }
+                        }
+                        StatsMsg::Flush(ack) => {
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn flush_stats_queue() {
+    if let Some(tx) = STATS_TX.get() {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if tx.send(StatsMsg::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(std::time::Duration::from_millis(500));
+        }
+    }
+}
 
 fn is_shell_stat(rec: &StatRecord) -> bool {
     rec.filter != "builtin.js" && rec.filter != "batch" && !rec.filter.starts_with("lsh_")
@@ -103,8 +145,22 @@ pub fn record_stat_full(
     };
     if let Ok(mut line) = serde_json::to_string(&rec) {
         line.push('\n');
-        let _guard = STATS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) { let _ = f.write_all(line.as_bytes()); }
+        if let Ok(_guard) = STATS_LOCK.try_lock() {
+            if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+                match f.try_lock() {
+                    Ok(()) => {
+                        let _ = f.write_all(line.as_bytes());
+                        return;
+                    }
+                    Err(TryLockError::WouldBlock) => {}
+                    Err(_) => {
+                        let _ = f.write_all(line.as_bytes());
+                        return;
+                    }
+                }
+            }
+        }
+        let _ = stats_writer_tx().try_send(StatsMsg::Write(path, line));
     }
 }
 
@@ -134,6 +190,7 @@ fn format_md_table(headers: &[&str], rows: &[Vec<String>]) -> String {
 }
 
 pub fn run_stats(days: i64) -> Result<(String, Value), ApiError> {
+    flush_stats_queue();
     let content = stats_file_path().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
     run_stats_from_content(&content, days)
 }
