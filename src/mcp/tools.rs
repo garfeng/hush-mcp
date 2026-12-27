@@ -183,7 +183,7 @@ impl McpToolRuntime {
         self.default_cwd.clone().unwrap_or_else(|| self.workspace_root.clone())
     }
 
-    /// Single source of truth for updating a session's default cwd (used by `hush(argv=["cd", ...])`,
+    /// Single source of truth for updating a session's default cwd (used by `exec(argv=["cd", ...])`,
     /// MCP `roots/list`, and HTTP `X-Hush-Cwd`). Empty string resets to server default / `mcp_root`.
     pub fn set_session_cwd(&self, session_id: &str, raw_cwd: &str) -> Result<PathBuf, ApiError> {
         let trimmed = raw_cwd.trim();
@@ -272,8 +272,8 @@ impl McpToolRuntime {
 
     pub fn required_scope_for_call(&self, tool_name: &str, args: &Value) -> &'static str {
         match tool_name {
-            "hush_edit" | "hush_write" => SCOPE_WRITE,
-            "hush" => {
+            "edit" | "write" => SCOPE_WRITE,
+            "exec" => {
                 let Ok(a) = serde_json::from_value::<HushArgs>(args.clone()) else {
                     return SCOPE_READ;
                 };
@@ -302,13 +302,13 @@ impl McpToolRuntime {
     pub fn server_info(&self) -> Value {
         let root_str = self.workspace_root.display().to_string();
         let mut instructions = format!(
-            "MCP root: {}. Pass `cwd` or run `hush(argv=[\"cd\", \"...\"])` for subprojects.\n{}",
+            "MCP root: {}. Pass `cwd` or run `exec(argv=[\"cd\", \"...\"])` for subprojects.\n{}",
             root_str,
             crate::init::mcp_rules_from_agent_usage()
         );
         if self.debug {
             instructions.push_str(
-                "\n[HUSH-DEBUG MODE] Whenever a hush error, filter, truncation, or grep miss adds turns: (1) log via hush(argv=[\"feedback\", \"<cause & fix>\"]), (2) design a fix in your reasoning, and (3) add a HUSH Debug Friction Report to your final reply."
+                "\n[HUSH-DEBUG MODE] Whenever a hush error, filter, truncation, or grep miss adds turns: (1) log via exec(argv=[\"feedback\", \"<cause & fix>\"]), (2) design a fix in your reasoning, and (3) add a HUSH Debug Friction Report to your final reply."
             );
         }
         json!({
@@ -327,7 +327,7 @@ impl McpToolRuntime {
         let hush_desc = "Run POSIX builtins, hush builtins (ctx, map, tree, history, stats, jobs, feedback, help), or external commands via argv (preferred) or command. Call with no args or [\"help\"] to list all builtins, or [\"<cmd>\", \"--help\"] for flags.";
 
         let mut tools = vec![
-            tool_def("hush", hush_desc, json!({
+            tool_def("exec", hush_desc, json!({
                 "argv": { "type": "array", "items": { "type": "string" }, "description": "Zero-escape command array; standalone &&/||/;/|/>/>>/2>&1/KEY=VAL supported" },
                 "command": { "type": "string", "description": "Alternative command string (prefer argv for quotes/regex/newlines)" },
                 "raw": { "type": "boolean", "description": "Literal argv (disable operator & KEY=VAL parsing; default false)" },
@@ -343,7 +343,7 @@ impl McpToolRuntime {
         ];
 
         if writable {
-            tools.push(tool_def("hush_edit", CMD_EDIT.summary, json!({
+            tools.push(tool_def("edit", CMD_EDIT.summary, json!({
                 "path": { "type": "string", "description": "Existing file path" },
                 "old_text": { "type": "string", "description": "Exact text to replace" },
                 "new_text": { "type": "string", "description": "Replacement text" },
@@ -359,7 +359,7 @@ impl McpToolRuntime {
                 "backup": pf(CMD_EDIT.flags, "--backup", None)
             }), &["path"], "Edit File", false, true, false, false));
 
-            tools.push(tool_def("hush_write", CMD_WRITE.summary, json!({
+            tools.push(tool_def("write", CMD_WRITE.summary, json!({
                 "path": { "type": "string", "description": "File path (creates parent dirs)" },
                 "content": { "type": "string", "description": "Content to write or append" },
                 "append": { "type": "boolean", "description": "Append instead of overwrite (default false)" },
@@ -383,8 +383,8 @@ impl McpToolRuntime {
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
 
         let result: Result<(String, Option<i32>), ApiError> = match tool_name {
-            "hush" => {
-                let needed = self.required_scope_for_call("hush", args);
+            "exec" => {
+                let needed = self.required_scope_for_call("exec", args);
                 if needed == SCOPE_WRITE && !writable {
                     Err(ApiError::new("WRITE_DENIED", "this command requires write permission (readonly mode or missing hush:write scope)"))
                 } else if needed == SCOPE_EXEC && !executable {
@@ -393,11 +393,11 @@ impl McpToolRuntime {
                     self.exec_hush(args, !writable, !executable, session_id, cancel)
                 }
             }
-            "hush_edit" if !writable => Err(ApiError::new("WRITE_DENIED", "hush_edit requires write permission (readonly mode or missing hush:write scope)")),
-            "hush_edit" => self.exec_edit(args, session_id),
-            "hush_write" if !writable => Err(ApiError::new("WRITE_DENIED", "hush_write requires write permission (readonly mode or missing hush:write scope)")),
-            "hush_write" => self.exec_write(args, session_id),
-            other => Err(ApiError::new("UNKNOWN_TOOL", format!("unknown tool '{}' (available: hush, hush_edit, hush_write)", other))),
+            "edit" if !writable => Err(ApiError::new("WRITE_DENIED", "edit requires write permission (readonly mode or missing hush:write scope)")),
+            "edit" => self.exec_edit(args, session_id),
+            "write" if !writable => Err(ApiError::new("WRITE_DENIED", "write requires write permission (readonly mode or missing hush:write scope)")),
+            "write" => self.exec_write(args, session_id),
+            other => Err(ApiError::new("UNKNOWN_TOOL", format!("unknown tool '{}' (available: exec, edit, write)", other))),
         };
 
         let duration_ms = start.elapsed().as_millis() as i64;
@@ -413,11 +413,11 @@ impl McpToolRuntime {
                 if self.max_total_chars > 0 && !explicit_full && text.chars().count() > self.max_total_chars {
                     text = clamp_chars_head_tail(&text, self.max_total_chars);
                     if self.debug && !text.contains("[HUSH-DEBUG:") {
-                        text.push_str("\n[HUSH-DEBUG: TRUNCATED] If this hid needed info, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.");
+                        text.push_str("\n[HUSH-DEBUG: TRUNCATED] If this hid needed info, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.");
                     }
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
-                let already_recorded = matches!(tool_name, "hush" | "hush_edit" | "hush_write");
+                let already_recorded = matches!(tool_name, "exec" | "edit" | "write");
                 if !already_recorded {
                     record_stat_ext(tool_name, text.len(), text.len(), tool_name, exit_code.unwrap_or(0), "mcp", 0);
                 }
@@ -432,9 +432,9 @@ impl McpToolRuntime {
                     format!("error [{}]: {}\n{}", e.code, e.message, extra)
                 };
                 if self.debug {
-                    err_text.push_str("\n[HUSH-DEBUG: ERROR] If hush caused this, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.");
+                    err_text.push_str("\n[HUSH-DEBUG: ERROR] If hush caused this, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.");
                 } else {
-                    err_text.push_str("\ntip: if caused by hush, log via hush(argv=[\"feedback\", \"<note>\"])");
+                    err_text.push_str("\ntip: if caused by hush, log via exec(argv=[\"feedback\", \"<note>\"])");
                 }
                 json!({ "content": [{ "type": "text", "text": err_text }], "isError": true })
             }
@@ -587,7 +587,7 @@ impl McpToolRuntime {
         };
         if crate::jsfilter::extract_command_heads(&display_cmd).iter().any(|h| h.program == "hush") {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
-            out.push_str("[tip: run builtins directly via hush(argv=[\"<cmd>\", ...]) instead of shelling out to 'hush']\n");
+            out.push_str("[tip: run builtins directly via exec(argv=[\"<cmd>\", ...]) instead of shelling out to 'hush']\n");
         }
         Ok((out, Some(exit_code)))
     }
@@ -656,7 +656,7 @@ impl McpToolRuntime {
                 .collect();
             edit_file_batch_replace(&ctx, &a.path, &batch, a.sha256.as_deref(), a.dry_run, a.backup)?
         } else {
-            let old = a.old_text.as_deref().ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "old_text (or edits, or start_line/end_line) is required; use hush_write to create or overwrite a file"))?;
+            let old = a.old_text.as_deref().ok_or_else(|| ApiError::new("INVALID_ARGUMENT", "old_text (or edits, or start_line/end_line) is required; use write to create or overwrite a file"))?;
             edit_file_replace(
                 &ctx, &a.path, old, a.new_text.as_deref().unwrap_or(""),
                 a.replace_all, a.sha256.as_deref(), a.dry_run, a.backup,
@@ -676,7 +676,7 @@ impl McpToolRuntime {
         }
         let edit_files = val["path"].as_str().filter(|s| !s.is_empty()).map(|s| vec![s.to_string()]).unwrap_or_default();
         let edit_op = if val["dry_run"].as_bool() == Some(true) { "" } else { "edit" };
-        record_stat_full("hush_edit", out.len(), out.len(), "hush_edit", 0, "mcp", 0, edit_op, edit_files);
+        record_stat_full("edit", out.len(), out.len(), "edit", 0, "mcp", 0, edit_op, edit_files);
         Ok((out, Some(0)))
     }
 
@@ -713,7 +713,7 @@ impl McpToolRuntime {
         let val = write_file_atomic(&ctx, &a.path, &body, a.sha256.as_deref(), a.backup)?;
         let out = format_write_summary(&target_disp, &val);
         let write_files = val["path"].as_str().filter(|s| !s.is_empty()).map(|s| vec![s.to_string()]).unwrap_or_default();
-        record_stat_full("hush_write", out.len(), out.len(), "hush_write", 0, "mcp", 0, "write", write_files);
+        record_stat_full("write", out.len(), out.len(), "write", 0, "mcp", 0, "write", write_files);
         Ok((out, Some(0)))
     }
 }
@@ -778,7 +778,7 @@ fn format_job_snapshot(snap: &JobSnapshot) -> String {
         if !out.ends_with('\n') { out.push('\n'); }
     }
     if !snap.status.is_done() {
-        out.push_str(&format!("hint: poll via hush(argv=[\"jobs\", \"status\", \"{}\", \"--wait-sec\", \"10\"]) or stop with [\"jobs\", \"kill\", \"{}\"]\n", snap.id, snap.id));
+        out.push_str(&format!("hint: poll via exec(argv=[\"jobs\", \"status\", \"{}\", \"--wait-sec\", \"10\"]) or stop with [\"jobs\", \"kill\", \"{}\"]\n", snap.id, snap.id));
     }
     out
 }

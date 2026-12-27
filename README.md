@@ -82,9 +82,9 @@ hush history grep -C 2 "error" <history_id>
 
 | Tool | Purpose |
 | --- | --- |
-| `hush` | Run POSIX builtins, hush builtins (`ctx`, `map`, `tree`, `history`, `stats`, `jobs`, `feedback`, `help`), or external commands via zero-escape `argv` (supports standalone `&&`/`||`/`;`/`|`/`>`/`>>`/`2>&1`/`KEY=VAL`; call with no args or `["help"]` for builtin index, `["<cmd>", "--help"]` for flags) |
-| `hush_edit` | Targeted search-and-replace or line-range edit on an existing file (single or atomic batch `edits[]`) |
-| `hush_write` | Create, overwrite, or append to a file inside the workspace sandbox |
+| `exec` | Run POSIX builtins, hush builtins (`ctx`, `map`, `tree`, `history`, `stats`, `jobs`, `feedback`, `help`), or external commands via zero-escape `argv` (supports standalone `&&`/`||`/`;`/`|`/`>`/`>>`/`2>&1`/`KEY=VAL`; call with no args or `["help"]` for builtin index, `["<cmd>", "--help"]` for flags) |
+| `edit` | Targeted search-and-replace or line-range edit on an existing file (single or atomic batch `edits[]`) |
+| `write` | Create, overwrite, or append to a file inside the workspace sandbox |
 
 ### Local stdio Mode (Default)
 

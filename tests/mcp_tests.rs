@@ -135,9 +135,12 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     assert_eq!(tools.len(), 3);
     assert!(tools.iter().all(|t| t.get("annotations").is_some()));
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"hush"));
-    assert!(names.contains(&"hush_edit"));
-    assert!(names.contains(&"hush_write"));
+    assert!(names.contains(&"exec"));
+    assert!(names.contains(&"edit"));
+    assert!(names.contains(&"write"));
+    assert!(!names.contains(&"hush"));
+    assert!(!names.contains(&"hush_edit"));
+    assert!(!names.contains(&"hush_write"));
     assert!(!names.contains(&"hush_explore"));
     assert!(!names.contains(&"hush_grep"));
     assert!(!names.contains(&"hush_batch"));
@@ -145,8 +148,8 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     assert!(!names.contains(&"hush_fs"));
     assert!(!names.contains(&"hush_run"));
 
-    // Verify hush description documents builtins & --help
-    let hush_tool = tools.iter().find(|t| t["name"] == "hush").unwrap();
+    // Verify exec description documents builtins & --help
+    let hush_tool = tools.iter().find(|t| t["name"] == "exec").unwrap();
     let hush_desc = hush_tool["description"].as_str().unwrap();
     assert!(hush_desc.contains("argv") && hush_desc.contains("--help"));
 
@@ -168,7 +171,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     // Calling hush with no args returns compact builtin help
     let empty_call = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"hush","arguments":{}}}),
+        &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"exec","arguments":{}}}),
         None,
         "stdio",
         None,
@@ -182,7 +185,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     // Builtin ctx & --help work via argv
     let ctx_res = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["ctx"]}}}),
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["ctx"]}}}),
         None,
         "stdio",
         None,
@@ -197,7 +200,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
 
     let help_res = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["touch","--help"]}}}),
+        &json!({"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["touch","--help"]}}}),
         None,
         "stdio",
         None,
@@ -213,7 +216,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     };
     let ro_cat = handle_jsonrpc_request(
         &ro_runtime,
-        &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["cat","hello.txt"]}}}),
+        &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["cat","hello.txt"]}}}),
         None,
         "stdio",
         None,
@@ -238,11 +241,11 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(ro_names, vec!["hush"]);
+    assert_eq!(ro_names, vec!["exec"]);
 
     let denied_edit = handle_jsonrpc_request(
         &ro_runtime,
-        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"hush_edit","arguments":{"path":"hello.txt","old_text":"hello","new_text":"hi"}}}),
+        &json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"edit","arguments":{"path":"hello.txt","old_text":"hello","new_text":"hi"}}}),
         None,
         "stdio",
         None,
@@ -253,7 +256,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
 
     let denied_rm = handle_jsonrpc_request(
         &ro_runtime,
-        &json!({"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["rm","hello.txt"]}}}),
+        &json!({"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"exec","arguments":{"argv":["rm","hello.txt"]}}}),
         None,
         "stdio",
         None,
@@ -858,7 +861,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 10,
                         "method": "tools/call",
-                        "params": { "name": "hush", "arguments": { "cmd": "echo alias_ok" } }
+                        "params": { "name": "exec", "arguments": { "cmd": "echo alias_ok" } }
                     })
                     .to_string(),
                 ))
@@ -884,7 +887,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 11,
                         "method": "tools/call",
-                        "params": { "name": "hush", "arguments": { "argv": ["cat", "hello.txt"] } }
+                        "params": { "name": "exec", "arguments": { "argv": ["cat", "hello.txt"] } }
                     })
                     .to_string(),
                 ))
@@ -910,7 +913,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 12,
                         "method": "tools/call",
-                        "params": { "name": "hush_edit", "arguments": { "path": "hello.txt", "old_text": "hi", "new_text": "bye" } }
+                        "params": { "name": "edit", "arguments": { "path": "hello.txt", "old_text": "hi", "new_text": "bye" } }
                     })
                     .to_string(),
                 ))
@@ -946,7 +949,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 13,
                         "method": "tools/call",
-                        "params": { "name": "hush", "arguments": { "argv": ["git", "--version"] } }
+                        "params": { "name": "exec", "arguments": { "argv": ["git", "--version"] } }
                     })
                     .to_string(),
                 ))
@@ -984,7 +987,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 131,
                         "method": "tools/call",
-                        "params": { "name": "hush", "arguments": { "argv": ["git", "--version"] } }
+                        "params": { "name": "exec", "arguments": { "argv": ["git", "--version"] } }
                     })
                     .to_string(),
                 ))
@@ -1017,7 +1020,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "id": 14,
                         "method": "tools/call",
                         "params": {
-                            "name": "hush",
+                            "name": "exec",
                             "arguments": { "argv": ["ctx"] },
                             "_meta": { "progressToken": "tok-1" }
                         }
@@ -1130,7 +1133,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
-                "name": "hush_write",
+                "name": "write",
                 "arguments": {
                     "path": "docs/note.md",
                     "content": "标题：\u{201C}测试\u{201D}\n第二行\n"
@@ -1151,7 +1154,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "docs/note.md",
                     "old": "\u{201C}测试\u{201D}",
@@ -1177,7 +1180,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 21, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "file_path": "docs/note.md",
                     "old_text": "通过",
@@ -1193,7 +1196,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 22, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "docs/note.md",
                     "old_str": "验证",
@@ -1215,7 +1218,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "docs/note.md",
                     "mode": "lines",
@@ -1237,7 +1240,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "hush_write", "arguments": { "path": "../escape.txt", "content": "x" } }
+            "params": { "name": "write", "arguments": { "path": "../escape.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1249,21 +1252,21 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &ro_runtime,
         &json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "hush_write", "arguments": { "path": "a.txt", "content": "x" } }
+            "params": { "name": "write", "arguments": { "path": "a.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(ro_w["result"]["isError"], json!(true));
-    assert_eq!(runtime.required_scope_for_call("hush_edit", &json!({})), "hush:write");
-    assert_eq!(runtime.required_scope_for_call("hush_write", &json!({})), "hush:write");
-    assert_eq!(runtime.required_scope_for_call("hush", &json!({"argv": ["cat", "a.txt"]})), "hush:read");
-    assert_eq!(runtime.required_scope_for_call("hush", &json!({"argv": ["touch", "a.txt"]})), "hush:write");
-    assert_eq!(runtime.required_scope_for_call("hush", &json!({"argv": ["git", "status"]})), "hush:exec");
+    assert_eq!(runtime.required_scope_for_call("edit", &json!({})), "hush:write");
+    assert_eq!(runtime.required_scope_for_call("write", &json!({})), "hush:write");
+    assert_eq!(runtime.required_scope_for_call("exec", &json!({"argv": ["cat", "a.txt"]})), "hush:read");
+    assert_eq!(runtime.required_scope_for_call("exec", &json!({"argv": ["touch", "a.txt"]})), "hush:write");
+    assert_eq!(runtime.required_scope_for_call("exec", &json!({"argv": ["git", "status"]})), "hush:exec");
 
     // 6. hush builtins: ctx, grep (with smart quotes), tail
     let exp_ctx = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["ctx"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["ctx"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_ctx["result"]["isError"], json!(false));
@@ -1271,7 +1274,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let exp_grep = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["grep", "-F", "\u{201C}通过\u{201D}", "."] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["grep", "-F", "\u{201C}通过\u{201D}", "."] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_grep["result"]["isError"], json!(false));
@@ -1279,7 +1282,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let exp_tail = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["tail", "-n", "1", "docs/note.md"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["tail", "-n", "1", "docs/note.md"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_tail["result"]["isError"], json!(false));
@@ -1288,7 +1291,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     // 7. hush_write creates and appends cleanly
     let auto_w = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "hush_write", "arguments": { "path": "auto.txt", "content": "hello\n" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "write", "arguments": { "path": "auto.txt", "content": "hello\n" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(auto_w["result"]["isError"], json!(false));
@@ -1296,7 +1299,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let append_w = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": { "name": "hush_write", "arguments": { "path": "auto.txt", "content": "world\n", "append": true } } }),
+        &json!({ "jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": { "name": "write", "arguments": { "path": "auto.txt", "content": "world\n", "append": true } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(append_w["result"]["isError"], json!(false));
@@ -1305,7 +1308,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     // 8. hush builtins: mkdir, cp, rm + sandbox escape rejection
     let fs_mk = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["mkdir", "sub/dir"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["mkdir", "sub/dir"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_mk["result"]["isError"], json!(false));
@@ -1313,7 +1316,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let fs_cp = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["cp", "auto.txt", "sub/dir/copy.txt"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["cp", "auto.txt", "sub/dir/copy.txt"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_cp["result"]["isError"], json!(false));
@@ -1321,7 +1324,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let fs_rm_esc = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["rm", "../outside.txt"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["rm", "../outside.txt"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_rm_esc["result"]["isError"], json!(true));
@@ -1329,7 +1332,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     // 9. hush meta builtins (status / history / feedback) + argv && chain
     let meta_st = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["status"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["status"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(meta_st["result"]["isError"], json!(false));
@@ -1337,7 +1340,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let meta_hist = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["history", "list"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["history", "list"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(meta_hist["result"]["isError"], json!(false));
@@ -1346,7 +1349,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     std::env::set_var("HUSH_FEEDBACK_FILE", &fb_path);
     let meta_fb = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 141, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["feedback", "mcp feedback works"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 141, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["feedback", "mcp feedback works"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     std::env::remove_var("HUSH_FEEDBACK_FILE");
@@ -1356,7 +1359,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let b_chain = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["echo", "hi1", "&&", "echo", "hi2"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["echo", "hi1", "&&", "echo", "hi2"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(b_chain["result"]["isError"], json!(false));
@@ -1366,8 +1369,8 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     // 10. Single-source-of-truth: MCP instructions derive from AGENT_USAGE.md & tools/list has 3 tools
     let info = runtime.server_info();
     let instr = info["instructions"].as_str().unwrap();
-    assert!(instr.contains("hush(argv=["));
-    assert!(instr.contains("hush_write"));
+    assert!(instr.contains("exec(argv=["));
+    assert!(instr.contains("`write`"));
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
     assert_eq!(tools_arr.len(), 3);
@@ -1403,7 +1406,7 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     // 1. tools/list schema verification: hush_edit exposes edits[] & diff, hides Shell-only stat/quiet/unescape
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
-    let edit_tool = tools_arr.iter().find(|t| t["name"] == "hush_edit").unwrap();
+    let edit_tool = tools_arr.iter().find(|t| t["name"] == "edit").unwrap();
     let edit_props = edit_tool["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(edit_props["edits"]["type"], "array");
     assert_eq!(edit_props["edits"]["items"]["type"], "object");
@@ -1414,14 +1417,14 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     assert!(!edit_props.contains_key("quiet"), "Shell-only quiet must not be in MCP schema");
     assert!(!edit_props.contains_key("unescape"), "Shell-only unescape must not be in MCP schema");
 
-    let hush_tool = tools_arr.iter().find(|t| t["name"] == "hush").unwrap();
+    let hush_tool = tools_arr.iter().find(|t| t["name"] == "exec").unwrap();
     let hush_props = hush_tool["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(hush_props["argv"]["type"], "array");
     assert_eq!(hush_props["raw"]["type"], "boolean");
     assert_eq!(hush_props["background"]["type"], "boolean");
     assert_eq!(hush_props["wait_sec"]["type"], "integer");
 
-    let write_tool = tools_arr.iter().find(|t| t["name"] == "hush_write").unwrap();
+    let write_tool = tools_arr.iter().find(|t| t["name"] == "write").unwrap();
     let write_props = write_tool["inputSchema"]["properties"].as_object().unwrap();
     assert_eq!(write_props["path"]["type"], "string");
     assert_eq!(write_props["content"]["type"], "string");
@@ -1434,7 +1437,7 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
         &json!({
             "jsonrpc": "2.0", "id": 100, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "code.rs",
                     "edits": [
@@ -1459,7 +1462,7 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
         &json!({
             "jsonrpc": "2.0", "id": 101, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "code.rs",
                     "edits": [
@@ -1484,7 +1487,7 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
         &json!({
             "jsonrpc": "2.0", "id": 102, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "code.rs",
                     "old_text": "fn keep1() {}",
@@ -1506,7 +1509,7 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
         &json!({
             "jsonrpc": "2.0", "id": 103, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "code.rs",
                     "old_text": "a",
@@ -1545,7 +1548,7 @@ fn test_mcp_total_budget_full_bypass_and_eof_hint() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 201, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["cat", "long.txt"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["cat", "long.txt"] } }
         }),
         None, "stdio", None, None,
     )
@@ -1561,7 +1564,7 @@ fn test_mcp_total_budget_full_bypass_and_eof_hint() {
         &json!({
             "jsonrpc": "2.0", "id": 202, "method": "tools/call",
             "params": {
-                "name": "hush",
+                "name": "exec",
                 "arguments": {
                     "argv": ["cat", "long.txt"],
                     "full": true
@@ -1581,7 +1584,7 @@ fn test_mcp_total_budget_full_bypass_and_eof_hint() {
         &json!({
             "jsonrpc": "2.0", "id": 203, "method": "tools/call",
             "params": {
-                "name": "hush",
+                "name": "exec",
                 "arguments": { "argv": ["cat", "-s", "50", "-e", "60", "short1.txt"] }
             }
         }),
@@ -1627,7 +1630,7 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         &json!({
             "jsonrpc": "2.0", "id": 301, "method": "tools/call",
             "params": {
-                "name": "hush",
+                "name": "exec",
                 "arguments": { "argv": ["grep", "-C", "0", "shared_sym", "src", "tests"] }
             }
         }),
@@ -1646,7 +1649,7 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         &json!({
             "jsonrpc": "2.0", "id": 302, "method": "tools/call",
             "params": {
-                "name": "hush",
+                "name": "exec",
                 "arguments": { "argv": ["grep", "-C", "0", "shared_sym", "src", "tests", "src"] }
             }
         }),
@@ -1665,7 +1668,7 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         &json!({
             "jsonrpc": "2.0", "id": 303, "method": "tools/call",
             "params": {
-                "name": "hush",
+                "name": "exec",
                 "arguments": { "argv": ["grep", "foo\\|bar", "src", "tests"] }
             }
         }),
@@ -1683,7 +1686,7 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         &json!({
             "jsonrpc": "2.0", "id": 304, "method": "tools/call",
             "params": {
-                "name": "hush",
+                "name": "exec",
                 "arguments": { "argv": ["grep", "-F", "foo\\|bar", "src", "tests"] }
             }
         }),
@@ -1700,7 +1703,7 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         &json!({
             "jsonrpc": "2.0", "id": 3041, "method": "tools/call",
             "params": {
-                "name": "hush",
+                "name": "exec",
                 "arguments": { "argv": ["grep", "-F", "|", "src"], "raw": true }
             }
         }),
@@ -1716,7 +1719,7 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         &json!({
             "jsonrpc": "2.0", "id": 305, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "edit",
                 "arguments": {
                     "path": "tests/suite.rs",
                     "old_text": "#[test]\nfn test_target_mcp() {\n    let v = 999;\n}",
@@ -1751,14 +1754,14 @@ fn test_mcp_no_arg_help_and_builtin_help_flags() {
     let tools = runtime.list_tools(None);
     let list = tools["tools"].as_array().unwrap();
     assert_eq!(list.len(), 3);
-    let hush_desc = list.iter().find(|t| t["name"] == "hush").unwrap()["description"].as_str().unwrap();
+    let hush_desc = list.iter().find(|t| t["name"] == "exec").unwrap()["description"].as_str().unwrap();
     assert!(hush_desc.contains("ctx, map") && hush_desc.contains("--help"), "hush desc: {}", hush_desc);
 
     // 2. Empty argv and ["help"] return compact MCP builtin overview
     for args in [json!({}), json!({"argv": []}), json!({"argv": ["help"]})] {
         let r = handle_jsonrpc_request(
             &runtime,
-            &json!({ "jsonrpc": "2.0", "id": 401, "method": "tools/call", "params": { "name": "hush", "arguments": args } }),
+            &json!({ "jsonrpc": "2.0", "id": 401, "method": "tools/call", "params": { "name": "exec", "arguments": args } }),
             None, "stdio", None, None,
         ).unwrap();
         assert_eq!(r["result"]["isError"], json!(false));
@@ -1769,14 +1772,14 @@ fn test_mcp_no_arg_help_and_builtin_help_flags() {
     // 3. ["help", "grep"] and ["sort", "--help"] return detailed command help
     let ghelp = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 402, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["help", "grep"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 402, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["help", "grep"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert!(ghelp["result"]["content"][0]["text"].as_str().unwrap().contains("Usage:"));
 
     let shelp = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 403, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["sort", "--help"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 403, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["sort", "--help"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert!(shelp["result"]["content"][0]["text"].as_str().unwrap().contains("Reverse sort order"));
@@ -1807,7 +1810,7 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
     assert!(info["instructions"].as_str().unwrap().contains("[HUSH-DEBUG MODE]"));
     let st = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["status"] } } }),
+        &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["status"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert!(st["result"]["content"][0]["text"].as_str().unwrap().contains("debug: true"));
@@ -1817,7 +1820,7 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 502, "method": "tools/call",
-            "params": { "name": "hush_edit", "arguments": { "path": "code.rs", "old_text": "missing", "new_text": "x" } }
+            "params": { "name": "edit", "arguments": { "path": "code.rs", "old_text": "missing", "new_text": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1830,7 +1833,7 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 503, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["grep", "target_fn"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["grep", "target_fn"] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1842,7 +1845,7 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 504, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["cat", "big.txt"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["cat", "big.txt"] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1874,7 +1877,7 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 601, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["echo", "first_step", "&&", "echo", "second_step"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["echo", "first_step", "&&", "echo", "second_step"] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1890,7 +1893,7 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 602, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["echo", long_arg] } }
+            "params": { "name": "exec", "arguments": { "argv": ["echo", long_arg] } }
         }),
         None, "stdio", None, None,
     ).unwrap();

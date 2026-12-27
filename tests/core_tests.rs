@@ -1663,7 +1663,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["cd", "repo_a"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["cd", "repo_a"] } }
         }),
         None,
         "stdio",
@@ -1680,7 +1680,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["cat", "a.txt"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["cat", "a.txt"] } }
         }),
         None,
         "stdio",
@@ -1697,7 +1697,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["cat", "../repo_b/b.txt"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["cat", "../repo_b/b.txt"] } }
         }),
         None,
         "stdio",
@@ -1714,7 +1714,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["status"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["status"] } }
         }),
         None,
         "stdio",
@@ -1766,7 +1766,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "command": "echo BG_HELLO_42", "wait_sec": 5 } }
+            "params": { "name": "exec", "arguments": { "command": "echo BG_HELLO_42", "wait_sec": 5 } }
         }),
         None,
         "stdio",
@@ -1786,7 +1786,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "command": sleep_cmd, "background": true } }
+            "params": { "name": "exec", "arguments": { "command": sleep_cmd, "background": true } }
         }),
         None,
         "stdio",
@@ -1805,7 +1805,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["jobs", "list"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["jobs", "list"] } }
         }),
         None,
         "stdio",
@@ -1823,7 +1823,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &ro_rt,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["jobs", "kill", "job_2"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["jobs", "kill", "job_2"] } }
         }),
         None,
         "stdio",
@@ -1839,7 +1839,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["jobs", "kill", "job_2"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["jobs", "kill", "job_2"] } }
         }),
         None,
         "stdio",
@@ -1858,7 +1858,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 6, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "command": fail_cmd } }
+            "params": { "name": "exec", "arguments": { "command": fail_cmd } }
         }),
         None,
         "stdio",
@@ -1873,7 +1873,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
 
     // 7. MCP-mode footer hints use hush(argv=["history", ...]) instead of CLI `hush history ...`
     let mcp_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, false);
-    assert!(mcp_footer.contains("hush(argv=[\"history\""), "got: {}", mcp_footer);
+    assert!(mcp_footer.contains("exec(argv=[\"history\""), "got: {}", mcp_footer);
     assert!(!mcp_footer.contains("hush history"), "MCP footer must not suggest CLI hush history: {}", mcp_footer);
     let cli_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false, false);
     let dbg_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, true);
@@ -1888,7 +1888,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["status"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["status"] } }
         }),
         None,
         "stdio",
@@ -1905,7 +1905,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
-            "params": { "name": "hush", "arguments": { "argv": ["history", "grep"] } }
+            "params": { "name": "exec", "arguments": { "argv": ["history", "grep"] } }
         }),
         None,
         "stdio",
@@ -2197,7 +2197,7 @@ fn test_cat_soft_tip_threshold_and_slices() {
     );
     let (b_mcp, _) = read_file_lines(&mcp_ctx, "big.txt", None, None, false).unwrap();
     assert!(
-        b_mcp.contains("[tip: full read of 121L file; prefer hush(argv=[\"grep\"|\"map\", ...]) to read targeted chunks]"),
+        b_mcp.contains("[tip: full read of 121L file; prefer exec(argv=[\"grep\"|\"map\", ...]) to read targeted chunks]"),
         "got:\n{}",
         b_mcp
     );

@@ -81,10 +81,10 @@ pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: u
     let suf = if generic { format!("; write .hush/filters/{}.js for tailored filtering", suggest_filter_name(cmd)) } else { String::new() };
     let mut base = if mcp_mode {
         if truncated {
-            if !hid.is_empty() { format!("[truncated -> ({}L) hush(argv=[\"history\", \"cat\"|\"grep\"|\"full\", \"{}\"]) or full=true{}]", raw_lines, hid, suf) }
+            if !hid.is_empty() { format!("[truncated -> ({}L) exec(argv=[\"history\", \"cat\"|\"grep\"|\"full\", \"{}\"]) or full=true{}]", raw_lines, hid, suf) }
             else { format!("[pass full=true or max_chars=N for complete output{}]", suf) }
         } else if !hid.is_empty() {
-            format!("[filtered by {} -> ({}L) hush(argv=[\"history\", \"cat\"|\"full\", \"{}\"]) or full=true{}]", filter, raw_lines, hid, suf)
+            format!("[filtered by {} -> ({}L) exec(argv=[\"history\", \"cat\"|\"full\", \"{}\"]) or full=true{}]", filter, raw_lines, hid, suf)
         } else {
             format!("[filtered by {} -> ({}L) pass full=true for raw output{}]", filter, raw_lines, suf)
         }
@@ -105,7 +105,7 @@ pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: u
             (false, false) => ("FILTERED".into(), "compressed/filtered".into()),
         };
         base.push_str(&format!(
-            "\n[HUSH-DEBUG: {}] Output was {}. If this hid needed info, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.",
+            "\n[HUSH-DEBUG: {}] Output was {}. If this hid needed info, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.",
             tag, status
         ));
     }

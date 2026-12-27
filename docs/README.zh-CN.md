@@ -82,9 +82,9 @@ hush history grep -C 2 "error" <history_id>
 
 | 工具 | 用途 |
 | --- | --- |
-| `hush` | 通过零转义 `argv` 运行 POSIX 内置命令、hush 专属命令（`ctx`/`map`/`tree`/`history`/`stats`/`jobs`/`feedback`/`help`）或任意外部命令（支持独立操作符 `&&`/`||`/`;`/`|`/`>`/`>>`/`2>&1`/`KEY=VAL`；无参或 `["help"]` 查目录，`["<cmd>", "--help"]` 查选项） |
-| `hush_edit` | 现有文件精准局部替换或行范围编辑（单点替换与原子批量 `edits[]`） |
-| `hush_write` | 沙箱内新建、覆盖或追加文件 |
+| `exec` | 通过零转义 `argv` 运行 POSIX 内置命令、hush 专属命令（`ctx`/`map`/`tree`/`history`/`stats`/`jobs`/`feedback`/`help`）或任意外部命令（支持独立操作符 `&&`/`||`/`;`/`|`/`>`/`>>`/`2>&1`/`KEY=VAL`；无参或 `["help"]` 查目录，`["<cmd>", "--help"]` 查选项） |
+| `edit` | 现有文件精准局部替换或行范围编辑（单点替换与原子批量 `edits[]`） |
+| `write` | 沙箱内新建、覆盖或追加文件 |
 
 ### 本地 stdio 模式（默认，零网络零鉴权）
 

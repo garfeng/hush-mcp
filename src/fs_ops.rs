@@ -692,7 +692,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 }
             }
             if ctx.opts.debug && !results.is_empty() {
-                text.push_str("[HUSH-DEBUG: GREP] If this forced extra cat/grep, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.\n");
+                text.push_str("[HUSH-DEBUG: GREP] If this forced extra cat/grep, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.\n");
             }
 
             if kind_fallback {
@@ -767,7 +767,7 @@ pub fn read_file_lines(ctx: &ExecContext, raw_spec: &str, start_override: Option
     };
     if !is_sliced && total > 120 {
         if ctx.opts.mcp_mode {
-            out.push_str(&format!("[tip: full read of {}L file; prefer hush(argv=[\"grep\"|\"map\", ...]) to read targeted chunks]\n", total));
+            out.push_str(&format!("[tip: full read of {}L file; prefer exec(argv=[\"grep\"|\"map\", ...]) to read targeted chunks]\n", total));
         } else {
             out.push_str(&format!("[tip: full read of {}L file; prefer 'hush grep' or 'hush map' to read targeted chunks]\n", total));
         }

@@ -585,7 +585,7 @@ pub fn format_mcp_help() -> String {
          \n\
          Explore:  ctx, map, tree, ls, find, grep, cat, head, tail, stat\n\
          Text:     wc, sort, uniq, echo, pwd, which\n\
-         Files:    rm, cp, mv, mkdir, touch  (use hush_edit / hush_write for code edits)\n\
+         Files:    rm, cp, mv, mkdir, touch  (use edit / write for code edits)\n\
          Meta:     cd, status, history, stats, jobs, feedback, help\n\
          External: any OS binary (git, cargo, pwsh, python, node...) via direct subprocess\n\
          \n\
