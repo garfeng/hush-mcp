@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 pub const DEFAULT_SYMBOL_TIMEOUT_MS: u64 = 100;
+pub const EXAMPLE_SYMBOL_PLUGIN: &str = include_str!("../symbols/example.js");
 
 pub const EMBEDDED_SYMBOL_PLUGINS: &[(&str, &str)] = &[
     ("rs.js", include_str!("../symbols/rs.js")),

@@ -28,29 +28,46 @@ pub fn mcp_rules_from_agent_usage() -> String {
     lines.join("\n")
 }
 
+fn install_example_template(dir: &std::path::Path, content: &str, dry_run: bool, readonly: bool) -> (String, String, &'static str) {
+    let example_path = dir.join("example.js");
+    let dir_str = dir.display().to_string();
+    let path_str = example_path.display().to_string();
+    let status = if dry_run || readonly {
+        if example_path.exists() { "exists" } else { "dry-run" }
+    } else {
+        let _ = fs::create_dir_all(dir);
+        if example_path.exists() {
+            "exists"
+        } else if write_bytes_atomic(&example_path, content.as_bytes(), false).is_ok() {
+            "installed"
+        } else {
+            "skipped"
+        }
+    };
+    (dir_str, path_str, status)
+}
+
 pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), ApiError> {
     let card_lines = AGENT_RULE_CARD.lines().count();
 
-    let mut filters_dir_str = String::new();
-    let mut example_filter_str = String::new();
-    let mut filter_status = "skipped";
+    let (mut filters_dir_str, mut example_filter_str, mut filter_status) = (String::new(), String::new(), "skipped");
+    let (mut symbols_dir_str, mut example_symbol_str, mut symbol_status) = (String::new(), String::new(), "skipped");
 
     if ctx.sandbox_root.is_none() {
         if let Some(home) = home_dir() {
-            let fdir = home.join(".hush").join("filters");
-            let example_path = fdir.join("example.js");
-            filters_dir_str = fdir.display().to_string();
-            example_filter_str = example_path.display().to_string();
-            if dry_run || ctx.opts.readonly {
-                filter_status = if example_path.exists() { "exists" } else { "dry-run" };
-            } else {
-                let _ = fs::create_dir_all(&fdir);
-                if example_path.exists() {
-                    filter_status = "exists";
-                } else if write_bytes_atomic(&example_path, crate::jsfilter::EXAMPLE_JS_FILTER.as_bytes(), false).is_ok() {
-                    filter_status = "installed";
-                }
-            }
+            let hush_home = home.join(".hush");
+            (filters_dir_str, example_filter_str, filter_status) = install_example_template(
+                &hush_home.join("filters"),
+                crate::jsfilter::EXAMPLE_JS_FILTER,
+                dry_run,
+                ctx.opts.readonly,
+            );
+            (symbols_dir_str, example_symbol_str, symbol_status) = install_example_template(
+                &hush_home.join("symbols"),
+                crate::symbols::EXAMPLE_SYMBOL_PLUGIN,
+                dry_run,
+                ctx.opts.readonly,
+            );
         }
     }
 
@@ -58,6 +75,9 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
     out.push('\n');
     if !example_filter_str.is_empty() {
         out.push_str(&format!("\nCustom Filter Template ({}): {}\n", filter_status, example_filter_str));
+    }
+    if !example_symbol_str.is_empty() {
+        out.push_str(&format!("Custom Symbol Template ({}): {}\n", symbol_status, example_symbol_str));
     }
 
     Ok((
@@ -69,6 +89,9 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
             "filters_dir": filters_dir_str,
             "example_filter": example_filter_str,
             "example_filter_status": filter_status,
+            "symbols_dir": symbols_dir_str,
+            "example_symbol": example_symbol_str,
+            "example_symbol_status": symbol_status,
         }),
     ))
 }

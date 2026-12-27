@@ -1566,31 +1566,46 @@ fn test_filter_matches_command_head_not_quoted_args() {
     assert_eq!(res.filter_name, "default.js", "git commit mentioning dotnet test must not match dotnet.js");
     assert!(res.text.contains("[main 1a2b3c4]"), "commit hash line must be preserved");
 
-    // 2. Quoted args mentioning cargo/pytest/npm/ps1 must not match any language filter
-    let heads = hush::jsfilter::extract_command_heads(
-        r#"git commit -m "cargo test && pytest && npm run build && build.ps1 && msbuild""#,
-    );
-    for name in ["dotnet.js", "cargo.js", "cpp.js", "go.js", "jvm.js", "node.js", "powershell.js", "python.js"] {
-        assert!(!hush::jsfilter::matches_embedded_filter_cmd(name, &heads), "{} should not match git commit", name);
+    // 2. Quoted args mentioning cargo/pytest/npm/ps1 must not match any language filter (all via JS)
+    let quoted_cmd = r#"git commit -m "cargo test && pytest && npm run build && build.ps1 && msbuild""#;
+    let quoted_in = JsFilterInput {
+        cmd: quoted_cmd.into(),
+        stdout: "[main 1a2b3c4] msg\n".into(),
+        stderr: String::new(),
+        combined: "[main 1a2b3c4] msg\n".into(),
+        lines: vec!["[main 1a2b3c4] msg".into()],
+        cwd: cwd.display().to_string(),
+        exit_code: 0,
+        duration_ms: 10,
+        builtin: false,
+        max_chars: 16384,
+    };
+    for &(name, src) in hush::jsfilter::EMBEDDED_JS_FILTERS {
+        if matches!(name, "default.js" | "builtin.js") { continue; }
+        assert!(eval_single_js_filter(name, src, &quoted_in, 500).unwrap().is_none(), "{} should not match git commit", name);
     }
 
-    // 3. Real chained / env-prefixed / quoted-exe commands MUST still match
-    assert!(hush::jsfilter::matches_embedded_filter_cmd(
-        "dotnet.js",
-        &hush::jsfilter::extract_command_heads("cd sub && dotnet test Foo.csproj")
-    ));
-    assert!(hush::jsfilter::matches_embedded_filter_cmd(
-        "dotnet.js",
-        &hush::jsfilter::extract_command_heads(r#"& "C:\Program Files\dotnet\dotnet.exe" build"#)
-    ));
-    assert!(hush::jsfilter::matches_embedded_filter_cmd(
-        "cargo.js",
-        &hush::jsfilter::extract_command_heads("RUST_LOG=debug cargo +nightly test --lib")
-    ));
-    assert!(hush::jsfilter::matches_embedded_filter_cmd(
-        "powershell.js",
-        &hush::jsfilter::extract_command_heads(r#"pwsh -NoProfile -File scripts/dev-win.ps1 -Test"#)
-    ));
+    // 3. Real chained / env-prefixed / quoted-exe commands MUST still match their JS filter
+    let check_match = |filter_name: &str, cmd: &str, body: &str| {
+        let src = hush::jsfilter::EMBEDDED_JS_FILTERS.iter().find(|(n, _)| *n == filter_name).unwrap().1;
+        let inp = JsFilterInput {
+            cmd: cmd.into(),
+            stdout: body.into(),
+            stderr: String::new(),
+            combined: body.into(),
+            lines: body.lines().map(str::to_string).collect(),
+            cwd: cwd.display().to_string(),
+            exit_code: 0,
+            duration_ms: 10,
+            builtin: false,
+            max_chars: 16384,
+        };
+        assert!(eval_single_js_filter(filter_name, src, &inp, 500).unwrap().is_some(), "{} should match `{}`", filter_name, cmd);
+    };
+    check_match("dotnet.js", "cd sub && dotnet test Foo.csproj", "Passed! - Failed: 0, Passed: 3\n");
+    check_match("dotnet.js", r#"& "C:\Program Files\dotnet\dotnet.exe" build"#, "Build succeeded.\n");
+    check_match("cargo.js", "RUST_LOG=debug cargo +nightly test --lib", "test result: ok. 5 passed; 0 failed\n");
+    check_match("powershell.js", r#"pwsh -NoProfile -File scripts/dev-win.ps1 -Test"#, "Tests completed in 1s\nPassed: 5, Failed: 0\n");
 
     // 4. QuickJS filter (filters/dotnet.js) also respects ctx.commands
     let dotnet_js = include_str!("../filters/dotnet.js");

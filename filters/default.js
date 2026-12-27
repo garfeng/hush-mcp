@@ -74,19 +74,28 @@ function filter(ctx) {
   let entries = rawLines.map((l, i) => [i + 1, hush.relpath(l)]);
   entries = dedupEntries(entries);
 
-  if (ctx.exit_code !== 0) {
+  if (ctx.exit_code !== 0 && entries.length > 80) {
     const diag = extractDiagnostics(entries);
     if (diag) entries = diag;
-  } else {
+  } else if (ctx.exit_code === 0) {
     entries = aggregateWarnings(entries);
   }
 
-  const res = hush.formatChunks(entries, rawLines.length, ctx.max_chars || 0);
+  const unchanged =
+    entries.length === rawLines.length &&
+    entries.every((e, i) => e[1] === rawLines[i]);
+  const maxChars = ctx.max_chars || 0;
+  const combined = typeof ctx.combined === "string" ? ctx.combined : "";
   const summary =
     ctx.exit_code === 0
       ? `OK (${entries.length}L, ${formatDur(ctx.duration_ms || 0)})`
       : `exit=${ctx.exit_code} (${entries.length}L, ${formatDur(ctx.duration_ms || 0)})`;
 
+  if (unchanged && (maxChars === 0 || combined.length <= maxChars)) {
+    return { text: combined, summary, truncated: false };
+  }
+
+  const res = hush.formatChunks(entries, rawLines.length, maxChars);
   return {
     text: res.text,
     summary,

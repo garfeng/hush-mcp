@@ -15,7 +15,7 @@ use crate::shell::{
     exec_shell_raw, format_argv_display, parse_argv_chain, parse_command_chain,
     render_direct_chain_output, resolve_shell, SegmentAccess, ShellExecRequest,
 };
-use crate::stats::{record_stat_ext, record_stat_full};
+use crate::stats::record_stat_full;
 use crate::types::{ExecContext, GlobalOptions, CLIENT_INLINE_CHARS, CLI_NAME, CLI_VERSION};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -417,10 +417,6 @@ impl McpToolRuntime {
                     }
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
-                let already_recorded = matches!(tool_name, "exec" | "edit" | "write");
-                if !already_recorded {
-                    record_stat_ext(tool_name, text.len(), text.len(), tool_name, exit_code.unwrap_or(0), "mcp", 0);
-                }
                 json!({ "content": [{ "type": "text", "text": text }], "isError": exit_code.is_some_and(|c| c != 0) })
             }
             Err(e) => {

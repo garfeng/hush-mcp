@@ -1,14 +1,13 @@
 use crate::chunks::format_hunks;
-use crate::denoise::{format_duration_ms, normalize_cr_overwrites, relativize_path_in_line, strip_ansi};
+use crate::denoise::{normalize_cr_overwrites, relativize_path_in_line, strip_ansi};
 use crate::error::ApiError;
 use crate::history::truncate_head_tail;
 use crate::symbols::with_persistent_quickjs;
 use crate::types::{home_dir, CLIENT_INLINE_CHARS};
 use crate::view::LineMatcher;
 use regex_lite::Regex;
-use rquickjs::{Function, Object, Value as JsValue};
+use rquickjs::{Ctx, Function, Object, Value as JsValue};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -151,51 +150,67 @@ fn js_host_grep_json(lines_json: &str, pattern: &str, opts_json: &str) -> String
     }).to_string()
 }
 
+fn setup_filter_host_and_ctx<'js>(js: &Ctx<'js>, input: &JsFilterInput) -> Result<(), String> {
+    let cwd_cap = input.cwd.clone();
+    let g = js.globals();
+    let hush_obj = Object::new(js.clone()).map_err(|e| e.to_string())?;
+    hush_obj.set("relpath", Function::new(js.clone(), move |s: String| relativize_path_in_line(&s, &cwd_cap)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    hush_obj.set("stripAnsi", Function::new(js.clone(), |s: String| strip_ansi(&s)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    hush_obj.set("truncate", Function::new(js.clone(), |s: String, m: usize| truncate_head_tail(&s, m).0).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    hush_obj.set("__formatChunksJson", Function::new(js.clone(), |ej: String, t: usize, m: usize| {
+        let (text, truncated) = format_hunks(&parse_chunk_entries_json(&ej), t, m);
+        json!({ "text": text, "truncated": truncated }).to_string()
+    }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    hush_obj.set("__grepJson", Function::new(js.clone(), |lj: String, pat: String, oj: String| {
+        js_host_grep_json(&lj, &pat, &oj)
+    }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    g.set("hush", hush_obj).map_err(|e| e.to_string())?;
+    let _: JsValue = js.eval(b"hush.formatChunks=function(e,t,m){return JSON.parse(hush.__formatChunksJson(JSON.stringify(e||[]),t||0,m||0));};hush.grep=function(inp,pat,opts){var o=typeof opts==='number'?{context:opts}:(opts||{});var p=pat;if(pat instanceof RegExp){p=pat.source;if(pat.ignoreCase&&o.ignoreCase===undefined&&o.i===undefined){o=Object.assign({},o,{ignoreCase:true});}}return JSON.parse(hush.__grepJson(JSON.stringify(inp==null?'':inp),String(p||''),JSON.stringify(o)));};").map_err(|e| e.to_string())?;
+    let heads = extract_command_heads(&input.cmd);
+    let commands_json: Vec<Value> = heads.iter().map(|h| json!({ "program": h.program, "raw": h.raw_program, "args": h.args })).collect();
+    g.set("__hush_ctx_json", json!({ "cmd": input.cmd, "commands": commands_json, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
+    let _: JsValue = js.eval(b"globalThis.__hush_ctx = JSON.parse(__hush_ctx_json);").map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn eval_filter_in_ctx<'js>(
+    js: &Ctx<'js>,
+    is_timed_out: &dyn Fn() -> bool,
+    name: &str,
+    source: &str,
+    timeout_ms: u64,
+    forced: bool,
+) -> Result<Option<JsFilterOutput>, String> {
+    let match_guard = if forced {
+        "if(typeof filter!=='function')return null;"
+    } else {
+        "if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;"
+    };
+    let runner = format!(
+        "(function(){{\n{source}\nconst __ctx=globalThis.__hush_ctx;{match_guard}const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
+    );
+    let val: JsValue = js.eval(runner.as_bytes()).map_err(|e| {
+        if is_timed_out() { format!("filter '{}' timed out after {}ms", name, timeout_ms) } else { format!("filter '{}' error: {}", name, e) }
+    })?;
+    let s = val.as_string().and_then(|st| st.to_string().ok()).unwrap_or_default();
+    if s.is_empty() { return Ok(None); }
+    let p: Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
+    Ok(Some(JsFilterOutput {
+        filter_name: name.into(),
+        text: p.get("text").and_then(|v| v.as_str()).unwrap_or("").into(),
+        summary: p.get("summary").and_then(|v| v.as_str()).unwrap_or("").into(),
+        truncated: p.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false),
+    }))
+}
+
 pub fn eval_single_js_filter(name: &str, source: &str, input: &JsFilterInput, timeout_ms: u64) -> Result<Option<JsFilterOutput>, ApiError> {
     eval_single_js_filter_inner(name, source, input, timeout_ms, false)
 }
 
 fn eval_single_js_filter_inner(name: &str, source: &str, input: &JsFilterInput, timeout_ms: u64, forced: bool) -> Result<Option<JsFilterOutput>, ApiError> {
-    let cwd_cap = input.cwd.clone();
     with_persistent_quickjs(timeout_ms, |js, is_timed_out| -> Result<Option<JsFilterOutput>, String> {
-        let g = js.globals();
-        let hush_obj = Object::new(js.clone()).map_err(|e| e.to_string())?;
-        hush_obj.set("relpath", Function::new(js.clone(), move |s: String| relativize_path_in_line(&s, &cwd_cap)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        hush_obj.set("stripAnsi", Function::new(js.clone(), |s: String| strip_ansi(&s)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        hush_obj.set("truncate", Function::new(js.clone(), |s: String, m: usize| truncate_head_tail(&s, m).0).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        hush_obj.set("__formatChunksJson", Function::new(js.clone(), |ej: String, t: usize, m: usize| {
-            let (text, truncated) = format_hunks(&parse_chunk_entries_json(&ej), t, m);
-            json!({ "text": text, "truncated": truncated }).to_string()
-        }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        hush_obj.set("__grepJson", Function::new(js.clone(), |lj: String, pat: String, oj: String| {
-            js_host_grep_json(&lj, &pat, &oj)
-        }).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        g.set("hush", hush_obj).map_err(|e| e.to_string())?;
-        let _: JsValue = js.eval(b"hush.formatChunks=function(e,t,m){return JSON.parse(hush.__formatChunksJson(JSON.stringify(e||[]),t||0,m||0));};hush.grep=function(inp,pat,opts){var o=typeof opts==='number'?{context:opts}:(opts||{});var p=pat;if(pat instanceof RegExp){p=pat.source;if(pat.ignoreCase&&o.ignoreCase===undefined&&o.i===undefined){o=Object.assign({},o,{ignoreCase:true});}}return JSON.parse(hush.__grepJson(JSON.stringify(inp==null?'':inp),String(p||''),JSON.stringify(o)));};").map_err(|e| e.to_string())?;
-        let heads = extract_command_heads(&input.cmd);
-        let commands_json: Vec<Value> = heads.iter().map(|h| json!({ "program": h.program, "raw": h.raw_program, "args": h.args })).collect();
-        g.set("__hush_ctx_json", json!({ "cmd": input.cmd, "commands": commands_json, "stdout": input.stdout, "stderr": input.stderr, "combined": input.combined, "lines": input.lines, "cwd": input.cwd, "exit_code": input.exit_code, "duration_ms": input.duration_ms, "builtin": input.builtin, "max_chars": input.max_chars }).to_string()).map_err(|e| e.to_string())?;
-
-        let match_guard = if forced {
-            "if(typeof filter!=='function')return null;"
-        } else {
-            "if(typeof match!=='function'||typeof filter!=='function'||!match(__ctx))return null;"
-        };
-        let runner = format!(
-            "(function(){{\n{source}\nconst __ctx=JSON.parse(__hush_ctx_json);{match_guard}const r=filter(__ctx);if(r==null)return null;if(typeof r==='string')return JSON.stringify({{text:r,summary:'',truncated:false}});return JSON.stringify({{text:String(r.text??''),summary:String(r.summary??''),truncated:Boolean(r.truncated)}});}})();"
-        );
-        let val: JsValue = js.eval(runner.as_bytes()).map_err(|e| {
-            if is_timed_out() { format!("filter '{}' timed out after {}ms", name, timeout_ms) } else { format!("filter '{}' error: {}", name, e) }
-        })?;
-        let s = val.as_string().and_then(|st| st.to_string().ok()).unwrap_or_default();
-        if s.is_empty() { return Ok(None); }
-        let p: Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
-        Ok(Some(JsFilterOutput {
-            filter_name: name.into(),
-            text: p.get("text").and_then(|v| v.as_str()).unwrap_or("").into(),
-            summary: p.get("summary").and_then(|v| v.as_str()).unwrap_or("").into(),
-            truncated: p.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false),
-        }))
+        setup_filter_host_and_ctx(&js, input)?;
+        eval_filter_in_ctx(&js, is_timed_out, name, source, timeout_ms, forced)
     })
 }
 
@@ -356,216 +371,21 @@ pub fn extract_command_heads(cmd: &str) -> Vec<CommandHead> {
     heads
 }
 
-fn is_python_prog(prog: &str) -> bool {
-    if prog == "python" { return true; }
-    let Some(rest) = prog.strip_prefix("python") else { return false };
-    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-}
-
-fn first_subcmd(args: &[String], skip_plus: bool) -> Option<String> {
-    args.iter()
-        .find(|a| !a.starts_with('-') && !(skip_plus && a.starts_with('+')))
-        .map(|a| a.to_ascii_lowercase())
-}
-
-pub fn matches_embedded_filter_cmd(name: &str, heads: &[CommandHead]) -> bool {
-    heads.iter().any(|h| match name {
-        "dotnet.js" => {
-            h.program == "msbuild"
-                || (h.program == "dotnet"
-                    && matches!(first_subcmd(&h.args, false).as_deref(), Some("build" | "test" | "publish" | "restore")))
-        }
-        "cargo.js" => {
-            h.program == "cargo"
-                && matches!(first_subcmd(&h.args, true).as_deref(), Some("build" | "test" | "check" | "clippy" | "run" | "nextest"))
-        }
-        "cpp.js" => matches!(h.program.as_str(), "cmake" | "ninja" | "make" | "g++" | "clang++" | "gcc" | "clang"),
-        "go.js" => h.program == "go" && matches!(first_subcmd(&h.args, false).as_deref(), Some("build" | "test" | "vet" | "run")),
-        "jvm.js" => matches!(h.program.as_str(), "mvn" | "mvnw" | "gradle" | "gradlew"),
-        "node.js" => {
-            if matches!(h.program.as_str(), "tsc" | "jest" | "vitest") {
-                true
-            } else if matches!(h.program.as_str(), "npm" | "pnpm" | "yarn") {
-                let subs: Vec<String> = h.args.iter().filter(|a| !a.starts_with('-')).take(2).map(|a| a.to_ascii_lowercase()).collect();
-                match subs.first().map(String::as_str) {
-                    Some("test" | "build") => true,
-                    Some("run") => matches!(subs.get(1).map(String::as_str), Some("test" | "build")),
-                    _ => false,
-                }
-            } else if matches!(h.program.as_str(), "vite" | "next") {
-                matches!(first_subcmd(&h.args, false).as_deref(), Some("build"))
-            } else {
-                false
-            }
-        }
-        "powershell.js" => {
-            matches!(h.program.as_str(), "pwsh" | "powershell") || h.raw_program.to_ascii_lowercase().ends_with(".ps1")
-        }
-        "python.js" => {
-            h.program == "pytest"
-                || (is_python_prog(&h.program)
-                    && h.args.windows(2).any(|w| w[0] == "-m" && matches!(w[1].to_ascii_lowercase().as_str(), "pytest" | "unittest")))
-        }
-        _ => false,
+fn sorted_embedded_filters() -> &'static [JsFilterEntry] {
+    static EMBEDDED: OnceLock<Vec<JsFilterEntry>> = OnceLock::new();
+    EMBEDDED.get_or_init(|| {
+        let mut out: Vec<JsFilterEntry> = EMBEDDED_JS_FILTERS
+            .iter()
+            .map(|&(name, src)| JsFilterEntry {
+                name: name.into(),
+                source: src.into(),
+                priority: parse_js_filter_priority(src),
+                tier: 2,
+            })
+            .collect();
+        out.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.name.cmp(&b.name)));
+        out
     })
-}
-
-// Native Rust Fast-Path for ALL 10 Embedded Filters (~0.02ms, zero QuickJS boot)
-struct RuleSpec {
-    name: &'static str, noise_re: Option<&'static str>,
-    ok_re: &'static str, ok_lbl: &'static str, ok_tail: usize,
-    err_re: &'static str, err_ctx: (usize, usize), err_cap: usize, err_lbl: &'static str,
-}
-
-const LANG_RULES: &[RuleSpec] = &[
-    RuleSpec { name: "cargo.js", noise_re: Some(r"^\s*(?:Compiling|Downloading|Downloaded|Checking|Fresh)\s+"), ok_re: r"(?i)^\s*(?:Finished|test result:|running \d+ test)", ok_lbl: "cargo OK", ok_tail: 6, err_re: r"^(?:error(?:\[[A-Z0-9]+\])?:|thread '[^']+'(?:\s+\(\d+\))?\s+panicked at|panicked at|test .* FAILED$)|^\s*-->\s+", err_ctx: (1, 4), err_cap: 60, err_lbl: "cargo failed" },
-    RuleSpec { name: "cpp.js", noise_re: Some(r"^\[\d+/\d+\]\s+Building\s+|^--\s+(?:Check for|Detecting|Found)\s+"), ok_re: r"(?i)Built target|Configuring done|Generating done|Nothing to be done", ok_lbl: "c/c++ build OK", ok_tail: 6, err_re: r"(?i)^.+?:\d+:(?:\d+:)?\s*(?:fatal )?error:|undefined reference|ld returned \d+ exit|CMake Error", err_ctx: (1, 2), err_cap: 60, err_lbl: "c/c++ build failed" },
-    RuleSpec { name: "go.js", noise_re: Some(r"^go: downloading "), ok_re: r"^(?:ok\s+\S+|PASS$|\?\s+\S+\s+\[no test files\])", ok_lbl: "go OK", ok_tail: 6, err_re: r"(?i)^(?:---\s+FAIL:|#\s+\S+|FAIL\s+\S+|panic:|.+?:\d+:(?:\d+:)?\s+)|\bfail\b|\berror\b", err_ctx: (0, 2), err_cap: 60, err_lbl: "go failed" },
-    RuleSpec { name: "jvm.js", noise_re: Some(r"^\[INFO\]\s+(?:Downloading|Downloaded)|^>\s+Task\s+:\S+\s+(?:UP-TO-DATE|FROM-CACHE)"), ok_re: r"(?i)BUILD SUCCESS|Tests run:", ok_lbl: "jvm build OK", ok_tail: 6, err_re: r"^\[ERROR\]|^>\s+Task\s+.*FAILED|BUILD FAILURE|Exception:|^\s*at\s+", err_ctx: (0, 0), err_cap: 60, err_lbl: "jvm build failed" },
-    RuleSpec { name: "node.js", noise_re: Some(r"(?i)^\s*>\s+|^\s*RUNS\s+|^\s*✓\s+|^added \d+ packages|^npm warn"), ok_re: r"(?i)^\s*(?:Test Files|Tests|Test Suites|Time:|built in|compiled successfully)", ok_lbl: "node/ts OK", ok_tail: 5, err_re: r"(?i)error TS\d+:|^\s*FAIL\s+|^\s*●\s+|AssertionError:|SyntaxError:|TypeError:|ReferenceError:|Module not found|Found \d+ errors?", err_ctx: (0, 1), err_cap: 60, err_lbl: "node/ts failed" },
-    RuleSpec { name: "powershell.js", noise_re: None, ok_re: r"(?i)Tests completed|Passed:\s*\d+|Failed:\s*0|\[\+\]", ok_lbl: "pwsh OK", ok_tail: 6, err_re: r"(?i)^\s*Line\s*\||^\s*\[-\]|^(?:Exception|ParserError|RuntimeException|InvalidOperation):|\bthrow\b|\berror\b", err_ctx: (1, 3), err_cap: 50, err_lbl: "pwsh failed" },
-    RuleSpec { name: "python.js", noise_re: Some(r"(?i)^(?:platform |cachedir:|rootdir:|plugins:|collecting \.\.\.)"), ok_re: r"(?i)={3,}\s+.*(?:passed|skipped|xfailed).*={3,}|^Ran \d+ test|^OK$", ok_lbl: "python tests OK", ok_tail: 5, err_re: r#"^(?:_{3,}|={3,}\s*(?:FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)"#, err_ctx: (0, 0), err_cap: 60, err_lbl: "python tests failed" },
-];
-
-struct CompiledRule { spec: &'static RuleSpec, noise: Option<Regex>, ok: Regex, err: Regex }
-fn compiled_rules() -> &'static [CompiledRule] {
-    static R: OnceLock<Vec<CompiledRule>> = OnceLock::new();
-    R.get_or_init(|| LANG_RULES.iter().map(|s| CompiledRule { spec: s, noise: s.noise_re.map(|p| Regex::new(p).unwrap()), ok: Regex::new(s.ok_re).unwrap(), err: Regex::new(s.err_re).unwrap() }).collect())
-}
-
-fn extract_windowed(entries: &[(usize, String)], re: &Regex, before: usize, after: usize) -> Vec<(usize, String)> {
-    let mut keep = vec![false; entries.len()];
-    for (i, (_, l)) in entries.iter().enumerate() {
-        if re.is_match(l) { for s in &mut keep[i.saturating_sub(before)..=(i + after).min(entries.len() - 1)] { *s = true; } }
-    }
-    entries.iter().enumerate().filter(|(i, _)| keep[*i]).map(|(_, e)| e.clone()).collect()
-}
-
-fn eval_embedded_native(name: &str, input: &JsFilterInput) -> Option<JsFilterOutput> {
-    eval_embedded_native_inner(name, input, false)
-}
-
-fn eval_embedded_native_inner(name: &str, input: &JsFilterInput, forced: bool) -> Option<JsFilterOutput> {
-    if name == "builtin.js" {
-        if !input.builtin { return None; }
-        let trunc = input.max_chars > 0 && input.combined.len() > input.max_chars && input.combined.chars().count() > input.max_chars;
-        let text = if trunc { truncate_head_tail(&input.combined, input.max_chars).0 } else { input.combined.clone() };
-        return Some(JsFilterOutput { filter_name: "builtin.js".into(), text, summary: String::new(), truncated: trunc });
-    }
-    if name == "default.js" { return Some(eval_native_default(input)); }
-    if input.builtin { return None; }
-    if !forced {
-        let heads = extract_command_heads(&input.cmd);
-        if !matches_embedded_filter_cmd(name, &heads) { return None; }
-    }
-    if name == "dotnet.js" { return eval_native_dotnet(input); }
-
-    let rule = compiled_rules().iter().find(|r| r.spec.name == name)?;
-    let total = input.lines.len();
-    let entries: Vec<(usize, String)> = input.lines.iter().enumerate()
-        .map(|(i, l)| (i + 1, relativize_path_in_line(l, &input.cwd)))
-        .filter(|(_, l)| rule.noise.as_ref().is_none_or(|re| !re.is_match(l)))
-        .collect();
-    if input.exit_code == 0 {
-        let sum: Vec<_> = entries.iter().filter(|(_, l)| rule.ok.is_match(l.trim())).cloned().collect();
-        if !sum.is_empty() {
-            let slice = if matches!(name, "cpp.js" | "jvm.js" | "powershell.js") && sum.len() > 6 { &sum[sum.len() - 6..] } else { &sum[..] };
-            let (text, truncated) = format_hunks(slice, total, input.max_chars);
-            let summary = slice.last().map(|(_, l)| l.replace("===", "").trim().to_string()).unwrap_or_default();
-            return Some(JsFilterOutput { filter_name: name.into(), text, summary, truncated });
-        }
-        let non_empty: Vec<_> = entries.into_iter().filter(|(_, l)| !l.trim().is_empty()).collect();
-        if name == "powershell.js" && non_empty.len() <= 80 { return None; }
-        if name == "go.js" && non_empty.is_empty() { return Some(JsFilterOutput { filter_name: name.into(), text: "OK".into(), summary: "go OK".into(), truncated: false }); }
-        let (text, truncated) = format_hunks(&non_empty[non_empty.len().saturating_sub(rule.spec.ok_tail)..], total, input.max_chars);
-        return Some(JsFilterOutput { filter_name: name.into(), text, summary: rule.spec.ok_lbl.into(), truncated });
-    }
-    let kept = extract_windowed(&entries, &rule.err, rule.spec.err_ctx.0, rule.spec.err_ctx.1);
-    if name == "powershell.js" && kept.is_empty() { return None; }
-    let final_e = if kept.is_empty() { &entries[entries.len().saturating_sub(25)..] } else { &kept[..kept.len().min(rule.spec.err_cap)] };
-    let (text, truncated) = format_hunks(final_e, total, input.max_chars);
-    Some(JsFilterOutput { filter_name: name.into(), text, summary: format!("{} (exit={})", rule.spec.err_lbl, input.exit_code), truncated })
-}
-
-fn eval_native_dotnet(input: &JsFilterInput) -> Option<JsFilterOutput> {
-    static RES: OnceLock<(Regex, Regex, Regex, Regex, Regex)> = OnceLock::new();
-    let (noise_re, w1, w2, sum_re, err_re) = RES.get_or_init(|| (
-        Regex::new(r"(?i)Determining projects to restore|All projects are up-to-date for restore|You are using a preview version of \.NET|^\s*Restore complete|正在确定要还原的项目|所有项目均是最新的，无法还原|还原完成").unwrap(),
-        Regex::new(r"(?i)^(.+?)\((\d+)(?:,\d+)?\):\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:").unwrap(),
-        Regex::new(r"(?i)^(.+?)\s*:\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:").unwrap(),
-        Regex::new(r"(?i)^(?:Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|生成成功|已通过!|测试运行成功|已用时间|总计:|通过:|失败:)").unwrap(),
-        Regex::new(r"(?i)(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|失败)\s+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:").unwrap(),
-    ));
-    let (mut order, mut counts, mut first, mut out) = (Vec::new(), HashMap::<String, usize>::new(), HashMap::<String, String>::new(), Vec::new());
-    for (i, raw) in input.lines.iter().enumerate() {
-        let line = relativize_path_in_line(raw, &input.cwd);
-        if noise_re.is_match(&line) { continue; }
-        let wm = w1.captures(&line).map(|c| (c[3].to_ascii_uppercase(), format!("{}:{}", &c[1], &c[2])))
-            .or_else(|| w2.captures(&line).map(|c| (c[2].to_ascii_uppercase(), c[1].trim().to_string())));
-        if let Some((code, loc)) = wm {
-            if !counts.contains_key(&code) { order.push(code.clone()); first.insert(code.clone(), loc); }
-            *counts.entry(code).or_insert(0) += 1;
-            continue;
-        }
-        out.push((i + 1, line));
-    }
-    let mut final_e = if input.exit_code == 0 {
-        let mut s: Vec<_> = out.iter().filter(|(_, l)| sum_re.is_match(l.trim())).cloned().collect();
-        if s.is_empty() { let ne: Vec<_> = out.into_iter().filter(|(_, l)| !l.trim().is_empty()).collect(); s.extend_from_slice(&ne[ne.len().saturating_sub(5)..]); }
-        s
-    } else {
-        let kept = extract_windowed(&out, err_re, 1, 2);
-        if kept.is_empty() { out[out.len().saturating_sub(20)..].to_vec() } else { kept[..kept.len().min(50)].to_vec() }
-    };
-    let summary = if input.exit_code == 0 {
-        final_e.first().map(|(_, l)| l.trim().to_string()).unwrap_or_else(|| format!("dotnet OK ({} warn codes)", counts.len()))
-    } else { format!("dotnet failed (exit={})", input.exit_code) };
-    for code in &order { final_e.push((0, format!("warning {} x {} (first: {})", code, counts[code], first[code]))); }
-    let (text, truncated) = format_hunks(&final_e, input.lines.len(), input.max_chars);
-    Some(JsFilterOutput { filter_name: "dotnet.js".into(), text, summary, truncated })
-}
-
-fn eval_native_default(input: &JsFilterInput) -> JsFilterOutput {
-    static RES: OnceLock<(Regex, Regex)> = OnceLock::new();
-    let (diag_re, warn_re) = RES.get_or_init(|| (
-        Regex::new(r"(?i)^.+?:\d+(?::\d+)?:\s*(?:error|fatal|warning)|^(?:error|fatal|panic|traceback|exception|fail(?:ed)?)\b|\b(?:CS\d{4}|MSB\d{4}|E\d{4}|TS\d{4})\b").unwrap(),
-        Regex::new(r"(?i)\bwarning(?:\s+[A-Z0-9]+)?\s*:").unwrap(),
-    ));
-    let (mut deduped, mut prev, mut rc) = (Vec::with_capacity(input.lines.len()), None::<String>, 0usize);
-    let flush = |out: &mut Vec<(usize, String)>, rc: &mut usize| { if *rc > 0 { out.push((0, format!("  ... (repeated {} more times)", *rc))); *rc = 0; } };
-    for (i, raw) in input.lines.iter().enumerate() {
-        let line = relativize_path_in_line(raw, &input.cwd);
-        if line.trim().is_empty() { flush(&mut deduped, &mut rc); deduped.push((i + 1, line)); prev = None; continue; }
-        if prev.as_deref() == Some(line.as_str()) { rc += 1; continue; }
-        flush(&mut deduped, &mut rc);
-        prev = Some(line.clone());
-        deduped.push((i + 1, line));
-    }
-    flush(&mut deduped, &mut rc);
-
-    let entries = if input.exit_code != 0 {
-        let kept = extract_windowed(&deduped, diag_re, 1, 2);
-        if kept.is_empty() { deduped } else { kept }
-    } else {
-        let (mut counts, mut non_warn, mut total_w) = (HashMap::<String, usize>::new(), Vec::new(), 0usize);
-        for (n, l) in &deduped {
-            if warn_re.is_match(l) {
-                total_w += 1;
-                *counts.entry(l.rsplit_once(':').map(|(_, r)| r).unwrap_or(l).trim().chars().take(80).collect()).or_insert(0) += 1;
-            } else { non_warn.push((*n, l.clone())); }
-        }
-        if total_w > 6 { non_warn.push((0, format!("[aggregated {} warnings across {} distinct types]", total_w, counts.len()))); non_warn } else { deduped }
-    };
-    let unchanged = entries.len() == input.lines.len()
-        && entries.iter().zip(input.lines.iter()).all(|((_, l), raw)| l == raw);
-    let (text, truncated) = if unchanged && (input.max_chars == 0 || input.combined.chars().count() <= input.max_chars) {
-        (input.combined.clone(), false)
-    } else {
-        format_hunks(&entries, input.lines.len(), input.max_chars)
-    };
-    let dur = format_duration_ms(input.duration_ms);
-    let summary = if input.exit_code == 0 { format!("OK ({}L, {})", entries.len(), dur) } else { format!("exit={} ({}L, {})", input.exit_code, entries.len(), dur) };
-    JsFilterOutput { filter_name: "default.js".into(), text, summary, truncated }
 }
 
 fn detect_script_filter_directive(cmd: &str, cwd: &Path) -> Option<String> {
@@ -597,37 +417,44 @@ fn detect_script_filter_directive(cmd: &str, cwd: &Path) -> Option<String> {
 }
 
 pub fn run_js_filters(input: &JsFilterInput, cwd: &Path) -> Option<JsFilterOutput> {
+    let custom_list;
+    let filters: &[JsFilterEntry] = if has_custom_js_filters(cwd) {
+        custom_list = collect_js_filters(cwd);
+        &custom_list
+    } else {
+        sorted_embedded_filters()
+    };
+
     if !input.builtin {
         if let Some(directive) = detect_script_filter_directive(&input.cmd, cwd) {
             if matches!(directive.as_str(), "none" | "raw" | "off") {
                 return None;
             }
             let target = if directive.ends_with(".js") { directive } else { format!("{}.js", directive) };
-            if has_custom_js_filters(cwd) {
-                for f in collect_js_filters(cwd) {
-                    if f.tier < 2 && f.name.eq_ignore_ascii_case(&target) {
-                        if let Ok(Some(res)) = eval_single_js_filter_inner(&f.name, &f.source, input, DEFAULT_JS_FILTER_TIMEOUT_MS, true) {
-                            return Some(res);
-                        }
+            for f in filters {
+                if f.name.eq_ignore_ascii_case(&target) {
+                    if let Ok(Some(res)) = eval_single_js_filter_inner(&f.name, &f.source, input, DEFAULT_JS_FILTER_TIMEOUT_MS, true) {
+                        return Some(res);
                     }
                 }
             }
-            if let Some(res) = eval_embedded_native_inner(&target, input, true) {
-                return Some(res);
+        }
+    }
+
+    let timeout_ms = DEFAULT_JS_FILTER_TIMEOUT_MS * 4;
+    let Ok(res) = with_persistent_quickjs(timeout_ms, |js, is_timed_out| -> Result<Option<JsFilterOutput>, String> {
+        setup_filter_host_and_ctx(&js, input)?;
+        for f in filters {
+            if is_timed_out() { break; }
+            if let Ok(Some(out)) = eval_filter_in_ctx(&js, is_timed_out, &f.name, &f.source, timeout_ms, false) {
+                return Ok(Some(out));
             }
         }
-    }
-    if !has_custom_js_filters(cwd) {
-        return EMBEDDED_JS_FILTERS.iter().find_map(|(name, _)| eval_embedded_native(name, input));
-    }
-    for f in collect_js_filters(cwd) {
-        if f.tier == 2 {
-            if let Some(res) = eval_embedded_native(&f.name, input) { return Some(res); }
-        } else if let Ok(Some(res)) = eval_single_js_filter(&f.name, &f.source, input, DEFAULT_JS_FILTER_TIMEOUT_MS) {
-            return Some(res);
-        }
-    }
-    None
+        Ok(None)
+    }) else {
+        return None;
+    };
+    res
 }
 
 pub fn cmd_filter_test(script_path: &Path, cmd: &str, exit_code: i32, raw_input: &str, cwd: &Path) -> Result<(String, Value), ApiError> {

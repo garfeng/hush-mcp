@@ -657,15 +657,6 @@ pub fn mcp_prop_from_flag(flags: &[FlagDef], flag_name: &str, scope: Option<&str
     serde_json::Value::Object(obj)
 }
 
-/// Derive an array MCP JSON Schema property from a `FlagDef` and attach its `items` schema.
-pub fn mcp_array_prop_from_flag(flags: &[FlagDef], flag_name: &str, scope: Option<&str>, items: serde_json::Value) -> serde_json::Value {
-    let mut prop = mcp_prop_from_flag(flags, flag_name, scope);
-    if let Some(obj) = prop.as_object_mut() {
-        obj.insert("items".into(), items);
-    }
-    prop
-}
-
 /// Reject global CLI flags placed after a subcommand (e.g. `hush grep --json pat`).
 pub fn check_misplaced_global(pre_sep_pos: &[String], subcmd: &str) -> Result<(), ApiError> {
     for tok in pre_sep_pos {
