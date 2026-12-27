@@ -3027,6 +3027,33 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     assert!(dn_ok_out.text.contains("warning CS0219 x 1"), "missing aggregated warning:\n{}", dn_ok_out.text);
     assert!(!dn_ok_out.text.contains("Determining projects to restore"), "should strip restore noise:\n{}", dn_ok_out.text);
 
+    // Windows which_cmd must prefer PATHEXT (.cmd/.exe) over extensionless POSIX npm shims
+    #[cfg(windows)]
+    {
+        let shim_dir = dir.join("npm_shims");
+        fs::create_dir_all(&shim_dir).unwrap();
+        fs::write(shim_dir.join("fakecli"), "#!/bin/sh\necho posix\n").unwrap();
+        fs::write(shim_dir.join("fakecli.cmd"), "@echo off\r\necho win_cmd\r\n").unwrap();
+        let old_path = std::env::var_os("PATH");
+        let mut new_path = std::ffi::OsString::from(&shim_dir);
+        if let Some(ref p) = old_path {
+            new_path.push(";");
+            new_path.push(p);
+        }
+        std::env::set_var("PATH", &new_path);
+        let resolved = hush::fs_ops::which_cmd("fakecli");
+        match old_path {
+            Some(p) => std::env::set_var("PATH", p),
+            None => std::env::remove_var("PATH"),
+        }
+        let resolved = resolved.expect("fakecli should resolve on Windows");
+        assert!(
+            resolved.to_string_lossy().to_ascii_lowercase().ends_with("fakecli.cmd"),
+            "expected fakecli.cmd instead of extensionless POSIX shim, got: {}",
+            resolved.display()
+        );
+    }
+
     // GNU bundled flags & multi-path compatibility for ls / tree / find / grep
     fs::create_dir_all(dir.join("d1/sub")).unwrap();
     fs::create_dir_all(dir.join("d2/skip")).unwrap();

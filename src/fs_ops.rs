@@ -1445,7 +1445,15 @@ pub fn which_cmd(name: &str) -> Option<PathBuf> {
         std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".into())
             .split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
     } else { Vec::new() };
+    let has_ext = p.extension().is_some();
     for dir in std::env::split_paths(&path_var) {
+        if cfg!(windows) && !has_ext {
+            for ext in &exts {
+                let c = dir.join(format!("{}{}", trimmed, ext));
+                if c.is_file() { return Some(c); }
+            }
+            continue;
+        }
         let direct = dir.join(trimmed);
         let ok = fs::metadata(&direct).is_ok_and(|m| {
             if !m.is_file() { return false; }
