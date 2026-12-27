@@ -1,9 +1,8 @@
 use crate::args::{
-    self, parse_bool_inline, CMD_BATCH, CMD_CAT, CMD_CP, CMD_CTX, CMD_EDIT, CMD_FILTER, CMD_FIND,
+    self, parse_bool_inline, CMD_CAT, CMD_CP, CMD_CTX, CMD_EDIT, CMD_FILTER, CMD_FIND,
     CMD_GREP, CMD_HEAD, CMD_INIT, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_RM, CMD_STATS,
     CMD_TAIL, CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
 };
-use crate::batch::execute_batch_opts;
 use crate::ctx::build_workspace_ctx;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::{parse_num_flag, ApiError};
@@ -185,7 +184,6 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
             record_stat_ext(cmd, out.len(), out.len(), "builtin", 0, "cli", 0);
             emit_text_or_json(ctx, &out, &val)
         }
-        "batch" => cmd_batch(ctx, sub),
         "history" => {
             let (t, v) = run_history_command(&ctx.opts, sub)?;
             record_stat_ext("history", t.len(), t.len(), "builtin", 0, "cli", 0);
@@ -494,26 +492,6 @@ fn cmd_rm_or_mkdir(ctx: &ExecContext, args: &[String], is_rm: bool) -> Result<i3
     if ctx.opts.json_mode { emit_json_one_or_many(ctx, &results); }
     record_stat_ext(if is_rm { "rm" } else { "mkdir" }, 0, 0, "builtin", 0, "cli", 0);
     Ok(0)
-}
-
-fn cmd_batch(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
-    let p = CMD_BATCH.parse(args)?;
-    let mut lc = ctx.clone();
-    if p.has("--full") { lc.opts.full_output = true; }
-    if p.has("--json") { lc.opts.json_mode = true; }
-    if let Some(mc) = p.num_opt("--max-chars")? { lc.opts.max_chars = mc; }
-    let local_unesc = p.has("--unescape") && !ctx.opts.unescape;
-    let input = if !p.pos().is_empty() {
-        let joined = p.pos().join("\n");
-        if local_unesc { args::unescape_unicode(&joined) } else { joined }
-    } else if has_stdin(ctx) {
-        read_stdin_utf8(ctx, local_unesc)?
-    } else {
-        return Err(ApiError::usage("batch requires step arguments or piped stdin"));
-    };
-    let (t, v, ok) = execute_batch_opts(&lc, &input, p.has("--parallel"), None)?;
-    emit_text_or_json(&lc, &t, &v)?;
-    Ok(if ok { 0 } else { 1 })
 }
 
 fn cmd_filter(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {

@@ -5,7 +5,6 @@
 //! deterministic seed reporting (`HUSH_PROP_SEED=<u64>` to replay any seed).
 
 use hush::args::{CMD_CAT, CMD_EDIT, CMD_FIND, CMD_GREP, CMD_WRITE};
-use hush::batch_dsl::{parse_batch_input, parse_dsl_line, split_dsl_words};
 use hush::chunks::{clamp_chars_head_tail, format_grep_hunks, format_hunks};
 use hush::cli::parse_global_options;
 use hush::denoise::{normalize_cr_overwrites, strip_ansi};
@@ -397,12 +396,6 @@ fn prop_args_global_flags_and_batch_dsl() {
         assert_eq!(rest, vec!["cat".to_string()]);
     }
 
-    let step_f = parse_dsl_line("@find -t f -d 3 *.rs src").unwrap();
-    assert_eq!(step_f.kind, "file");
-    assert_eq!(step_f.depth, 3);
-    assert_eq!(parse_dsl_line("@find -t d src").unwrap().kind, "dir");
-    assert_eq!(split_dsl_words("a \"\" b ''"), vec!["a", "", "b", ""]);
-    assert!(parse_batch_input("@find -d notanumber .").is_err());
     assert!(!CMD_CAT.parse(&["--line-numbers=false".into(), "a.rs".into()]).unwrap().has("-n"));
     assert!(!CMD_WRITE.parse(&["--backup=false".into(), "a.rs".into()]).unwrap().has("--backup"));
     assert!(!CMD_FIND.parse(&["-t".into(), "f".into()]).unwrap().str_or("-t", "").is_empty());

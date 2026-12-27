@@ -1,5 +1,3 @@
-use hush::batch::{execute_batch, execute_batch_opts, execute_batch_with_budget, water_fill_budgets};
-use hush::batch_dsl::parse_batch_input;
 use hush::ctx::build_workspace_ctx;
 use hush::denoise::{denoise_command_output, normalize_cr_overwrites, strip_ansi};
 use hush::fs_ops::{
@@ -241,30 +239,6 @@ fn test_history_id_policy_and_offline_views() {
 }
 
 #[test]
-fn test_batch_dsl_and_execution() {
-    let dir = temp_dir("batch");
-    fs::write(dir.join("sample.txt"), "hello batch\nsecond line\n").unwrap();
-    let ctx = ctx_for(&dir);
-
-    let dsl = "@ls .\n@cat sample.txt:1-1\n@grep hello .\n@cat nonexistent_file_xyz\n@tree .\n";
-    let steps = parse_batch_input(dsl).unwrap();
-    assert_eq!(steps.len(), 5);
-
-    let (formatted, jval, all_ok) = execute_batch(&ctx, dsl, None).unwrap();
-    assert!(!all_ok);
-    assert_eq!(jval["executed_steps"], json!(5));
-    assert!(formatted.contains("hello batch"));
-    assert!(formatted.contains("sample.txt"));
-
-    let json_dsl = r#"[{"op":"ls","path":"."},{"op":"cat","path":"sample.txt","start":1,"end":2}]"#;
-    let (_, j2, ok2) = execute_batch(&ctx, json_dsl, None).unwrap();
-    assert!(ok2);
-    assert_eq!(j2["executed_steps"], json!(2));
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn test_denoise_layers_and_quickjs_sandbox() {
     use hush::denoise::{process_output, OutputRequest};
     use hush::jsfilter::{collect_js_filters, parse_js_filter_priority};
@@ -469,27 +443,7 @@ function filter(ctx) {
 "#,
     )
     .unwrap();
-    fs::write(dir.join("doc1.txt"), "keep_a\nSECRET_NOISE_1\nkeep_b\n").unwrap();
-    fs::write(dir.join("doc2.txt"), "keep_c\nSECRET_NOISE_2\nkeep_d\n").unwrap();
-    let batch_ctx = ctx_for(&dir);
-    let (batch_out, _, batch_ok) =
-        execute_batch(&batch_ctx, "@cat doc1.txt\n@cat doc2.txt\n", None).unwrap();
-    assert!(batch_ok);
-    assert!(batch_out.contains("keep_a"));
-    assert!(batch_out.contains("keep_c"));
-    assert!(!batch_out.contains("SECRET_NOISE_1"));
-    assert!(!batch_out.contains("SECRET_NOISE_2"));
-
-    // Batch with --full bypasses both per-step JS filters and outer 16K budget truncation
-    fs::write(dir.join("big_doc.txt"), &huge).unwrap();
-    let mut full_batch_ctx = ctx_for(&dir);
-    full_batch_ctx.opts.full_output = true;
-    let (full_batch_out, _, full_batch_ok) =
-        execute_batch(&full_batch_ctx, "@cat doc1.txt\n@cat big_doc.txt\n", None).unwrap();
-    assert!(full_batch_ok);
-    assert!(full_batch_out.contains("SECRET_NOISE_1"));
-    assert!(full_batch_out.len() >= huge.len());
-
+    let _ = huge;
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -540,22 +494,6 @@ fn test_init_card_under_25_lines_and_stats_and_check() {
     assert_eq!(hush::stats::format_bytes(2048), "2.0 KB");
     assert_eq!(hush::stats::format_bytes(3 * 1024 * 1024), "3.00 MB");
     assert_eq!(hush::stats::format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
-
-    let (chk_txt, chk_json, all_passed) = execute_batch_opts(
-        &ctx,
-        "@run git --version\n@run git --definitely-not-a-real-git-flag-xyz",
-        true,
-        None,
-    )
-    .unwrap();
-    assert!(!all_passed);
-    assert_eq!(chk_json["ok"], json!(false));
-    assert_eq!(chk_json["async"], json!(true));
-    let res_arr = chk_json["results"].as_array().unwrap();
-    assert_eq!(res_arr.len(), 2);
-    assert_eq!(res_arr[0]["ok"], json!(true));
-    assert_eq!(res_arr[1]["ok"], json!(false));
-    assert!(chk_txt.contains("[1]") && chk_txt.contains("[2]"));
 
     let cmd_str = build_command_string(&["echo".into(), "hello world".into()], "sh");
     assert!(cmd_str.contains("hello world"));
@@ -724,22 +662,25 @@ fn test_audit_p2_batch_flags_and_init_update() {
 
     let ctx = ctx_for(&dir);
 
-    // 1. @tree --dirs-only excludes files and keeps directories
-    let (tree_out, _, ok) = execute_batch(&ctx, "@tree --dirs-only .\n", None).unwrap();
-    assert!(ok);
+    // 1. tree --dirs-only excludes files and keeps directories
+    let tree_chain = hush::shell::exec_direct_argv(
+        &ctx,
+        &["tree".into(), "--dirs-only".into(), ".".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    let tree_out = &tree_chain.steps[0].stdout;
     assert!(tree_out.contains("sub/"));
     assert!(tree_out.contains("nested/"));
     assert!(!tree_out.contains("root.txt"));
     assert!(!tree_out.contains("alpha.txt"));
 
-    // 2. @grep -l returns files only, and @grep -n parses pattern/path without misparsing -n
-    let (grep_out, _, ok) = execute_batch(
+    // 2. grep -l returns files only, and grep -n parses pattern/path without misparsing -n
+    let grep_chain = hush::shell::exec_direct_argv(
         &ctx,
-        "@grep -l NEEDLE_TOKEN sub\n@grep -n NEEDLE_TOKEN sub\n",
-        None,
-    )
-    .unwrap();
-    assert!(ok);
+        &["grep".into(), "-l".into(), "NEEDLE_TOKEN".into(), "sub".into(), "&&".into(), "grep".into(), "-n".into(), "NEEDLE_TOKEN".into(), "sub".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    let grep_out = format!("{}\n{}", grep_chain.steps[0].stdout, grep_chain.steps[1].stdout);
     assert!(grep_out.contains("alpha.txt"));
     assert!(!grep_out.contains("beta.txt"));
     assert!(grep_out.contains("hello NEEDLE_TOKEN world"));
@@ -775,53 +716,34 @@ fn test_feedback_regressions_per_step_budget_grep_context_paths_and_find_substri
 
     let ctx = ctx_for(&dir);
 
-    let (grep_ab, _, ok) = execute_batch(
+    let grep_ab = hush::shell::exec_direct_argv(
         &ctx,
-        "@grep -A 1 -B 1 MATCH_HERE src/Core/Operators\n",
-        None,
-    )
-    .unwrap();
-    assert!(ok, "grep -A/-B batch failed: {}", grep_ab);
+        &["grep".into(), "-A".into(), "1".into(), "-B".into(), "1".into(), "MATCH_HERE".into(), "src/Core/Operators".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap().steps[0].stdout.clone();
     assert!(grep_ab.contains("@@ src/Core/Operators/OperatorCallTuner.cs:2-4 / 5 (match: L3) @@"), "got:\n{}", grep_ab);
     assert!(grep_ab.contains("line2_before1\nline3_MATCH_HERE\nline4_after1\n"), "got:\n{}", grep_ab);
     assert!(!grep_ab.contains("line1_before2"), "got:\n{}", grep_ab);
     assert!(!grep_ab.contains("line5_after2"), "got:\n{}", grep_ab);
 
     // Single-file grep also preserves workspace-relative directory prefix
-    let (grep_single, _, ok) = execute_batch(
+    let grep_single = hush::shell::exec_direct_argv(
         &ctx,
-        "@grep MATCH_HERE src/Core/Operators/OperatorCallTuner.cs\n",
-        None,
-    )
-    .unwrap();
-    assert!(ok, "single-file grep failed: {}", grep_single);
+        &["grep".into(), "MATCH_HERE".into(), "src/Core/Operators/OperatorCallTuner.cs".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap().steps[0].stdout.clone();
     assert!(grep_single.contains("@@ src/Core/Operators/OperatorCallTuner.cs:1-5 / 5 (match: L3) @@"), "got:\n{}", grep_single);
     assert!(grep_single.contains("line3_MATCH_HERE\n"), "got:\n{}", grep_single);
 
-    // 2. @find bare-word substring matching (case-insensitive) without wildcards or --fuzzy
-    let (find_out, _, ok) = execute_batch(
+    // 2. find bare-word substring matching (case-insensitive) without wildcards or --fuzzy
+    let find_chain = hush::shell::exec_direct_argv(
         &ctx,
-        "@find LivePreview src\n@find operatorcall src\n",
-        None,
-    )
-    .unwrap();
-    assert!(ok, "find substring batch failed: {}", find_out);
+        &["find".into(), "LivePreview".into(), "src".into(), "&&".into(), "find".into(), "operatorcall".into(), "src".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    let find_out = format!("{}\n{}", find_chain.steps[0].stdout, find_chain.steps[1].stdout);
     assert!(find_out.contains("LivePreviewEngine.cs"));
     assert!(find_out.contains("OperatorCallTuner.cs"));
-
-    // 3. Per-step 16K budget: two 10K steps must BOTH remain intact (20K total > 16K) without cross-step slicing
-    let big1 = "A".repeat(10_000) + "\nEND_STEP_ONE\n";
-    let big2 = "B".repeat(10_000) + "\nEND_STEP_TWO\n";
-    fs::write(dir.join("big1.txt"), &big1).unwrap();
-    fs::write(dir.join("big2.txt"), &big2).unwrap();
-
-    let (batch_out, _, ok) = execute_batch(&ctx, "@cat big1.txt\n@cat big2.txt\n", None).unwrap();
-    assert!(ok);
-    assert!(batch_out.len() > 20_000, "expected >20K total across two 10K steps, got {}", batch_out.len());
-    assert!(batch_out.contains("END_STEP_ONE"));
-    assert!(batch_out.contains("END_STEP_TWO"));
-    assert!(batch_out.contains("[1] cat big1.txt"));
-    assert!(batch_out.contains("[2] cat big2.txt"));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -898,35 +820,30 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
     let multi = "l1\nl2_hit_a\nl3_shared\nl4_hit_b\nl5\nl6\nl7\nl8_hit_c\nl9\n";
     fs::write(dir.join("multi.txt"), multi).unwrap();
 
-    let (g_default, _, ok) = execute_batch(&ctx, "@grep hit multi.txt\n", None).unwrap();
-    assert!(ok);
+    let g_default = hush::shell::exec_direct_argv(&ctx, &["grep".into(), "hit".into(), "multi.txt".into()], false, None, &HashMap::new(), None, None).unwrap().steps[0].stdout.clone();
     assert!(g_default.contains("@@ multi.txt:1-9 / 9 (match: L2,L4,L8) @@"), "got:\n{}", g_default);
     assert!(g_default.contains("l1\nl2_hit_a\nl3_shared\nl4_hit_b\nl5\n"), "got:\n{}", g_default);
     assert_eq!(g_default.matches("l3_shared").count(), 1);
 
-    let (g_c1, _, ok) = execute_batch(&ctx, "@grep -C 1 hit multi.txt\n", None).unwrap();
-    assert!(ok);
+    let g_c1 = hush::shell::exec_direct_argv(&ctx, &["grep".into(), "-C".into(), "1".into(), "hit".into(), "multi.txt".into()], false, None, &HashMap::new(), None, None).unwrap().steps[0].stdout.clone();
     assert!(g_c1.contains("@@ multi.txt:1-5 / 9 (match: L2,L4) @@"), "got:\n{}", g_c1);
     assert!(g_c1.contains("@@ multi.txt:7-9 / 9 (match: L8) @@"), "got:\n{}", g_c1);
     assert_eq!(g_c1.matches("l3_shared").count(), 1);
     assert!(!g_c1.contains("\nl6\n"), "disjoint -C 1 chunks should omit l6:\n{}", g_c1);
 
-    let (g_zero, _, ok) = execute_batch(&ctx, "@grep -C 0 hit multi.txt\n", None).unwrap();
-    assert!(ok);
+    let g_zero = hush::shell::exec_direct_argv(&ctx, &["grep".into(), "-C".into(), "0".into(), "hit".into(), "multi.txt".into()], false, None, &HashMap::new(), None, None).unwrap().steps[0].stdout.clone();
     assert!(g_zero.contains("@@ multi.txt (3 matches, first: L2) @@"), "got:\n{}", g_zero);
     assert!(g_zero.contains("2|l2_hit_a\n"), "got:\n{}", g_zero);
     assert!(!g_zero.contains("l3_shared"));
     assert!(!g_zero.contains("l7"));
 
-    // 2. @cat defaults to token-saving git-chunk header without per-line numbers; -n enables per-line numbers
-    let (cat_chunk, _, ok) = execute_batch(&ctx, "@cat multi.txt:2-4\n", None).unwrap();
-    assert!(ok);
+    // 2. cat defaults to token-saving git-chunk header without per-line numbers; -n enables per-line numbers
+    let cat_chunk = hush::shell::exec_direct_argv(&ctx, &["cat".into(), "multi.txt:2-4".into()], false, None, &HashMap::new(), None, None).unwrap().steps[0].stdout.clone();
     assert!(cat_chunk.contains("@@ lines 2-4 / 9 @@"));
     assert!(cat_chunk.contains("l2_hit_a\n"));
     assert!(!cat_chunk.contains("2|l2_hit_a"));
 
-    let (cat_num, _, ok) = execute_batch(&ctx, "@cat -n multi.txt:2-4\n", None).unwrap();
-    assert!(ok);
+    let cat_num = hush::shell::exec_direct_argv(&ctx, &["cat".into(), "-n".into(), "multi.txt:2-4".into()], false, None, &HashMap::new(), None, None).unwrap().steps[0].stdout.clone();
     assert!(cat_num.contains("@@ lines 2-4 / 9 @@"));
     assert!(cat_num.contains("2|l2_hit_a"));
 
@@ -1074,10 +991,10 @@ fn test_security_and_fragile_hardening() {
         assert!(res["stdout"].as_str().unwrap_or("").contains("ok"));
     }
 
-    // 6. Strict numeric flag parsing in batch DSL rejects invalid numbers instead of silent fallback
-    let bad_grep = execute_batch(&ctx, "@grep -C abc hello .\n", None);
+    // 6. Strict numeric flag parsing in direct argv rejects invalid numbers instead of silent fallback
+    let bad_grep = hush::shell::exec_direct_argv(&ctx, &["grep".into(), "-C".into(), "abc".into(), "hello".into(), ".".into()], false, None, &HashMap::new(), None, None);
     assert!(bad_grep.is_err(), "invalid -C value must fail");
-    let bad_tree = execute_batch(&ctx, "@tree -d notanumber .\n", None);
+    let bad_tree = hush::shell::exec_direct_argv(&ctx, &["tree".into(), "-d".into(), "notanumber".into(), ".".into()], false, None, &HashMap::new(), None, None);
     assert!(bad_tree.is_err(), "invalid -d value must fail");
 
     // 7. Shared helpers: GrepOptions::resolve_context, write_bytes_atomic, parse_num_flag, apply_view fallback
@@ -1255,11 +1172,7 @@ fn test_edit_git_diff_hunks_dotnet_zh_slnx_write_eol_and_cli_ergonomics() {
     assert!(!diff.contains("line_150"), "unchanged distant lines must not appear in diff:\n{}", diff);
     assert!(diff.lines().count() <= 15, "diff too noisy ({} lines):\n{}", diff.lines().count(), diff);
 
-    // 2. No project-type guessing: `@build` and `@test` are removed (use `@run <cmd>` directly)
-    assert!(execute_batch(&ctx, "@build\n", None).is_err());
-    assert!(execute_batch(&ctx, "@test\n", None).is_err());
-
-    // 3. dotnet.js preserves Chinese `已通过!` summary and folds repeated MSB3270 warnings
+    // 2. dotnet.js preserves Chinese `已通过!` summary and folds repeated MSB3270 warnings
     let dotnet_out = "\
 C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5): warning MSB3270: 架构不匹配\n\
 C:\\Program Files\\dotnet\\sdk\\Microsoft.Common.CurrentVersion.targets(2401,5): 警告 MSB3270: 架构不匹配\n\
@@ -1556,16 +1469,19 @@ function filter(ctx) {
     assert!(cargo_out.text.contains("@@ lines 4-7 / 7 @@"), "expected original 1-based line header @@ lines 4-7 / 7 @@, got:\n{}", cargo_out.text);
     assert!(cargo_out.text.contains("error[E0425]"));
 
-    // 3. @head and @tail in batch DSL + .hush ignored by grep/find/tree
+    // 3. head and tail builtins + .hush ignored by grep/find/tree
     let dir = temp_dir("batch_head_tail");
     fs::write(dir.join("nums.txt"), "1\n2\n3\n4\n5\n").unwrap();
     fs::create_dir_all(dir.join(".hush/history")).unwrap();
     fs::write(dir.join(".hush/history/secret.log"), "NEEDLE_IN_HUSH_HISTORY\n").unwrap();
     let ctx = ctx_for(&dir);
-    let (formatted, _, ok) = execute_batch(&ctx, "@head -2 nums.txt\n@tail -n 2 nums.txt", None).unwrap();
-    assert!(ok);
-    assert!(formatted.contains("1\n2"));
-    assert!(formatted.contains("4\n5"));
+    let ht_chain = hush::shell::exec_direct_argv(
+        &ctx,
+        &["head".into(), "-2".into(), "nums.txt".into(), "&&".into(), "tail".into(), "-n".into(), "2".into(), "nums.txt".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    assert!(ht_chain.steps[0].stdout.contains("1\n2"));
+    assert!(ht_chain.steps[1].stdout.contains("4\n5"));
 
     let mut gopts = GrepOptions::default();
     gopts.pattern = "NEEDLE_IN_HUSH_HISTORY".into();
@@ -1718,24 +1634,6 @@ fn test_unknown_flags_rejected_with_hint() {
     // `--` separator still allows paths starting with `-`
     let ok_sep = CMD_CAT.parse(&["--".into(), "-weird.txt".into()]).unwrap();
     assert_eq!(ok_sep.pos(), &["-weird.txt".to_string()]);
-}
-
-#[test]
-fn test_batch_dsl_hush_builtin_fast_path() {
-    use hush::batch_dsl::parse_dsl_line;
-
-    let s1 = parse_dsl_line("hush find -d 2 src").unwrap();
-    assert_eq!(s1.op, "find");
-    assert_eq!(s1.depth, 2);
-
-    let s2 = parse_dsl_line("hush cat -s 1 -e 5 Cargo.toml").unwrap();
-    assert_eq!(s2.op, "cat");
-    assert_eq!(s2.start, Some(1));
-    assert_eq!(s2.end, Some(5));
-
-    // Shell pipeline stays as op="run"
-    let s3 = parse_dsl_line("hush find src | grep foo").unwrap();
-    assert_eq!(s3.op, "run");
 }
 
 #[test]
@@ -2329,10 +2227,14 @@ fn test_batch_step_headers_and_write_summary_format() {
     assert_eq!(summary, "wrote sample.txt (17 bytes, 3 lines)\n");
     assert!(!summary.contains("sha256"));
 
-    let (batch_out, _, ok) = execute_batch(&ctx, "@cat sample.txt\n@ls .\n", None).unwrap();
-    assert!(ok);
-    assert!(batch_out.starts_with("@@ [1] cat sample.txt @@\n"), "got:\n{}", batch_out);
-    assert!(batch_out.contains("\n\n@@ [2] ls . @@\n"), "expected blank line + @@ step header, got:\n{}", batch_out);
+    let chain = hush::shell::exec_direct_argv(
+        &ctx,
+        &["cat".into(), "sample.txt".into(), "&&".into(), "ls".into(), ".".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    let chain_out = hush::shell::format_direct_chain_output(&ctx, &chain, "cli", false);
+    assert!(chain_out.starts_with("@@ [1] cat sample.txt @@\n"), "got:\n{}", chain_out);
+    assert!(chain_out.contains("\n@@ [2] ls . @@\n"), "expected @@ step header, got:\n{}", chain_out);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2517,48 +2419,6 @@ fn test_surface_mode_and_batch_edit_replace() {
     let summary = format_edit_compact_summary("sample.rs", &val);
     assert!(summary.starts_with("OK sample.rs (+2 -2 @ L1"), "got summary: {}", summary);
     assert!(!summary.contains("sha256"), "compact summary must not contain sha256: {}", summary);
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn test_water_fill_budgets_multi_round_reclaim_and_batch_total_budget() {
-    // Pure water-filling algorithm: 4 items, 2 short, 1 survives after round-2 reclaim, 1 truncated
-    let budgets = water_fill_budgets(&[100, 200, 1400, 5000], 4000, 16384);
-    assert_eq!(budgets, vec![100, 200, 1400, 2300]);
-    assert!(budgets.iter().sum::<usize>() <= 4000);
-
-    // Per-step cap respected even when pool is huge
-    let capped = water_fill_budgets(&[100, 5000], 10000, 2000);
-    assert_eq!(capped, vec![100, 2000]);
-
-    // End-to-end execute_batch_with_budget enforces strict <= max_total_chars
-    let dir = temp_dir("batch_waterfill");
-    fs::write(dir.join("s1.txt"), "short_one\n").unwrap();
-    fs::write(dir.join("s2.txt"), "short_two\n").unwrap();
-    let medium: String = (1..=8).map(|i| format!("medium_line_{:02}_abcdef\n", i)).collect();
-    fs::write(dir.join("med.txt"), &medium).unwrap();
-    let long: String = (1..=80).map(|i| format!("long_line_{:03}_0123456789abcdefghij\n", i)).collect();
-    fs::write(dir.join("long.txt"), &long).unwrap();
-
-    let mut ctx = ctx_for(&dir);
-    ctx.opts.mcp_mode = true;
-    let max_total = 1100;
-    let script = "@cat s1.txt\n@cat s2.txt\n@cat med.txt\n@cat long.txt";
-    let (formatted, val, all_ok) = execute_batch_with_budget(&ctx, script, false, max_total, None).unwrap();
-    assert!(all_ok);
-    assert!(
-        formatted.chars().count() <= max_total,
-        "batch output {} exceeded max_total {}",
-        formatted.chars().count(),
-        max_total
-    );
-    assert!(formatted.contains("short_one"));
-    assert!(formatted.contains("short_two"));
-    assert!(formatted.contains("medium_line_08_abcdef"), "medium step should stay intact after reclaim:\n{}", formatted);
-    assert_eq!(val["results"][2]["truncated"], json!(false));
-    assert_eq!(val["results"][3]["truncated"], json!(true));
-    assert!(formatted.contains("budget truncated"));
 
     let _ = fs::remove_dir_all(&dir);
 }

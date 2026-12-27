@@ -416,17 +416,6 @@ cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "hush cp <src
 cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "hush mv <src> <dst>", flags: &[], examples: &["hush mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "hush mkdir <path> [path...]", flags: &[], examples: &["hush mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore);
 
-cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (serial or --parallel)", "hush batch [options] [\"@step1\" \"@step2\" ...]  (or pipe via stdin)",
-    flags: &[
-        sw!(&["--full"], "Bypass per-step JS filters and 16K cap"),
-        vl!(&["--max-chars"], "<N>", None, "Override per-step inline character budget"),
-        sw!(&["--json"], "Emit structured JSON step results").surface(SurfaceMode::Shell),
-        sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in batch steps").surface(SurfaceMode::Shell),
-        sw!(&["--parallel"], "Run steps concurrently", &["--async"]),
-    ],
-    examples: &["hush batch \"@ctx\" \"@grep TODO src\" \"@cat Cargo.toml:1-30\"", "hush batch --parallel \"@run cargo fmt --check\" \"@run cargo test\""],
-    notes: "Supported @ops: @ctx, @map, @tree, @ls, @find, @grep, @cat, @head, @tail, @stat, @which, @sysinfo, @history, @run.");
-
 cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "hush [global-options] run <command...>\n  hush [global-options] <any-shell-command...>",
     flags: &[
         sw!(&["--background"], "Run in background and return job_id (manage via jobs builtin)").surface(SurfaceMode::Mcp),
@@ -543,7 +532,7 @@ pub const COMMANDS: &[&CommandSpec] = &[
     &CMD_CTX, &CMD_MAP, &CMD_TREE, &CMD_LS, &CMD_FIND, &CMD_GREP, &CMD_CAT, &CMD_HEAD, &CMD_TAIL,
     &CMD_STAT, &CMD_WHICH, &CMD_SYSINFO, &CMD_WC, &CMD_SORT, &CMD_UNIQ, &CMD_ECHO, &CMD_PWD,
     &CMD_WRITE, &CMD_EDIT, &CMD_RM, &CMD_CP, &CMD_MV, &CMD_MKDIR, &CMD_TOUCH,
-    &CMD_BATCH, &CMD_RUN, &CMD_HISTORY, &CMD_STATS, &CMD_FEEDBACK, &CMD_CD, &CMD_JOBS,
+    &CMD_RUN, &CMD_HISTORY, &CMD_STATS, &CMD_FEEDBACK, &CMD_CD, &CMD_JOBS,
     &CMD_INIT, &CMD_FILTER, &CMD_MCP, &CMD_AGENT_GUIDE, &CMD_STATUS, &CMD_VERSION, &CMD_HELP,
 ];
 
@@ -588,6 +577,21 @@ pub fn format_global_help() -> String {
     }
     out.push_str("\nFilters (priority-ordered chain, native embedded + QuickJS custom):\n  .hush/filters/*.js > ~/.hush/filters/*.js > embedded (fallbacks: builtin.js, default.js)\n  Use `hush filter --help` to test or install custom filters.\n");
     out
+}
+
+pub fn format_mcp_help() -> String {
+    format!(
+        "hush {} — Built-in Commands (run [\"<cmd>\", \"--help\"] for flags & examples)\n\
+         \n\
+         Explore:  ctx, map, tree, ls, find, grep, cat, head, tail, stat\n\
+         Text:     wc, sort, uniq, echo, pwd, which\n\
+         Files:    rm, cp, mv, mkdir, touch  (use hush_edit / hush_write for code edits)\n\
+         Meta:     cd, status, history, stats, jobs, feedback, help\n\
+         External: any OS binary (git, cargo, pwsh, python, node...) via direct subprocess\n\
+         \n\
+         Operators in argv: &&, ||, ;, |, >, >>, 2>&1, 2>, KEY=VAL (set raw=true for literal argv)\n",
+        CLI_VERSION
+    )
 }
 
 pub fn format_command_help(spec: &CommandSpec) -> String {

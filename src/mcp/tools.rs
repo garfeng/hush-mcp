@@ -1,4 +1,4 @@
-use crate::args::{format_command_help, CMD_EDIT, CMD_JOBS, CMD_RUN, CMD_WRITE, GLOBAL_FLAGS};
+use crate::args::{format_command_help, format_mcp_help, CMD_EDIT, CMD_JOBS, CMD_RUN, CMD_WRITE, GLOBAL_FLAGS};
 use crate::chunks::clamp_chars_head_tail;
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::{format_edit_nearby_context, ApiError};
@@ -324,7 +324,7 @@ impl McpToolRuntime {
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
         let cwd_desc = "Working dir (relative to root or absolute)";
 
-        let hush_desc = "Run builtins or external commands via `argv` (preferred) or `command`. Builtins (--help supported): cat, head, tail, ls, tree, find, grep, map, ctx, stat, wc, sort, uniq, echo, pwd, which, rm, cp, mv, mkdir, touch, cd, status, history, stats, jobs, feedback, help.";
+        let hush_desc = "Run POSIX builtins, hush builtins (ctx, map, tree, history, stats, jobs, feedback, help), or external commands via argv (preferred) or command. Call with no args or [\"help\"] to list all builtins, or [\"<cmd>\", \"--help\"] for flags.";
 
         let mut tools = vec![
             tool_def("hush", hush_desc, json!({
@@ -453,7 +453,7 @@ impl McpToolRuntime {
         let has_argv = a.argv.as_ref().is_some_and(|v| !v.is_empty());
         let has_cmd = a.command.as_deref().map(str::trim).is_some_and(|s| !s.is_empty());
         if !has_argv && !has_cmd {
-            return Err(ApiError::usage("provide either 'argv' or 'command'"));
+            return Ok((format_mcp_help(), Some(0)));
         }
         if has_argv && has_cmd {
             return Err(ApiError::usage("provide either 'argv' or 'command', not both"));

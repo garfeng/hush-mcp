@@ -1,6 +1,7 @@
 use crate::args::{
-    find_command, format_command_help, format_global_help, CMD_CAT, CMD_CD, CMD_CTX, CMD_FIND,
-    CMD_GREP, CMD_HEAD, CMD_LS, CMD_MAP, CMD_STATS, CMD_TAIL, CMD_TOUCH, CMD_TREE,
+    find_command, format_command_help, format_global_help, format_mcp_help, CMD_CAT, CMD_CD,
+    CMD_CTX, CMD_FIND, CMD_GREP, CMD_HEAD, CMD_LS, CMD_MAP, CMD_STATS, CMD_TAIL, CMD_TOUCH,
+    CMD_TREE,
 };
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
@@ -612,6 +613,8 @@ fn try_run_posix_builtin(
                 } else {
                     Err(ApiError::usage(format!("unknown builtin command '{}'; run `help` to list all builtins", target)))
                 }
+            } else if bctx.opts.mcp_mode {
+                Ok(format_mcp_help())
             } else {
                 Ok(format_global_help())
             }

@@ -165,7 +165,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         assert!(res["result"]["content"][0]["text"].as_str().unwrap().contains("UNKNOWN_TOOL"));
     }
 
-    // Calling hush with neither argv nor command returns error
+    // Calling hush with no args returns compact builtin help
     let empty_call = handle_jsonrpc_request(
         &runtime,
         &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"hush","arguments":{}}}),
@@ -175,7 +175,9 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         None,
     )
     .unwrap();
-    assert_eq!(empty_call["result"]["isError"], json!(true));
+    assert_eq!(empty_call["result"]["isError"], json!(false));
+    let empty_help = empty_call["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(empty_help.contains("Explore:") && empty_help.contains("Meta:") && empty_help.contains("Operators in argv:"));
 
     // Builtin ctx & --help work via argv
     let ctx_res = handle_jsonrpc_request(
@@ -1522,12 +1524,9 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
 }
 
 #[test]
-fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
+fn test_mcp_total_budget_full_bypass_and_eof_hint() {
     let dir = temp_dir("mcp_waterfill");
     fs::write(dir.join("short1.txt"), "alpha\n").unwrap();
-    fs::write(dir.join("short2.txt"), "beta\n").unwrap();
-    let medium: String = (1..=8).map(|i| format!("med_row_{:02}_payload\n", i)).collect();
-    fs::write(dir.join("med.txt"), &medium).unwrap();
     let long: String = (1..=90).map(|i| format!("long_row_{:03}_abcdefghijklmnopqrstuvwxyz\n", i)).collect();
     fs::write(dir.join("long.txt"), &long).unwrap();
 
@@ -1541,21 +1540,19 @@ fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
     )
     .with_budgets(16384, 1200);
 
-    // 1. Water-filling enforces strict <= 1200 total chars, keeps short & medium intact, truncates long with history_id
-    let ctx = runtime.build_exec_context(false, None, 16384, false);
-    let (txt, _, all_ok) = hush::batch::execute_batch_with_budget(
-        &ctx,
-        "@cat short1.txt\n@cat short2.txt\n@cat med.txt\n@cat long.txt",
-        false,
-        1200,
-        None,
-    ).unwrap();
-    assert!(all_ok);
+    // 1. Default call enforces strict <= 1200 total chars and includes history hint
+    let res = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 201, "method": "tools/call",
+            "params": { "name": "hush", "arguments": { "argv": ["cat", "long.txt"] } }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(res["result"]["isError"], json!(false));
+    let txt = res["result"]["content"][0]["text"].as_str().unwrap();
     assert!(txt.chars().count() <= 1200, "got {} chars:\n{}", txt.chars().count(), txt);
-    assert!(txt.contains("alpha"));
-    assert!(txt.contains("beta"));
-    assert!(txt.contains("med_row_08_payload"), "medium step should be preserved:\n{}", txt);
-    assert!(txt.contains("budget truncated"));
     assert!(txt.contains("history"));
 
     // 2. full=true bypasses max_total_chars on hush(argv=["cat", "long.txt"])
@@ -1739,14 +1736,8 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
 }
 
 #[test]
-fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
-    let dir = temp_dir("mcp_batch_multi_tip");
-    let big_a: String = (1..=60).map(|i| format!("file_a_row_{:03}_0123456789abcdef\n", i)).collect();
-    let big_b: String = (1..=60).map(|i| format!("file_b_row_{:03}_0123456789abcdef\n", i)).collect();
-    fs::write(dir.join("a.txt"), &big_a).unwrap();
-    fs::write(dir.join("b.txt"), &big_b).unwrap();
-    fs::write(dir.join("tiny.txt"), "ok\n").unwrap();
-
+fn test_mcp_no_arg_help_and_builtin_help_flags() {
+    let dir = temp_dir("mcp_help_test");
     let runtime = McpToolRuntime::new(
         dir.clone(),
         None,
@@ -1754,31 +1745,41 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
         Arc::new(McpExecPolicy::default()),
         dir.join(".hist").display().to_string(),
         Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
-    )
-    .with_budgets(16384, 1400);
+    );
 
-    // 1. tools/list has 3 unified tools and hush description guides argv & --help
+    // 1. tools/list has 3 unified tools and concise hush description
     let tools = runtime.list_tools(None);
     let list = tools["tools"].as_array().unwrap();
     assert_eq!(list.len(), 3);
     let hush_desc = list.iter().find(|t| t["name"] == "hush").unwrap()["description"].as_str().unwrap();
-    assert!(hush_desc.contains("argv") && hush_desc.contains("--help"), "hush desc: {}", hush_desc);
+    assert!(hush_desc.contains("ctx, map") && hush_desc.contains("--help"), "hush desc: {}", hush_desc);
 
-    // 2. Two large batch steps both truncated -> emits shared batch budget tip and stays <= 1400
-    let ctx = runtime.build_exec_context(false, None, 16384, false);
-    let (multi_txt, _, ok1) = hush::batch::execute_batch_with_budget(&ctx, "@cat a.txt\n@cat b.txt", false, 1400, None).unwrap();
-    assert!(ok1);
-    assert!(multi_txt.chars().count() <= 1400, "got {} chars:\n{}", multi_txt.chars().count(), multi_txt);
-    assert!(
-        multi_txt.contains("[tip: multiple steps hit shared batch budget; use parallel hush calls for large multi-file reads]"),
-        "expected multi-step truncation tip:\n{}",
-        multi_txt
-    );
+    // 2. Empty argv and ["help"] return compact MCP builtin overview
+    for args in [json!({}), json!({"argv": []}), json!({"argv": ["help"]})] {
+        let r = handle_jsonrpc_request(
+            &runtime,
+            &json!({ "jsonrpc": "2.0", "id": 401, "method": "tools/call", "params": { "name": "hush", "arguments": args } }),
+            None, "stdio", None, None,
+        ).unwrap();
+        assert_eq!(r["result"]["isError"], json!(false));
+        let t = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(t.contains("Explore:") && t.contains("Files:") && t.contains("Meta:"), "got:\n{}", t);
+    }
 
-    // 3. Only 1 step truncated -> does NOT emit multi-step tip
-    let (single_txt, _, ok2) = hush::batch::execute_batch_with_budget(&ctx, "@cat tiny.txt\n@cat a.txt", false, 1400, None).unwrap();
-    assert!(ok2);
-    assert!(!single_txt.contains("multiple steps hit shared batch budget"), "unexpected tip:\n{}", single_txt);
+    // 3. ["help", "grep"] and ["sort", "--help"] return detailed command help
+    let ghelp = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 402, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["help", "grep"] } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert!(ghelp["result"]["content"][0]["text"].as_str().unwrap().contains("Usage:"));
+
+    let shelp = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 403, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["sort", "--help"] } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert!(shelp["result"]["content"][0]["text"].as_str().unwrap().contains("Reverse sort order"));
 
     let _ = fs::remove_dir_all(&dir);
 }
