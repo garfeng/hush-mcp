@@ -2935,5 +2935,22 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     assert_eq!(err.code, "SANDBOX_VIOLATION");
     assert!(check_feedback_sandbox(Some(&dir), &dir.join("inside.jsonl"), true).is_ok());
 
+    // Duplicate value flags (including aliases) must fail explicitly instead of silently overwriting
+    let dup_args: Vec<String> = vec![
+        "--old-text", "A", "--new-text", "1", "--old-text", "B", "--new-text", "2", "f.txt",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let dup_err = hush::args::CMD_EDIT.parse(&dup_args).unwrap_err();
+    assert_eq!(dup_err.code, "USAGE_ERROR");
+    assert!(dup_err.message.contains("duplicate flag"), "got: {}", dup_err.message);
+
+    let dup_alias: Vec<String> = vec!["--old-text", "A", "--old-string", "B", "f.txt"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(hush::args::CMD_EDIT.parse(&dup_alias).unwrap_err().code, "USAGE_ERROR");
+
     let _ = fs::remove_dir_all(&dir);
 }

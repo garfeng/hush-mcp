@@ -194,6 +194,12 @@ impl CommandSpec {
             if let Some(def) = self.flags.iter().find(|f| f.surface.supports_shell() && f.matches(flag_part)) {
                 let key = def.canonical();
                 if def.value.is_some() {
+                    if parsed.values.contains_key(key) {
+                        return Err(ApiError::usage(format!(
+                            "duplicate flag '{}' for 'hush {}' (pass each value flag at most once)",
+                            flag_part, self.name
+                        )));
+                    }
                     let val = if let Some(v) = inline_val { i += 1; v.to_string() }
                         else if i + 1 < args.len() { let v = args[i + 1].clone(); i += 2; v }
                         else { return Err(ApiError::usage(format!("flag '{}' requires a value", flag_part))); };
@@ -207,6 +213,12 @@ impl CommandSpec {
                 continue;
             }
             if let Some((def, val)) = self.flags.iter().filter(|f| f.surface.supports_shell()).find_map(|f| f.match_attached_short(tok).map(|v| (f, v))) {
+                if parsed.values.contains_key(def.canonical()) {
+                    return Err(ApiError::usage(format!(
+                        "duplicate flag '{}' for 'hush {}' (pass each value flag at most once)",
+                        tok, self.name
+                    )));
+                }
                 parsed.values.insert(def.canonical(), val.to_string());
                 parsed.order.push(def.canonical());
                 i += 1;
