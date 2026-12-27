@@ -11,6 +11,17 @@ function match(ctx) {
   return /(?:^|[\s/\\])(dotnet(?:\.exe)?\s+(build|test|publish|restore|run)|msbuild(?:\.exe)?)(?:\s|$)/i.test(ctx.cmd);
 }
 
+function isDotnetRun(ctx) {
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => {
+      if (c.program !== "dotnet") return false;
+      const sub = (c.args || []).find((a) => !a.startsWith("-"));
+      return /^run$/i.test(sub || "");
+    });
+  }
+  return /(?:^|[\s/\\])dotnet(?:\.exe)?\s+run(?:\s|$)/i.test(ctx.cmd || "");
+}
+
 function filter(ctx) {
   const total = ctx.lines.length;
   const rawEntries = ctx.lines
@@ -37,6 +48,21 @@ function filter(ctx) {
       continue;
     }
     out.push([n, line]);
+  }
+
+  // `dotnet run` executes user code: keep all program output on both exit=0 and exit!=0,
+  // only stripping restore noise and folding repeated compiler warnings.
+  if (isDotnetRun(ctx)) {
+    const finalEntries = out.slice();
+    for (const [code, cnt] of warnCounts.entries()) {
+      finalEntries.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
+    }
+    const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
+    const summary =
+      ctx.exit_code === 0
+        ? `dotnet run OK (${warnCounts.size} warn codes)`
+        : `dotnet run failed (exit=${ctx.exit_code})`;
+    return { text: r.text, summary, truncated: Boolean(r.truncated) };
   }
 
   if (ctx.exit_code === 0) {

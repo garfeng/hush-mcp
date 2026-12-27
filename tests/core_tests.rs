@@ -2986,8 +2986,8 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     assert!(node_out.text.contains("bad test"), "missing failing test:\n{}", node_out.text);
     assert!(!node_out.text.contains("node:internal/"), "should strip node:internal stack:\n{}", node_out.text);
 
-    // dotnet.js matches `dotnet run` and aggregates CS0219 warnings
-    let dn_raw = "Reconciler.cs(10,13): warning CS0219: unused1\nReconciler.cs(11,13): warning CS0219: unused2\nFAIL: overdraft -> Expected InvalidOperationException\nTotal: 4, Passed: 2, Failed: 2\n";
+    // dotnet.js matches `dotnet run`, aggregates CS0219 warnings, and preserves ALL program stdout on both exit=0 and exit!=0
+    let dn_raw = "Reconciler.cs(10,13): warning CS0219: unused1\nReconciler.cs(11,13): warning CS0219: unused2\nCase 1: ok\nCase 2: ok\nFAIL: overdraft -> Expected InvalidOperationException\nTotal: 4, Passed: 2, Failed: 2\n";
     let dn_in = JsFilterInput {
         cmd: "dotnet run --project csharp/LedgerBench.csproj".into(),
         stdout: dn_raw.into(),
@@ -3003,7 +3003,29 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     let dn_out = run_js_filters(&dn_in, &dir).unwrap();
     assert_eq!(dn_out.filter_name, "dotnet.js");
     assert!(dn_out.text.contains("warning CS0219 x 2"), "missing aggregated warning:\n{}", dn_out.text);
+    assert!(dn_out.text.contains("Case 1: ok"), "dotnet run exit!=0 must keep normal stdout:\n{}", dn_out.text);
     assert!(dn_out.text.contains("FAIL: overdraft"), "missing FAIL line:\n{}", dn_out.text);
+
+    // dotnet run with exit=0 must keep all program stdout lines (not slice to last 5)
+    let dn_ok_raw = "Determining projects to restore...\nProgram.cs(5,9): warning CS0219: unused\nProbe 1: ok\nProbe 2: ok\nProbe 3: ok\nProbe 4: ok\nProbe 5: ok\nProbe 6: ok\nProbe 7: ok\n";
+    let dn_ok_in = JsFilterInput {
+        cmd: "dotnet run --project _scratch/scratch.csproj -c Debug".into(),
+        stdout: dn_ok_raw.into(),
+        stderr: String::new(),
+        combined: dn_ok_raw.into(),
+        lines: dn_ok_raw.lines().map(str::to_string).collect(),
+        cwd: dir.display().to_string(),
+        exit_code: 0,
+        duration_ms: 20,
+        builtin: false,
+        max_chars: 9216,
+    };
+    let dn_ok_out = run_js_filters(&dn_ok_in, &dir).unwrap();
+    assert_eq!(dn_ok_out.filter_name, "dotnet.js");
+    assert!(dn_ok_out.text.contains("Probe 1: ok"), "dotnet run exit=0 must keep early stdout:\n{}", dn_ok_out.text);
+    assert!(dn_ok_out.text.contains("Probe 7: ok"), "dotnet run exit=0 must keep trailing stdout:\n{}", dn_ok_out.text);
+    assert!(dn_ok_out.text.contains("warning CS0219 x 1"), "missing aggregated warning:\n{}", dn_ok_out.text);
+    assert!(!dn_ok_out.text.contains("Determining projects to restore"), "should strip restore noise:\n{}", dn_ok_out.text);
 
     // GNU bundled flags & multi-path compatibility for ls / tree / find / grep
     fs::create_dir_all(dir.join("d1/sub")).unwrap();
