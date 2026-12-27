@@ -2799,6 +2799,41 @@ fn test_script_header_lsh_filter_directive_cargo_and_none() {
     inp_none.cmd = "pwsh -File calc.ps1".into();
     assert!(run_js_filters(&inp_none, &dir).is_none(), "lsh-filter: none must bypass filtering");
 
+    // 4. cargo.js failure preserves Rust 1.85+ `thread '...' (TID) panicked at` + assertion diff
+    let panic_raw = [
+        "running 2 tests",
+        "test test_ok ... ok",
+        "test test_fail ... FAILED",
+        "",
+        "failures:",
+        "",
+        "---- test_fail stdout ----",
+        "",
+        "thread 'test_fail' (25652) panicked at tests\\mcp_tests.rs:1337:5:",
+        "assertion `left == right` failed",
+        "  left: 7",
+        " right: 6",
+        "note: run with `RUST_BACKTRACE=1`",
+    ]
+    .join("\n");
+    let inp_fail = JsFilterInput {
+        cmd: "cargo test".into(),
+        stdout: panic_raw.clone(),
+        stderr: String::new(),
+        lines: panic_raw.lines().map(str::to_string).collect(),
+        combined: panic_raw,
+        cwd: dir.display().to_string(),
+        exit_code: 101,
+        duration_ms: 50,
+        builtin: false,
+        max_chars: 16384,
+    };
+    let out_fail = run_js_filters(&inp_fail, &dir).expect("cargo.js should match failure");
+    assert_eq!(out_fail.filter_name, "cargo.js");
+    assert!(out_fail.text.contains("panicked at tests"), "missing panicked at:\n{}", out_fail.text);
+    assert!(out_fail.text.contains("left: 7"), "missing left:\n{}", out_fail.text);
+    assert!(out_fail.text.contains("right: 6"), "missing right:\n{}", out_fail.text);
+
     let _ = fs::remove_dir_all(&dir);
 }
 
