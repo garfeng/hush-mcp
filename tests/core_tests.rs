@@ -2907,16 +2907,11 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
         .find(|(name, _)| *name == "powershell.js")
         .map(|(_, src)| *src)
         .expect("embedded powershell.js");
-    // 47 non-empty lines: neither JS nor native powershell.js should tail-truncate
-    assert!(eval_single_js_filter("powershell.js", ps_js, &input_47, 500).unwrap().is_none());
-    let native_res = run_js_filters(&input_47, &dir);
-    assert!(
-        native_res.as_ref().map(|r| r.filter_name.as_str()) != Some("powershell.js"),
-        "expected powershell.js to pass through <=80L clean output, got: {:?}",
-        native_res
-    );
+    // 47 non-empty lines and 100 non-empty lines: powershell.js returns output verbatim (within max_chars)
+    let res_47 = eval_single_js_filter("powershell.js", ps_js, &input_47, 500).unwrap().unwrap();
+    assert_eq!(res_47.text, input_47.combined);
+    assert!(!res_47.truncated);
 
-    // 100 non-empty lines: still compressed by powershell.js
     let vec_100: Vec<String> = (1..=100).map(|i| format!("row {}", i)).collect();
     let lines_100 = vec_100.join("\n") + "\n";
     let input_100 = JsFilterInput {
@@ -2925,8 +2920,9 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
         lines: vec_100,
         ..input_47
     };
-    let res_100 = eval_single_js_filter("powershell.js", ps_js, &input_100, 500).unwrap();
-    assert!(res_100.is_some(), "expected >80L pwsh output to be compressed");
+    let res_100 = eval_single_js_filter("powershell.js", ps_js, &input_100, 500).unwrap().unwrap();
+    assert_eq!(res_100.text, input_100.combined);
+    assert!(!res_100.truncated);
 
     // Default ~/.hush/feedback.jsonl is exempt from workspace sandbox; custom path outside sandbox is blocked
     let outside = dir.parent().unwrap().join("outside_feedback.jsonl");
