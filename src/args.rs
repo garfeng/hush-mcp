@@ -429,7 +429,7 @@ cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (ser
 
 cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "hush [global-options] run <command...>\n  hush [global-options] <any-shell-command...>",
     flags: &[
-        sw!(&["--background"], "Run asynchronously in background and return a job_id immediately (poll via hush_meta action='jobs')").surface(SurfaceMode::Mcp),
+        sw!(&["--background"], "Run asynchronously in background and return a job_id immediately (poll via hush(argv=[\"jobs\", \"status\", \"<id>\"]))").surface(SurfaceMode::Mcp),
         vl!(&["--wait-sec"], "<sec>", None, "Wait up to N seconds (0-30); if still running, detach to background and return job_id").surface(SurfaceMode::Mcp),
     ],
     examples: &["hush cargo test", "hush --grep error cargo build", "hush --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");
@@ -452,10 +452,10 @@ cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over rece
 
 cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.hush/feedback.jsonl", "hush feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["hush feedback \"cargo.js hid panic backtrace\""], unknown: UnknownFlagMode::Positional);
 
-cmd!(CMD_CD, "cd", "Meta", "Set session working directory (MCP hush_meta action='cd')", "hush_meta(action=\"cd\", cwd=\"...\")",
+cmd!(CMD_CD, "cd", "Meta", "Set session working directory", "hush cd <dir>",
     flags: &[], examples: &[], surface: SurfaceMode::Mcp);
 
-cmd!(CMD_JOBS, "jobs", "Meta", "Manage background jobs (MCP hush_meta action='jobs')", "hush_meta(action=\"jobs\", job_action=\"list|status|kill\", job_id=\"...\", wait_sec=N)",
+cmd!(CMD_JOBS, "jobs", "Meta", "Manage background jobs", "hush jobs [list|status|kill] [job_id] [--wait-sec N]",
     flags: &[
         vl!(&["--job-id"], "<ID>", None, "Background job ID (when action='jobs')").surface(SurfaceMode::Mcp),
         vl!(&["--job-action"], "<list|status|kill>", None, "Job operation (default 'status' when job_id is given, else 'list')").surface(SurfaceMode::Mcp),
@@ -485,7 +485,7 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
     flags: &[
         vl!(&["--root"], "<dir>", None, "Hard workspace sandbox root (default: cwd)"),
         vl!(&["--default-cwd"], "<dir>", None, "Initial session working directory inside --root", &["--cwd"]),
-        sw!(&["--readonly"], "Hide & reject write/exec tools (hush_edit, hush_fs, hush_run)"),
+        sw!(&["--readonly"], "Disable write & external exec commands (allow read-only builtins only)"),
         sw!(&["--debug"], "Enable strict [HUSH-DEBUG] self-diagnostic directives on errors, filtering, truncation, and grep/batch friction"),
         vl!(&["--max-chars"], "<N>", Some("16384"), "Default per-tool / per-step inline character budget"),
         vl!(&["--max-total-chars"], "<N>", Some("0"), "Max total chars per MCP tool call (0 = unlimited)"),
@@ -504,14 +504,45 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
     notes: "Pass `cwd` (absolute or relative to --root) on tool calls when working in a subdirectory of --root.",
     surface: SurfaceMode::Shell);
 
+cmd!(CMD_TOUCH, "touch", "Edit", "Create empty files or update modification time", "hush touch [-c] <path...>",
+    flags: &[sw!(&["-c", "--no-create"], "Do not create files that do not exist")],
+    examples: &["hush touch fresh.txt", "hush touch -c existing.txt"]);
+cmd!(CMD_WC, "wc", "Read", "Count lines, words, and bytes from files or stdin", "hush wc [-l] [-w] [-c] [file...]",
+    flags: &[
+        sw!(&["-l"], "Count lines"),
+        sw!(&["-w"], "Count words"),
+        sw!(&["-c"], "Count bytes"),
+    ],
+    examples: &["hush wc -l src/shell.rs", "cat list.txt | wc -l"]);
+cmd!(CMD_SORT, "sort", "Read", "Sort lines from files or stdin", "hush sort [-r] [-u] [-f] [file...]",
+    flags: &[
+        sw!(&["-r"], "Reverse sort order"),
+        sw!(&["-u"], "Output unique lines only"),
+        sw!(&["-f"], "Case-insensitive sort"),
+    ],
+    examples: &["hush sort -u list.txt", "cat list.txt | sort -r"]);
+cmd!(CMD_UNIQ, "uniq", "Read", "Collapse adjacent duplicate lines from file or stdin", "hush uniq [-c] [-i] [file]",
+    flags: &[
+        sw!(&["-c"], "Prefix lines by the number of occurrences"),
+        sw!(&["-i"], "Ignore case when comparing"),
+    ],
+    examples: &["cat list.txt | sort | uniq -c"]);
+cmd!(CMD_ECHO, "echo", "Read", "Write arguments to stdout", "hush echo [-n] [text...]",
+    flags: &[sw!(&["-n"], "Do not output trailing newline")],
+    examples: &["hush echo hello world", "hush echo -n ok"]);
+cmd!(CMD_PWD, "pwd", "Read", "Print current working directory", "hush pwd",
+    flags: &[],
+    examples: &["hush pwd"]);
+
 cmd!(CMD_AGENT_GUIDE, "agent-guide", "Meta", "Print the embedded evergreen AGENT_USAGE.md guide", "hush agent-guide", flags: &[], examples: &["hush agent-guide"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
 cmd!(CMD_STATUS, "status", "Meta", "Show hush health status and host environment info", "hush status", flags: &[], examples: &["hush status", "hush --json health"], aliases: &["health"], unknown: UnknownFlagMode::Ignore);
 cmd!(CMD_VERSION, "version", "Meta", "Print hush version and edition (http / stdio)", "hush version | hush --version", flags: &[], examples: &["hush --version", "hush --json version"], aliases: &["-v", "--version"], unknown: UnknownFlagMode::Ignore, surface: SurfaceMode::Shell);
-cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "hush help [command]\n  hush <command> --help", flags: &[], examples: &["hush --help", "hush help init", "hush grep --help"], aliases: &["-h", "--help"], unknown: UnknownFlagMode::Positional, surface: SurfaceMode::Shell);
+cmd!(CMD_HELP, "help", "Meta", "Show global help or detailed help for a specific command", "hush help [command]\n  hush <command> --help", flags: &[], examples: &["hush --help", "hush help init", "hush grep --help"], aliases: &["-h", "--help"], unknown: UnknownFlagMode::Positional);
 
 pub const COMMANDS: &[&CommandSpec] = &[
     &CMD_CTX, &CMD_MAP, &CMD_TREE, &CMD_LS, &CMD_FIND, &CMD_GREP, &CMD_CAT, &CMD_HEAD, &CMD_TAIL,
-    &CMD_STAT, &CMD_WHICH, &CMD_SYSINFO, &CMD_WRITE, &CMD_EDIT, &CMD_RM, &CMD_CP, &CMD_MV, &CMD_MKDIR,
+    &CMD_STAT, &CMD_WHICH, &CMD_SYSINFO, &CMD_WC, &CMD_SORT, &CMD_UNIQ, &CMD_ECHO, &CMD_PWD,
+    &CMD_WRITE, &CMD_EDIT, &CMD_RM, &CMD_CP, &CMD_MV, &CMD_MKDIR, &CMD_TOUCH,
     &CMD_BATCH, &CMD_RUN, &CMD_HISTORY, &CMD_STATS, &CMD_FEEDBACK, &CMD_CD, &CMD_JOBS,
     &CMD_INIT, &CMD_FILTER, &CMD_MCP, &CMD_AGENT_GUIDE, &CMD_STATUS, &CMD_VERSION, &CMD_HELP,
 ];

@@ -1,13 +1,21 @@
-use crate::args::{CMD_CAT, CMD_FIND, CMD_GREP, CMD_HEAD, CMD_LS, CMD_TAIL, CMD_TREE};
+use crate::args::{
+    find_command, format_command_help, format_global_help, CMD_CAT, CMD_CD, CMD_CTX, CMD_FIND,
+    CMD_GREP, CMD_HEAD, CMD_LS, CMD_MAP, CMD_STATS, CMD_TAIL, CMD_TOUCH, CMD_TREE,
+};
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
+use crate::feedback::record_feedback;
 use crate::fs_ops::{
     copy_path, delete_path, find_files, grep_search, list_dir, merge_split_path_slices,
-    mkdir_path, move_path, read_file_lines, read_text_file_bounded, stat_path, tree_dir_opts,
-    which_cmd, which_cmds, GrepOptions, DEFAULT_WALK_DEPTH,
+    mkdir_path, move_path, read_file_lines, read_text_file_bounded, stat_path, sysinfo,
+    tree_dir_opts, which_cmd, which_cmds, GrepOptions, DEFAULT_WALK_DEPTH,
 };
+use crate::history::run_history_command;
+use crate::ctx::build_workspace_ctx;
+use crate::map::build_repo_map;
 use crate::sandbox::sanitize_subprocess_env;
-use crate::types::{ExecContext, ViewOptions};
+use crate::stats::run_stats;
+use crate::types::{ExecContext, ViewOptions, CLI_VERSION};
 use crate::view::apply_view;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -264,6 +272,153 @@ pub fn parse_command_chain(cmd: &str) -> Result<Vec<PipelineSegment>, ApiError> 
     Ok(segments)
 }
 
+pub fn format_argv_display(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| {
+            if a.is_empty() || a.chars().any(|c| c.is_whitespace() || c == '"') {
+                format!("\"{}\"", a.replace('"', "\\\""))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Parse a pre-tokenized `argv` array into pipeline segments.
+/// When `raw == true`, skips all operator & inline `KEY=VAL` parsing and executes `argv` verbatim.
+/// When `raw == false`, exact standalone elements `&&`, `||`, `;`, `|`, `>`, `>>`, `2>&1`, `2>`
+/// act as chain/pipe/redirection operators while elements merely *containing* those characters stay literal.
+pub fn parse_argv_chain(argv: &[String], raw: bool) -> Result<Vec<PipelineSegment>, ApiError> {
+    if argv.is_empty() {
+        return Err(ApiError::usage("empty argv"));
+    }
+    if raw {
+        return Ok(vec![PipelineSegment {
+            op: ChainOp::None,
+            raw: format_argv_display(argv),
+            stages: vec![StageSpec {
+                argv: argv.to_vec(),
+                ..Default::default()
+            }],
+        }]);
+    }
+    let mut segments: Vec<PipelineSegment> = Vec::new();
+    let mut cur_op = ChainOp::None;
+    let mut cur_stages: Vec<StageSpec> = Vec::new();
+    let mut cur_tokens: Vec<String> = Vec::new();
+    let mut seg_tokens: Vec<String> = Vec::new();
+
+    let flush_stage = |cur_tokens: &mut Vec<String>, cur_stages: &mut Vec<StageSpec>| -> Result<(), ApiError> {
+        if !cur_tokens.is_empty() {
+            cur_stages.push(build_stage_spec(std::mem::take(cur_tokens))?);
+        }
+        Ok(())
+    };
+    let flush_seg = |cur_op: &mut ChainOp,
+                     next_op: ChainOp,
+                     cur_stages: &mut Vec<StageSpec>,
+                     seg_tokens: &mut Vec<String>,
+                     segments: &mut Vec<PipelineSegment>| {
+        if !cur_stages.is_empty() {
+            let display = format_argv_display(seg_tokens);
+            segments.push(PipelineSegment {
+                op: *cur_op,
+                raw: display,
+                stages: std::mem::take(cur_stages),
+            });
+        }
+        seg_tokens.clear();
+        *cur_op = next_op;
+    };
+
+    for tok in argv {
+        match tok.as_str() {
+            "&&" => {
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
+                flush_seg(&mut cur_op, ChainOp::And, &mut cur_stages, &mut seg_tokens, &mut segments);
+            }
+            "||" => {
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
+                flush_seg(&mut cur_op, ChainOp::Or, &mut cur_stages, &mut seg_tokens, &mut segments);
+            }
+            ";" => {
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
+                flush_seg(&mut cur_op, ChainOp::Seq, &mut cur_stages, &mut seg_tokens, &mut segments);
+            }
+            "|" => {
+                flush_stage(&mut cur_tokens, &mut cur_stages)?;
+                seg_tokens.push(tok.clone());
+            }
+            _ => {
+                cur_tokens.push(tok.clone());
+                seg_tokens.push(tok.clone());
+            }
+        }
+    }
+    flush_stage(&mut cur_tokens, &mut cur_stages)?;
+    flush_seg(&mut cur_op, ChainOp::None, &mut cur_stages, &mut seg_tokens, &mut segments);
+    if segments.is_empty() {
+        return Err(ApiError::usage("empty command"));
+    }
+    Ok(segments)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentAccess {
+    ReadOnly,
+    Write,
+    Exec,
+}
+
+pub fn is_readonly_builtin(prog: &str) -> bool {
+    matches!(
+        prog.to_ascii_lowercase().as_str(),
+        "ls" | "cat" | "head" | "tail" | "grep" | "find" | "tree" | "stat" | "which" | "echo"
+            | "pwd" | "wc" | "sort" | "uniq" | "map" | "ctx" | "help" | "cd" | "status"
+            | "health" | "sysinfo" | "history" | "stats" | "feedback"
+    )
+}
+
+pub fn is_write_builtin(prog: &str) -> bool {
+    matches!(
+        prog.to_ascii_lowercase().as_str(),
+        "rm" | "cp" | "mv" | "mkdir" | "touch"
+    )
+}
+
+pub fn classify_segments_access(segments: &[PipelineSegment]) -> SegmentAccess {
+    let mut level = SegmentAccess::ReadOnly;
+    for seg in segments {
+        for stage in &seg.stages {
+            if let Some((ref target, _)) = stage.stdout_file {
+                if target != "/dev/null" && !target.eq_ignore_ascii_case("nul") && level == SegmentAccess::ReadOnly {
+                    level = SegmentAccess::Write;
+                }
+            }
+            let Some(prog) = stage.argv.first() else { continue };
+            let lower = prog.to_ascii_lowercase();
+            if lower == "jobs" {
+                if stage.argv[1..].iter().any(|a| a.eq_ignore_ascii_case("kill")) {
+                    return SegmentAccess::Exec;
+                }
+                continue;
+            }
+            if is_readonly_builtin(&lower) {
+                continue;
+            }
+            if is_write_builtin(&lower) {
+                if level == SegmentAccess::ReadOnly {
+                    level = SegmentAccess::Write;
+                }
+                continue;
+            }
+            return SegmentAccess::Exec;
+        }
+    }
+    level
+}
+
 pub fn resolve_os_shell() -> String {
     static AUTO_SHELL: OnceLock<String> = OnceLock::new();
     AUTO_SHELL
@@ -425,11 +580,7 @@ fn build_direct_command(prog: &str, args: &[String]) -> Command {
 }
 
 fn is_posix_builtin(prog: &str) -> bool {
-    matches!(
-        prog.to_ascii_lowercase().as_str(),
-        "ls" | "rm" | "cp" | "mv" | "mkdir" | "cat" | "head" | "tail" | "grep" | "find"
-            | "tree" | "stat" | "which" | "echo" | "pwd" | "touch" | "wc" | "sort" | "uniq"
-    )
+    is_readonly_builtin(prog) || is_write_builtin(prog)
 }
 
 fn try_run_posix_builtin(
@@ -441,12 +592,71 @@ fn try_run_posix_builtin(
     piped_out: bool,
 ) -> Option<Result<(Vec<u8>, Vec<u8>, i32), ApiError>> {
     let lower = prog.to_ascii_lowercase();
-    if !is_posix_builtin(&lower) {
+    if !is_posix_builtin(&lower) || lower == "cd" {
         return None;
+    }
+    if lower != "help" {
+        if let Some(spec) = find_command(&lower) {
+            if spec.wants_help(args) {
+                return Some(Ok((format_command_help(spec).into_bytes(), Vec::new(), 0)));
+            }
+        }
     }
     let mut bctx = ctx.clone();
     bctx.opts.cwd = cwd.display().to_string();
     let res: Result<String, ApiError> = match lower.as_str() {
+        "help" => {
+            if let Some(target) = args.iter().find(|a| !a.starts_with('-')) {
+                if let Some(spec) = find_command(target) {
+                    Ok(format_command_help(spec))
+                } else {
+                    Err(ApiError::usage(format!("unknown builtin command '{}'; run `help` to list all builtins", target)))
+                }
+            } else {
+                Ok(format_global_help())
+            }
+        }
+        "status" | "health" => {
+            let (t, _) = sysinfo(&bctx);
+            let mut s = format!("hush {} OK\n{}", CLI_VERSION, t);
+            if bctx.opts.debug {
+                s.push_str("debug: true\n");
+            }
+            Ok(s)
+        }
+        "sysinfo" => Ok(sysinfo(&bctx).0),
+        "ctx" => (|| {
+            let p = CMD_CTX.parse(args)?;
+            Ok(build_workspace_ctx(
+                &bctx,
+                p.pos().last().map(|s| s.as_str()).unwrap_or(""),
+                p.num_or("-d", 2)?,
+                p.num_or("-n", 120)?,
+                !p.has("--no-map"),
+            )?.0)
+        })(),
+        "map" => (|| {
+            let p = CMD_MAP.parse(args)?;
+            Ok(build_repo_map(
+                &bctx,
+                p.pos().last().map(|s| s.as_str()).unwrap_or(""),
+                p.num_or("--max-files", 80)?,
+                p.num_or("--max-symbols", 40)?,
+            )?.0)
+        })(),
+        "history" => run_history_command(&bctx.opts, args).map(|(t, _)| t),
+        "stats" => (|| {
+            let p = CMD_STATS.parse(args)?;
+            Ok(run_stats(p.num_or("-d", 7i64)?)?.0)
+        })(),
+        "feedback" => {
+            let msg = if !args.is_empty() {
+                args.join(" ")
+            } else {
+                String::from_utf8_lossy(stdin_bytes).into_owned()
+            };
+            record_feedback(&bctx, &msg).map(|(t, _)| t)
+        }
         "pwd" => Ok(format!("{}\n", cwd.display())),
         "echo" => {
             let (no_nl, rest) = if args.first().map(String::as_str) == Some("-n") {
@@ -635,16 +845,17 @@ fn try_run_posix_builtin(
         })(),
         "touch" => (|| {
             bctx.check_readonly("write")?;
-            let targets: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-            if targets.is_empty() { return Err(ApiError::usage("touch requires at least one path")); }
-            for t in targets {
-                let p = bctx.resolve_path(t)?;
-                if p.exists() {
-                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p) {
+            let p = CMD_TOUCH.parse(args)?;
+            let no_create = p.has("-c");
+            if p.pos().is_empty() { return Err(ApiError::usage("touch requires at least one path")); }
+            for t in p.pos() {
+                let path = bctx.resolve_path(t)?;
+                if path.exists() {
+                    if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&path) {
                         let _ = f.set_modified(std::time::SystemTime::now());
                     }
-                } else {
-                    std::fs::OpenOptions::new().create(true).write(true).open(&p)?;
+                } else if !no_create {
+                    std::fs::OpenOptions::new().create(true).write(true).open(&path)?;
                 }
             }
             Ok(String::new())
@@ -908,6 +1119,7 @@ pub struct DirectChainResult {
     pub exit_code: i32,
     pub duration_ms: i64,
     pub cwd: String,
+    pub changed_cwd: Option<PathBuf>,
 }
 
 pub fn exec_direct_chain(
@@ -915,10 +1127,46 @@ pub fn exec_direct_chain(
     req: &ShellExecRequest,
     cancel: Option<Arc<AtomicBool>>,
 ) -> Result<DirectChainResult, ApiError> {
-    ctx.check_readonly("exec")?;
-    ctx.check_exec_policy(&req.command)?;
+    let segments = parse_command_chain(&req.command)?;
+    exec_direct_segments(ctx, segments, &req.command, req.cwd.as_deref(), &req.env, req.timeout_sec, cancel)
+}
 
-    let cwd: PathBuf = match &req.cwd {
+pub fn exec_direct_argv(
+    ctx: &ExecContext,
+    argv: &[String],
+    raw: bool,
+    cwd_override: Option<&str>,
+    env: &HashMap<String, String>,
+    timeout_sec: Option<i64>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<DirectChainResult, ApiError> {
+    let segments = parse_argv_chain(argv, raw)?;
+    let display = format_argv_display(argv);
+    exec_direct_segments(ctx, segments, &display, cwd_override, env, timeout_sec, cancel)
+}
+
+pub fn exec_direct_segments(
+    ctx: &ExecContext,
+    segments: Vec<PipelineSegment>,
+    display_cmd: &str,
+    cwd_override: Option<&str>,
+    extra_env: &HashMap<String, String>,
+    timeout_opt: Option<i64>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<DirectChainResult, ApiError> {
+    if segments.is_empty() {
+        return Err(ApiError::usage("empty command"));
+    }
+    match classify_segments_access(&segments) {
+        SegmentAccess::ReadOnly => {}
+        SegmentAccess::Write => ctx.check_readonly("write")?,
+        SegmentAccess::Exec => {
+            ctx.check_readonly("exec")?;
+            ctx.check_exec_policy(display_cmd)?;
+        }
+    }
+
+    let mut cwd: PathBuf = match cwd_override {
         Some(c) if !c.trim().is_empty() => ctx.resolve_path(c)?,
         _ => ctx.resolve_cwd()?,
     };
@@ -926,21 +1174,16 @@ pub fn exec_direct_chain(
         return Err(ApiError::not_found(format!("working directory not found: {}", cwd.display())));
     }
 
-    let timeout_sec = req
-        .timeout_sec
+    let timeout_sec = timeout_opt
         .filter(|&t| t >= 0)
         .or_else(|| (ctx.opts.job_timeout >= 0).then_some(ctx.opts.job_timeout))
         .unwrap_or(120);
-
-    let segments = parse_command_chain(&req.command)?;
-    if segments.is_empty() {
-        return Err(ApiError::usage("empty command"));
-    }
 
     let total_steps = segments.len();
     let overall_start = Instant::now();
     let mut steps = Vec::with_capacity(total_steps);
     let mut last_exit = 0i32;
+    let mut changed_cwd: Option<PathBuf> = None;
 
     for (idx, seg) in segments.iter().enumerate() {
         match seg.op {
@@ -960,7 +1203,22 @@ pub fn exec_direct_chain(
             if stage.argv.is_empty() { continue; }
             let (prog, args) = (&stage.argv[0], &stage.argv[1..]);
             let piped_out = stage_idx + 1 < seg.stages.len() || stage.stdout_file.is_some();
-            let (mut out_b, mut err_b, code) = if let Some(res) = try_run_posix_builtin(ctx, &cwd, prog, args, &cur_stdin, piped_out) {
+            let (mut out_b, mut err_b, code) = if prog.eq_ignore_ascii_case("cd") {
+                if CMD_CD.wants_help(args) {
+                    (format_command_help(&CMD_CD).into_bytes(), Vec::new(), 0)
+                } else {
+                    let target = args.first().map(String::as_str).unwrap_or(".");
+                    let mut rctx = ctx.clone();
+                    rctx.opts.cwd = cwd.display().to_string();
+                    let resolved = rctx.resolve_path(target)?;
+                    if !resolved.is_dir() {
+                        return Err(ApiError::not_found(format!("directory not found: {}", resolved.display())));
+                    }
+                    cwd = resolved.clone();
+                    changed_cwd = Some(resolved);
+                    (format!("cwd: {}\n", cwd.display()).into_bytes(), Vec::new(), 0)
+                }
+            } else if let Some(res) = try_run_posix_builtin(ctx, &cwd, prog, args, &cur_stdin, piped_out) {
                 res?
             } else {
                 all_builtin = false;
@@ -969,7 +1227,7 @@ pub fn exec_direct_chain(
                     .stdin(if cur_stdin.is_empty() { Stdio::null() } else { Stdio::piped() })
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
-                let mut merged_env = req.env.clone();
+                let mut merged_env = extra_env.clone();
                 for (k, v) in &stage.env {
                     merged_env.insert(k.clone(), v.clone());
                 }
@@ -1037,6 +1295,7 @@ pub fn exec_direct_chain(
         exit_code: last_exit,
         duration_ms: overall_start.elapsed().as_millis() as i64,
         cwd: cwd.display().to_string(),
+        changed_cwd,
     })
 }
 

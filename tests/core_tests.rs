@@ -1594,7 +1594,7 @@ function filter(ctx) {
         None,
     )
     .unwrap();
-    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 3);
 
     // 5. Depth bounds for grep & find (default cap + explicit depth + hard clamp at 64)
     let deep = dir.join("d1/d2/d3/d4");
@@ -1765,7 +1765,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "hush_meta", "arguments": { "action": "cd", "cwd": "repo_a" } }
+            "params": { "name": "hush", "arguments": { "argv": ["cd", "repo_a"] } }
         }),
         None,
         "stdio",
@@ -1782,7 +1782,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "hush_explore", "arguments": { "action": "cat", "path": "a.txt" } }
+            "params": { "name": "hush", "arguments": { "argv": ["cat", "a.txt"] } }
         }),
         None,
         "stdio",
@@ -1799,7 +1799,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "hush_explore", "arguments": { "action": "cat", "path": "../repo_b/b.txt" } }
+            "params": { "name": "hush", "arguments": { "argv": ["cat", "../repo_b/b.txt"] } }
         }),
         None,
         "stdio",
@@ -1816,7 +1816,7 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "hush_meta", "arguments": { "action": "status" } }
+            "params": { "name": "hush", "arguments": { "argv": ["status"] } }
         }),
         None,
         "stdio",
@@ -1868,7 +1868,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "hush_run", "arguments": { "command": "echo BG_HELLO_42", "wait_sec": 5 } }
+            "params": { "name": "hush", "arguments": { "command": "echo BG_HELLO_42", "wait_sec": 5 } }
         }),
         None,
         "stdio",
@@ -1888,7 +1888,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": { "name": "hush_run", "arguments": { "command": sleep_cmd, "background": true } }
+            "params": { "name": "hush", "arguments": { "command": sleep_cmd, "background": true } }
         }),
         None,
         "stdio",
@@ -1907,7 +1907,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": { "name": "hush_meta", "arguments": { "action": "jobs" } }
+            "params": { "name": "hush", "arguments": { "argv": ["jobs", "list"] } }
         }),
         None,
         "stdio",
@@ -1925,7 +1925,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &ro_rt,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "hush_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
+            "params": { "name": "hush", "arguments": { "argv": ["jobs", "kill", "job_2"] } }
         }),
         None,
         "stdio",
@@ -1941,7 +1941,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "hush_meta", "arguments": { "action": "jobs", "job_id": "job_2", "job_action": "kill" } }
+            "params": { "name": "hush", "arguments": { "argv": ["jobs", "kill", "job_2"] } }
         }),
         None,
         "stdio",
@@ -1954,13 +1954,13 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let kill_t = kill_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(kill_t.contains("status: killed"), "got: {}", kill_t);
 
-    // 6. Non-zero exit code in hush_run sets MCP isError=true while preserving output
+    // 6. Non-zero exit code in hush sets MCP isError=true while preserving output
     let fail_cmd = if cfg!(windows) { "pwsh -NoProfile -Command \"Write-Output 'boom'; exit 2\"" } else { "sh -c \"echo boom; exit 2\"" };
     let fail_r = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 6, "method": "tools/call",
-            "params": { "name": "hush_run", "arguments": { "command": fail_cmd } }
+            "params": { "name": "hush", "arguments": { "command": fail_cmd } }
         }),
         None,
         "stdio",
@@ -1973,16 +1973,16 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let fail_t = fail_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(fail_t.contains("[exit_code=2]"), "got: {}", fail_t);
 
-    // 7. MCP-mode footer hints use hush_meta(...) instead of CLI `hush history ...`
+    // 7. MCP-mode footer hints use hush(argv=["history", ...]) instead of CLI `hush history ...`
     let mcp_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, false);
-    assert!(mcp_footer.contains("hush_meta(action=\"history\""), "got: {}", mcp_footer);
+    assert!(mcp_footer.contains("hush(argv=[\"history\""), "got: {}", mcp_footer);
     assert!(!mcp_footer.contains("hush history"), "MCP footer must not suggest CLI hush history: {}", mcp_footer);
     let cli_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false, false);
     let dbg_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, true);
     assert!(dbg_footer.contains("[HUSH-DEBUG: FILTERED BY cargo.js + TRUNCATED]"), "got:\n{}", dbg_footer);
     assert!(cli_footer.contains("hush history cat"), "got: {}", cli_footer);
 
-    // 8. MCP context sets mcp_mode=true and HUSH_IN_MCP=1; status header avoids CLI `@@ $ hush `
+    // 8. MCP context sets mcp_mode=true and HUSH_IN_MCP=1; status works via hush(argv=["status"])
     let mcp_ctx = rt.build_exec_context_with_session(Some("sess-bg"), false, None, 0, false);
     assert!(mcp_ctx.opts.mcp_mode);
     assert_eq!(mcp_ctx.opts.env.get("HUSH_IN_MCP").map(String::as_str), Some("1"));
@@ -1990,7 +1990,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": "hush_meta", "arguments": { "action": "status" } }
+            "params": { "name": "hush", "arguments": { "argv": ["status"] } }
         }),
         None,
         "stdio",
@@ -2000,14 +2000,14 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     )
     .unwrap();
     let st_t = st_r["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(st_t.starts_with("@@ status @@"), "got: {}", st_t);
+    assert!(st_t.contains("OK"), "got: {}", st_t);
 
-    // 9. MCP history missing args return MCP-native usage error (no CLI `usage: hush history ...`)
+    // 9. MCP history missing args returns usage error
     let hg_err = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
-            "params": { "name": "hush_meta", "arguments": { "action": "history", "history_action": "grep" } }
+            "params": { "name": "hush", "arguments": { "argv": ["history", "grep"] } }
         }),
         None,
         "stdio",
@@ -2017,9 +2017,6 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     )
     .unwrap();
     assert_eq!(hg_err["result"]["isError"], true);
-    let hg_t = hg_err["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(hg_t.contains("history grep requires 'pattern' and 'history_id'"), "got: {}", hg_t);
-    assert!(!hg_t.contains("usage: hush history"), "got: {}", hg_t);
 
     // 10. MCP process_output does not emit CLI view-flag position hint
     let mcp_den = hush::denoise::process_output(hush::denoise::OutputRequest {
@@ -2302,7 +2299,7 @@ fn test_cat_soft_tip_threshold_and_slices() {
     );
     let (b_mcp, _) = read_file_lines(&mcp_ctx, "big.txt", None, None, false).unwrap();
     assert!(
-        b_mcp.contains("[tip: full read of 121L file; prefer hush_explore(action=\"grep\"|\"map\") to read targeted chunks]"),
+        b_mcp.contains("[tip: full read of 121L file; prefer hush(argv=[\"grep\"|\"map\", ...]) to read targeted chunks]"),
         "got:\n{}",
         b_mcp
     );

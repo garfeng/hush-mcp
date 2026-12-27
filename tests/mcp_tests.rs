@@ -132,33 +132,26 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     )
     .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 3);
     assert!(tools.iter().all(|t| t.get("annotations").is_some()));
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"hush_explore"));
-    assert!(names.contains(&"hush_grep"));
-    assert!(names.contains(&"hush_batch"));
-    assert!(names.contains(&"hush_meta"));
+    assert!(names.contains(&"hush"));
     assert!(names.contains(&"hush_edit"));
-    assert!(!names.contains(&"hush_patch"));
-    assert!(names.contains(&"hush_fs"));
-    assert!(names.contains(&"hush_run"));
-    assert!(!names.contains(&"hush_check"));
-    assert!(!names.contains(&"hush_history"));
-    assert!(!names.contains(&"hush_ctx"));
-    assert!(!names.contains(&"hush_write"));
+    assert!(names.contains(&"hush_write"));
+    assert!(!names.contains(&"hush_explore"));
+    assert!(!names.contains(&"hush_grep"));
+    assert!(!names.contains(&"hush_batch"));
+    assert!(!names.contains(&"hush_meta"));
+    assert!(!names.contains(&"hush_fs"));
+    assert!(!names.contains(&"hush_run"));
 
-    // Verify hush_explore, hush_grep & hush_batch description guidance
-    let explore_tool = tools.iter().find(|t| t["name"] == "hush_explore").unwrap();
-    assert!(explore_tool["description"].as_str().unwrap().contains("action='map'"));
-    let batch_tool = tools.iter().find(|t| t["name"] == "hush_batch").unwrap();
-    let steps_desc = batch_tool["inputSchema"]["properties"]["steps"]["description"].as_str().unwrap();
-    assert!(steps_desc.contains("@stat Cargo.toml"));
-    assert!(steps_desc.contains("@grep -C 0 fn src/"));
-    assert!(steps_desc.contains("@map"));
+    // Verify hush description documents builtins & --help
+    let hush_tool = tools.iter().find(|t| t["name"] == "hush").unwrap();
+    let hush_desc = hush_tool["description"].as_str().unwrap();
+    assert!(hush_desc.contains("argv") && hush_desc.contains("--help"));
 
     // Calling removed legacy tools returns UNKNOWN_TOOL error
-    for legacy in ["hush_patch", "hush_ctx", "hush_history", "hush_write"] {
+    for legacy in ["hush_explore", "hush_grep", "hush_batch", "hush_meta", "hush_fs", "hush_run"] {
         let res = handle_jsonrpc_request(
             &runtime,
             &json!({"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":legacy,"arguments":{}}}),
@@ -172,22 +165,22 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         assert!(res["result"]["content"][0]["text"].as_str().unwrap().contains("UNKNOWN_TOOL"));
     }
 
-    // Calling hush_explore(action="grep") is rejected (use hush_grep)
-    let old_grep = handle_jsonrpc_request(
+    // Calling hush with neither argv nor command returns error
+    let empty_call = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"hush_explore","arguments":{"action":"grep","pattern":"hello"}}}),
+        &json!({"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"hush","arguments":{}}}),
         None,
         "stdio",
         None,
         None,
     )
     .unwrap();
-    assert_eq!(old_grep["result"]["isError"], json!(true));
-    assert!(old_grep["result"]["content"][0]["text"].as_str().unwrap().contains("INVALID_ARGUMENT"));
+    assert_eq!(empty_call["result"]["isError"], json!(true));
 
+    // Builtin ctx & --help work via argv
     let ctx_res = handle_jsonrpc_request(
         &runtime,
-        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hush_explore","arguments":{}}}),
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["ctx"]}}}),
         None,
         "stdio",
         None,
@@ -200,13 +193,37 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         .unwrap()
         .contains("hello.txt"));
 
+    let help_res = handle_jsonrpc_request(
+        &runtime,
+        &json!({"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["touch","--help"]}}}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(help_res["result"]["isError"], json!(false));
+    assert!(help_res["result"]["content"][0]["text"].as_str().unwrap().contains("--no-create"));
+
     let ro_runtime = McpToolRuntime {
         readonly: true,
         ..runtime.clone()
     };
+    let ro_cat = handle_jsonrpc_request(
+        &ro_runtime,
+        &json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["cat","hello.txt"]}}}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(ro_cat["result"]["isError"], json!(false), "readonly mode allows read-only builtins");
+    assert!(ro_cat["result"]["content"][0]["text"].as_str().unwrap().contains("world"));
+
     let ro_list = handle_jsonrpc_request(
         &ro_runtime,
-        &json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
+        &json!({"jsonrpc":"2.0","id":41,"method":"tools/list"}),
         None,
         "stdio",
         None,
@@ -219,11 +236,7 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(!ro_names.contains(&"hush_edit"));
-    assert!(!ro_names.contains(&"hush_patch"));
-    assert!(!ro_names.contains(&"hush_fs"));
-    assert!(!ro_names.contains(&"hush_run"));
-    assert_eq!(ro_names.len(), 4);
+    assert_eq!(ro_names, vec!["hush"]);
 
     let denied_edit = handle_jsonrpc_request(
         &ro_runtime,
@@ -236,13 +249,24 @@ fn test_mcp_stdio_end_to_end_and_annotations_and_readonly() {
     .unwrap();
     assert_eq!(denied_edit["result"]["isError"], json!(true));
 
+    let denied_rm = handle_jsonrpc_request(
+        &ro_runtime,
+        &json!({"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"hush","arguments":{"argv":["rm","hello.txt"]}}}),
+        None,
+        "stdio",
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(denied_rm["result"]["isError"], json!(true));
+
     let read_only_principal = AuthPrincipal {
         client_id: "c1".into(),
         subject: "c1".into(),
         scopes: vec![SCOPE_READ.into()],
     };
     let scoped_list = runtime.list_tools(Some(&read_only_principal));
-    assert_eq!(scoped_list["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(scoped_list["tools"].as_array().unwrap().len(), 1);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -832,7 +856,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 10,
                         "method": "tools/call",
-                        "params": { "name": "hush_run", "arguments": { "cmd": "echo alias_ok" } }
+                        "params": { "name": "hush", "arguments": { "cmd": "echo alias_ok" } }
                     })
                     .to_string(),
                 ))
@@ -858,7 +882,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 11,
                         "method": "tools/call",
-                        "params": { "name": "hush_batch", "arguments": { "steps": ["@cat hello.txt"] } }
+                        "params": { "name": "hush", "arguments": { "argv": ["cat", "hello.txt"] } }
                     })
                     .to_string(),
                 ))
@@ -920,7 +944,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 13,
                         "method": "tools/call",
-                        "params": { "name": "hush_run", "arguments": { "command": "echo nope" } }
+                        "params": { "name": "hush", "arguments": { "argv": ["git", "--version"] } }
                     })
                     .to_string(),
                 ))
@@ -958,7 +982,7 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "jsonrpc": "2.0",
                         "id": 131,
                         "method": "tools/call",
-                        "params": { "name": "hush_run", "arguments": { "command": "echo nope" } }
+                        "params": { "name": "hush", "arguments": { "argv": ["git", "--version"] } }
                     })
                     .to_string(),
                 ))
@@ -991,8 +1015,8 @@ async fn test_audit_p1_p2_scopes_retry_aliases_cancel_and_oidc() {
                         "id": 14,
                         "method": "tools/call",
                         "params": {
-                            "name": "hush_explore",
-                            "arguments": {},
+                            "name": "hush",
+                            "arguments": { "argv": ["ctx"] },
                             "_meta": { "progressToken": "tok-1" }
                         }
                     })
@@ -1104,9 +1128,8 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
-                "name": "hush_edit",
+                "name": "hush_write",
                 "arguments": {
-                    "mode": "write",
                     "path": "docs/note.md",
                     "content": "标题：\u{201C}测试\u{201D}\n第二行\n"
                 }
@@ -1212,30 +1235,33 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
-            "params": { "name": "hush_edit", "arguments": { "mode": "write", "path": "../escape.txt", "content": "x" } }
+            "params": { "name": "hush_write", "arguments": { "path": "../escape.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(esc_w["result"]["isError"], json!(true));
 
-    // 5. Readonly runtime & read-only scope reject hush_write and hush_edit
+    // 5. Readonly runtime & read-only scope reject hush_write, hush_edit, and write builtins
     let ro_runtime = McpToolRuntime { readonly: true, ..runtime.clone() };
     let ro_w = handle_jsonrpc_request(
         &ro_runtime,
         &json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "hush_edit", "arguments": { "mode": "write", "path": "a.txt", "content": "x" } }
+            "params": { "name": "hush_write", "arguments": { "path": "a.txt", "content": "x" } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(ro_w["result"]["isError"], json!(true));
     assert_eq!(runtime.required_scope_for_call("hush_edit", &json!({})), "hush:write");
-    assert_eq!(runtime.required_scope_for_call("hush_fs", &json!({})), "hush:write");
+    assert_eq!(runtime.required_scope_for_call("hush_write", &json!({})), "hush:write");
+    assert_eq!(runtime.required_scope_for_call("hush", &json!({"argv": ["cat", "a.txt"]})), "hush:read");
+    assert_eq!(runtime.required_scope_for_call("hush", &json!({"argv": ["touch", "a.txt"]})), "hush:write");
+    assert_eq!(runtime.required_scope_for_call("hush", &json!({"argv": ["git", "status"]})), "hush:exec");
 
-    // 6. hush_explore defaults to ctx, plus grep/find/cat/head/tail/ls/tree/stat
+    // 6. hush builtins: ctx, grep (with smart quotes), tail
     let exp_ctx = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "hush_explore", "arguments": {} } }),
+        &json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["ctx"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_ctx["result"]["isError"], json!(false));
@@ -1243,7 +1269,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let exp_grep = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "hush_grep", "arguments": { "pattern": "\u{201C}通过\u{201D}", "literal": true } } }),
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["grep", "-F", "\u{201C}通过\u{201D}", "."] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_grep["result"]["isError"], json!(false));
@@ -1251,25 +1277,33 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let exp_tail = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "hush_explore", "arguments": { "action": "tail", "path": "docs/note.md", "lines": 1 } } }),
+        &json!({ "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["tail", "-n", "1", "docs/note.md"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(exp_tail["result"]["isError"], json!(false));
     assert!(exp_tail["result"]["content"][0]["text"].as_str().unwrap().contains("第二行"));
 
-    // 7. hush_edit auto-infers write mode when only path + content provided
+    // 7. hush_write creates and appends cleanly
     let auto_w = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "hush_edit", "arguments": { "path": "auto.txt", "content": "hello\n" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "hush_write", "arguments": { "path": "auto.txt", "content": "hello\n" } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(auto_w["result"]["isError"], json!(false));
     assert_eq!(fs::read_to_string(dir.join("auto.txt")).unwrap(), "hello\n");
 
-    // 8. hush_fs: mkdir, cp, mv, rm + sandbox escape rejection
+    let append_w = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 91, "method": "tools/call", "params": { "name": "hush_write", "arguments": { "path": "auto.txt", "content": "world\n", "append": true } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(append_w["result"]["isError"], json!(false));
+    assert_eq!(fs::read_to_string(dir.join("auto.txt")).unwrap(), "hello\nworld\n");
+
+    // 8. hush builtins: mkdir, cp, rm + sandbox escape rejection
     let fs_mk = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "hush_fs", "arguments": { "action": "mkdir", "path": "sub/dir" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["mkdir", "sub/dir"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_mk["result"]["isError"], json!(false));
@@ -1277,7 +1311,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let fs_cp = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "hush_fs", "arguments": { "action": "cp", "src": "auto.txt", "dst": "sub/dir/copy.txt" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["cp", "auto.txt", "sub/dir/copy.txt"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_cp["result"]["isError"], json!(false));
@@ -1285,15 +1319,15 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let fs_rm_esc = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "hush_fs", "arguments": { "action": "rm", "path": "../outside.txt" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["rm", "../outside.txt"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(fs_rm_esc["result"]["isError"], json!(true));
 
-    // 9. hush_meta (status / stats / history) + hush_check
+    // 9. hush meta builtins (status / history / feedback) + argv && chain
     let meta_st = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "status" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["status"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(meta_st["result"]["isError"], json!(false));
@@ -1301,7 +1335,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
 
     let meta_hist = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "history", "history_action": "list" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["history", "list"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert_eq!(meta_hist["result"]["isError"], json!(false));
@@ -1310,7 +1344,7 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     std::env::set_var("HUSH_FEEDBACK_FILE", &fb_path);
     let meta_fb = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 141, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "feedback", "message": "mcp feedback works" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 141, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["feedback", "mcp feedback works"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     std::env::remove_var("HUSH_FEEDBACK_FILE");
@@ -1318,23 +1352,23 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     assert!(meta_fb["result"]["content"][0]["text"].as_str().unwrap().contains("Feedback recorded"));
     assert!(fs::read_to_string(&fb_path).unwrap().contains("mcp feedback works"));
 
-    let b_async = handle_jsonrpc_request(
+    let b_chain = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "hush_batch", "arguments": { "steps": ["@run echo hi1", "@run echo hi2"], "async": true } } }),
+        &json!({ "jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["echo", "hi1", "&&", "echo", "hi2"] } } }),
         None, "stdio", None, None,
     ).unwrap();
-    assert_eq!(b_async["result"]["isError"], json!(false));
-    let b_txt = b_async["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(b_chain["result"]["isError"], json!(false));
+    let b_txt = b_chain["result"]["content"][0]["text"].as_str().unwrap();
     assert!(b_txt.contains("hi1") && b_txt.contains("hi2"));
 
-    // 10. Single-source-of-truth: MCP instructions derive from AGENT_USAGE.md & tools/list derives from args.rs
+    // 10. Single-source-of-truth: MCP instructions derive from AGENT_USAGE.md & tools/list has 3 tools
     let info = runtime.server_info();
     let instr = info["instructions"].as_str().unwrap();
-    assert!(instr.contains("parallel `hush_explore`"));
-    assert!(instr.contains("hush_meta(action=\"feedback\""));
+    assert!(instr.contains("hush(argv=["));
+    assert!(instr.contains("hush_write"));
     let tools_list = runtime.list_tools(None);
     let tools_arr = tools_list["tools"].as_array().unwrap();
-    assert_eq!(tools_arr.len(), 7);
+    assert_eq!(tools_arr.len(), 3);
     for t in tools_arr {
         let props = t["inputSchema"]["properties"].as_object().unwrap();
         for (k, v) in props {
@@ -1378,16 +1412,18 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     assert!(!edit_props.contains_key("quiet"), "Shell-only quiet must not be in MCP schema");
     assert!(!edit_props.contains_key("unescape"), "Shell-only unescape must not be in MCP schema");
 
-    let run_tool = tools_arr.iter().find(|t| t["name"] == "hush_run").unwrap();
-    let run_props = run_tool["inputSchema"]["properties"].as_object().unwrap();
-    assert_eq!(run_props["background"]["type"], "boolean");
-    assert_eq!(run_props["wait_sec"]["type"], "integer");
+    let hush_tool = tools_arr.iter().find(|t| t["name"] == "hush").unwrap();
+    let hush_props = hush_tool["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(hush_props["argv"]["type"], "array");
+    assert_eq!(hush_props["raw"]["type"], "boolean");
+    assert_eq!(hush_props["background"]["type"], "boolean");
+    assert_eq!(hush_props["wait_sec"]["type"], "integer");
 
-    let meta_tool = tools_arr.iter().find(|t| t["name"] == "hush_meta").unwrap();
-    let meta_props = meta_tool["inputSchema"]["properties"].as_object().unwrap();
-    assert_eq!(meta_props["job_id"]["type"], "string");
-    assert_eq!(meta_props["job_action"]["enum"], json!(["list", "status", "kill"]));
-    assert_eq!(meta_props["wait_sec"]["type"], "integer");
+    let write_tool = tools_arr.iter().find(|t| t["name"] == "hush_write").unwrap();
+    let write_props = write_tool["inputSchema"]["properties"].as_object().unwrap();
+    assert_eq!(write_props["path"]["type"], "string");
+    assert_eq!(write_props["content"]["type"], "string");
+    assert_eq!(write_props["append"]["type"], "boolean");
 
     // 2. hush_edit batch edits[] atomic failure: 2nd edit fails -> error with edits[1], sha256, nearby lines; file unchanged
     let orig = fs::read_to_string(dir.join("code.rs")).unwrap();
@@ -1506,38 +1542,31 @@ fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
     .with_budgets(16384, 1200);
 
     // 1. Water-filling enforces strict <= 1200 total chars, keeps short & medium intact, truncates long with history_id
-    let res = handle_jsonrpc_request(
-        &runtime,
-        &json!({
-            "jsonrpc": "2.0", "id": 201, "method": "tools/call",
-            "params": {
-                "name": "hush_batch",
-                "arguments": {
-                    "steps": ["@cat short1.txt", "@cat short2.txt", "@cat med.txt", "@cat long.txt"]
-                }
-            }
-        }),
-        None, "stdio", None, None,
-    )
-    .unwrap();
-    assert_eq!(res["result"]["isError"], json!(false));
-    let txt = res["result"]["content"][0]["text"].as_str().unwrap();
+    let ctx = runtime.build_exec_context(false, None, 16384, false);
+    let (txt, _, all_ok) = hush::batch::execute_batch_with_budget(
+        &ctx,
+        "@cat short1.txt\n@cat short2.txt\n@cat med.txt\n@cat long.txt",
+        false,
+        1200,
+        None,
+    ).unwrap();
+    assert!(all_ok);
     assert!(txt.chars().count() <= 1200, "got {} chars:\n{}", txt.chars().count(), txt);
     assert!(txt.contains("alpha"));
     assert!(txt.contains("beta"));
     assert!(txt.contains("med_row_08_payload"), "medium step should be preserved:\n{}", txt);
     assert!(txt.contains("budget truncated"));
-    assert!(txt.contains("history_id="));
+    assert!(txt.contains("history"));
 
-    // 2. full=true bypasses max_total_chars
+    // 2. full=true bypasses max_total_chars on hush(argv=["cat", "long.txt"])
     let full_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 202, "method": "tools/call",
             "params": {
-                "name": "hush_batch",
+                "name": "hush",
                 "arguments": {
-                    "steps": ["@cat long.txt"],
+                    "argv": ["cat", "long.txt"],
                     "full": true
                 }
             }
@@ -1549,14 +1578,14 @@ fn test_mcp_batch_water_filling_total_budget_and_eof_hint() {
     assert!(full_txt.chars().count() > 1200, "full=true should bypass max_total_chars");
     assert!(full_txt.contains("long_row_090_abcdefghijklmnopqrstuvwxyz"));
 
-    // 3. hush_explore(action="cat") out-of-range returns EOF hint
+    // 3. hush(argv=["cat", "-s", "50", "-e", "60", "short1.txt"]) out-of-range returns EOF hint
     let eof_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 203, "method": "tools/call",
             "params": {
-                "name": "hush_explore",
-                "arguments": { "action": "cat", "path": "short1.txt", "start": 50, "end": 60 }
+                "name": "hush",
+                "arguments": { "argv": ["cat", "-s", "50", "-e", "60", "short1.txt"] }
             }
         }),
         None, "stdio", None, None,
@@ -1595,14 +1624,14 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
         Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
     );
 
-    // 1. hush_batch @grep with multiple paths hits both src and tests, skips ignored
+    // 1. hush(argv=["grep", ...]) with multiple paths hits both src and tests, skips ignored
     let batch_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 301, "method": "tools/call",
             "params": {
-                "name": "hush_batch",
-                "arguments": { "steps": ["@grep -C 0 \"shared_sym\" src tests"] }
+                "name": "hush",
+                "arguments": { "argv": ["grep", "-C", "0", "shared_sym", "src", "tests"] }
             }
         }),
         None, "stdio", None, None,
@@ -1614,18 +1643,14 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(batch_txt.contains("t.rs"), "missing tests/t.rs:\n{}", batch_txt);
     assert!(!batch_txt.contains("z.rs"), "must not scan ignored/z.rs:\n{}", batch_txt);
 
-    // 2. hush_grep(paths=[...]) hits both and deduplicates
+    // 2. Duplicate paths in grep argv are deduplicated
     let exp_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 302, "method": "tools/call",
             "params": {
-                "name": "hush_grep",
-                "arguments": {
-                    "pattern": "shared_sym",
-                    "paths": ["src", "tests", "src"],
-                    "context": 0
-                }
+                "name": "hush",
+                "arguments": { "argv": ["grep", "-C", "0", "shared_sym", "src", "tests", "src"] }
             }
         }),
         None, "stdio", None, None,
@@ -1633,22 +1658,18 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     .unwrap();
     assert_eq!(exp_res["result"]["isError"], json!(false));
     let exp_txt = exp_res["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(exp_txt.starts_with("@@ grep \"shared_sym\" src, tests, src @@\n"), "header should list paths, got:\n{}", exp_txt);
     assert!(exp_txt.contains("lib.rs"), "missing lib.rs:\n{}", exp_txt);
     assert!(exp_txt.contains("t.rs"), "missing t.rs:\n{}", exp_txt);
     assert_eq!(exp_txt.matches("pub fn shared_sym").count(), 1, "duplicate match:\n{}", exp_txt);
 
-    // 3. hush_grep zero match with \| emits (0 matches) + ERE hint
+    // 3. grep zero match with \| emits (0 matches) + ERE hint
     let hint_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 303, "method": "tools/call",
             "params": {
-                "name": "hush_grep",
-                "arguments": {
-                    "pattern": "foo\\|bar",
-                    "paths": ["src", "tests"]
-                }
+                "name": "hush",
+                "arguments": { "argv": ["grep", "foo\\|bar", "src", "tests"] }
             }
         }),
         None, "stdio", None, None,
@@ -1659,18 +1680,14 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     assert!(hint_txt.contains("(0 matches)"), "got: {:?}", hint_txt);
     assert!(hint_txt.contains("use '|' instead of '\\|'"), "got: {:?}", hint_txt);
 
-    // 4. hush_grep(literal=true) zero match with \| does not emit ERE hint
+    // 4. grep -F zero match with \| does not emit ERE hint; raw=true allows literal "|" search
     let fixed_res = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 304, "method": "tools/call",
             "params": {
-                "name": "hush_grep",
-                "arguments": {
-                    "pattern": "foo\\|bar",
-                    "literal": true,
-                    "paths": ["src", "tests"]
-                }
+                "name": "hush",
+                "arguments": { "argv": ["grep", "-F", "foo\\|bar", "src", "tests"] }
             }
         }),
         None, "stdio", None, None,
@@ -1680,6 +1697,21 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
     let fixed_txt = fixed_res["result"]["content"][0]["text"].as_str().unwrap();
     assert!(fixed_txt.contains("(0 matches)"), "got: {:?}", fixed_txt);
     assert!(!fixed_txt.contains("ERE regex"), "fixed mode must not emit ERE hint: {:?}", fixed_txt);
+
+    let raw_pipe = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 3041, "method": "tools/call",
+            "params": {
+                "name": "hush",
+                "arguments": { "argv": ["grep", "-F", "|", "src"], "raw": true }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(raw_pipe["result"]["isError"], json!(false));
+    assert!(raw_pipe["result"]["content"][0]["text"].as_str().unwrap().contains("(0 matches)"));
 
     // 5. hush_edit mismatch with frequent #[test] header anchors to test_target_mcp
     let edit_res = handle_jsonrpc_request(
@@ -1725,59 +1757,27 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
     )
     .with_budgets(16384, 1400);
 
-    // 1. tools/list descriptions guide parallel hush_explore for large multi-file reads
+    // 1. tools/list has 3 unified tools and hush description guides argv & --help
     let tools = runtime.list_tools(None);
     let list = tools["tools"].as_array().unwrap();
-    let exp_tool = list.iter().find(|t| t["name"] == "hush_explore").unwrap();
-    let exp_desc = exp_tool["description"].as_str().unwrap();
-    let find_type_prop = &exp_tool["inputSchema"]["properties"]["type"];
-    assert_eq!(find_type_prop["enum"], json!(["file", "dir"]));
-    let grep_tool = list.iter().find(|t| t["name"] == "hush_grep").unwrap();
-    let grep_desc = grep_tool["description"].as_str().unwrap();
-    let sym_kind_desc = grep_tool["inputSchema"]["properties"]["symbol_kind"]["description"].as_str().unwrap();
-    let bat_desc = list.iter().find(|t| t["name"] == "hush_batch").unwrap()["description"].as_str().unwrap();
-    assert!(exp_desc.contains("parallel hush_explore"), "explore desc: {}", exp_desc);
-    assert!(grep_desc.contains("symbol_kind='def'|'ref'"), "grep desc missing symbol_kind guidance: {}", grep_desc);
-    assert!(sym_kind_desc.contains("fn, struct, class, ns"), "symbol_kind desc should inherit args.rs examples: {}", sym_kind_desc);
-    assert!(bat_desc.contains("parallel hush_explore"), "batch desc: {}", bat_desc);
+    assert_eq!(list.len(), 3);
+    let hush_desc = list.iter().find(|t| t["name"] == "hush").unwrap()["description"].as_str().unwrap();
+    assert!(hush_desc.contains("argv") && hush_desc.contains("--help"), "hush desc: {}", hush_desc);
 
-    // 2. Two large steps both truncated -> emits shared batch budget tip and stays <= 1400
-    let multi = handle_jsonrpc_request(
-        &runtime,
-        &json!({
-            "jsonrpc": "2.0", "id": 401, "method": "tools/call",
-            "params": {
-                "name": "hush_batch",
-                "arguments": { "steps": ["@cat a.txt", "@cat b.txt"] }
-            }
-        }),
-        None, "stdio", None, None,
-    )
-    .unwrap();
-    assert_eq!(multi["result"]["isError"], json!(false));
-    let multi_txt = multi["result"]["content"][0]["text"].as_str().unwrap();
+    // 2. Two large batch steps both truncated -> emits shared batch budget tip and stays <= 1400
+    let ctx = runtime.build_exec_context(false, None, 16384, false);
+    let (multi_txt, _, ok1) = hush::batch::execute_batch_with_budget(&ctx, "@cat a.txt\n@cat b.txt", false, 1400, None).unwrap();
+    assert!(ok1);
     assert!(multi_txt.chars().count() <= 1400, "got {} chars:\n{}", multi_txt.chars().count(), multi_txt);
     assert!(
-        multi_txt.contains("[tip: multiple steps hit shared batch budget; use parallel hush_explore calls for large multi-file reads]"),
+        multi_txt.contains("[tip: multiple steps hit shared batch budget; use parallel hush calls for large multi-file reads]"),
         "expected multi-step truncation tip:\n{}",
         multi_txt
     );
 
     // 3. Only 1 step truncated -> does NOT emit multi-step tip
-    let single = handle_jsonrpc_request(
-        &runtime,
-        &json!({
-            "jsonrpc": "2.0", "id": 402, "method": "tools/call",
-            "params": {
-                "name": "hush_batch",
-                "arguments": { "steps": ["@cat tiny.txt", "@cat a.txt"] }
-            }
-        }),
-        None, "stdio", None, None,
-    )
-    .unwrap();
-    assert_eq!(single["result"]["isError"], json!(false));
-    let single_txt = single["result"]["content"][0]["text"].as_str().unwrap();
+    let (single_txt, _, ok2) = hush::batch::execute_batch_with_budget(&ctx, "@cat tiny.txt\n@cat a.txt", false, 1400, None).unwrap();
+    assert!(ok2);
     assert!(!single_txt.contains("multiple steps hit shared batch budget"), "unexpected tip:\n{}", single_txt);
 
     let _ = fs::remove_dir_all(&dir);
@@ -1806,7 +1806,7 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
     assert!(info["instructions"].as_str().unwrap().contains("[HUSH-DEBUG MODE]"));
     let st = handle_jsonrpc_request(
         &runtime,
-        &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "hush_meta", "arguments": { "action": "status" } } }),
+        &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "hush", "arguments": { "argv": ["status"] } } }),
         None, "stdio", None, None,
     ).unwrap();
     assert!(st["result"]["content"][0]["text"].as_str().unwrap().contains("debug: true"));
@@ -1824,24 +1824,24 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
     let err_txt = err["result"]["content"][0]["text"].as_str().unwrap();
     assert!(err_txt.contains("[HUSH-DEBUG: ERROR]"), "got:\n{}", err_txt);
 
-    // 3. hush_grep emits [HUSH-DEBUG: GREP]
+    // 3. hush grep emits [HUSH-DEBUG: GREP]
     let gr = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 503, "method": "tools/call",
-            "params": { "name": "hush_grep", "arguments": { "pattern": "target_fn" } }
+            "params": { "name": "hush", "arguments": { "argv": ["grep", "target_fn"] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
     let gr_txt = gr["result"]["content"][0]["text"].as_str().unwrap();
     assert!(gr_txt.contains("[HUSH-DEBUG: GREP]"), "got:\n{}", gr_txt);
 
-    // 4. hush_batch budget truncation emits [HUSH-DEBUG: TRUNCATED]
+    // 4. hush cat budget truncation emits [HUSH-DEBUG: TRUNCATED]
     let bt = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 504, "method": "tools/call",
-            "params": { "name": "hush_batch", "arguments": { "steps": ["@cat big.txt"] } }
+            "params": { "name": "hush", "arguments": { "argv": ["cat", "big.txt"] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1873,7 +1873,7 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 601, "method": "tools/call",
-            "params": { "name": "hush_run", "arguments": { "command": "echo first_step && echo second_step" } }
+            "params": { "name": "hush", "arguments": { "argv": ["echo", "first_step", "&&", "echo", "second_step"] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
@@ -1885,12 +1885,11 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
 
     // 2. Very long command header is truncated to <= 80 chars (no double token echo)
     let long_arg = "a".repeat(140);
-    let long_cmd = format!("echo {}", long_arg);
     let lres = handle_jsonrpc_request(
         &runtime,
         &json!({
             "jsonrpc": "2.0", "id": 602, "method": "tools/call",
-            "params": { "name": "hush_run", "arguments": { "command": long_cmd } }
+            "params": { "name": "hush", "arguments": { "argv": ["echo", long_arg] } }
         }),
         None, "stdio", None, None,
     ).unwrap();
