@@ -18,7 +18,7 @@ use crate::history::run_history_command;
 use crate::init::run_init;
 use crate::jsfilter::{cmd_filter_install, cmd_filter_test};
 use crate::map::build_repo_map;
-use crate::shell::{build_command_string, exec_shell_raw, resolve_shell, ShellExecRequest};
+use crate::shell::{build_command_string, exec_direct_chain, exec_shell_raw, format_direct_chain_output, resolve_shell, ShellExecRequest};
 use crate::stats::{record_stat_ext, record_stat_full, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLI_NAME, CLI_VERSION};
 use crate::view::{apply_view, parse_view_spec};
@@ -538,7 +538,40 @@ fn cmd_filter(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
 pub fn run_wrapped_shell(ctx: &ExecContext, args: &[String]) -> i32 {
     let shell = resolve_shell(&ctx.opts.shell);
     let command_text = build_command_string(args, &shell);
-    let req = ShellExecRequest { command: command_text.clone(), shell: (!ctx.opts.shell.is_empty()).then_some(shell), cwd: None, env: HashMap::new(), timeout_sec: None };
+    let req = ShellExecRequest { command: command_text.clone(), shell: Some(shell.clone()), cwd: None, env: HashMap::new(), timeout_sec: None };
+    if shell == "direct" && !ctx.opts.json_mode {
+        let chain = match exec_direct_chain(ctx, &req, None) { Ok(c) => c, Err(e) => return ctx.fail_error(&e) };
+        if chain.total_steps > 1 {
+            let formatted = format_direct_chain_output(ctx, &chain, "cli", true);
+            if !formatted.is_empty() {
+                print!("{}", formatted);
+                if !formatted.ends_with('\n') { println!(); }
+            }
+            return chain.exit_code;
+        }
+        if let Some(st) = chain.steps.first() {
+            let processed = process_output(OutputRequest {
+                command: &st.raw,
+                stdout: &st.stdout,
+                stderr: &st.stderr,
+                cwd: &chain.cwd,
+                exit_code: st.exit_code,
+                duration_ms: st.duration_ms,
+                builtin: st.is_builtin,
+                opts: &ctx.opts,
+                source_tag: "cli",
+                record_stats: true,
+            });
+            if !processed.text.is_empty() {
+                print!("{}", processed.text);
+                if !processed.text.ends_with('\n') { println!(); }
+            } else if st.exit_code != 0 {
+                eprintln!("[exit={}] {}", st.exit_code, processed.summary);
+            }
+            return st.exit_code;
+        }
+        return chain.exit_code;
+    }
     let mut data = match exec_shell_raw(ctx, &req, None) { Ok(d) => d, Err(e) => return ctx.fail_error(&e) };
     let exit_code = data.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
     let duration_ms = data.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);

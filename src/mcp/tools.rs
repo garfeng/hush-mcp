@@ -15,7 +15,7 @@ use crate::jobs::{JobManager, JobSnapshot};
 use crate::map::build_repo_map;
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::sandbox::{validate_sandbox_path, McpExecPolicy};
-use crate::shell::{exec_shell_raw, resolve_shell, ShellExecRequest};
+use crate::shell::{compact_cmd_label, exec_direct_chain, exec_shell_raw, format_direct_chain_output, resolve_shell, ShellExecRequest};
 use crate::stats::{record_stat_ext, record_stat_full, run_stats};
 use crate::types::{ExecContext, GlobalOptions, ViewOptions, CLIENT_INLINE_CHARS, CLI_NAME, CLI_VERSION};
 use crate::view::apply_view;
@@ -856,9 +856,10 @@ impl McpToolRuntime {
         else if let Some(h) = a.head { ctx.opts.view = ViewOptions { mode: "head".into(), lines: h, ..Default::default() }; }
         else if let Some(g) = a.grep.filter(|s| !s.is_empty()) { ctx.opts.view = ViewOptions { mode: "grep".into(), pattern: g, ..Default::default() }; }
 
+        let shell = resolve_shell(a.shell.as_deref().unwrap_or("direct"));
         let req = ShellExecRequest {
             command: command.to_string(),
-            shell: Some(resolve_shell(a.shell.as_deref().unwrap_or("auto"))),
+            shell: Some(shell.clone()),
             cwd: None, // already validated & set in ctx.opts.cwd (no double-join!)
             env: HashMap::new(), timeout_sec: a.timeout_sec,
         };
@@ -866,19 +867,51 @@ impl McpToolRuntime {
             let snap = self.jobs.start(session_id.unwrap_or("default"), &ctx, &req, a.wait_sec.unwrap_or(0))?;
             return Ok((format_job_snapshot(&snap), snap.exit_code.or(Some(0))));
         }
-        let mut raw_map = exec_shell_raw(&ctx, &req, cancel)?;
-        let exit_code = raw_map.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-        let duration_ms = raw_map.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-        let stdout = raw_map.remove("stdout").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        let stderr = raw_map.remove("stderr").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-
-        let processed = process_output(OutputRequest { command, stdout: &stdout, stderr: &stderr, cwd: &eff_cwd.display().to_string(), exit_code, duration_ms, builtin: false, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
         let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
-        let mut out = format!("@@ $ ({}) {} @@\n{}", cwd_label, command, processed.text);
-        if exit_code != 0 {
-            if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
-            out.push_str(&format!("[exit_code={}]\n", exit_code));
-        }
+        let cmd_header = compact_cmd_label(command, 80);
+
+        let (mut out, exit_code) = if shell == "direct" {
+            let chain = exec_direct_chain(&ctx, &req, cancel)?;
+            if chain.total_steps > 1 {
+                let body = format_direct_chain_output(&ctx, &chain, "mcp", true);
+                (format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, body), chain.exit_code)
+            } else if let Some(st) = chain.steps.first() {
+                let processed = process_output(OutputRequest {
+                    command: &st.raw,
+                    stdout: &st.stdout,
+                    stderr: &st.stderr,
+                    cwd: &chain.cwd,
+                    exit_code: st.exit_code,
+                    duration_ms: st.duration_ms,
+                    builtin: st.is_builtin,
+                    opts: &ctx.opts,
+                    source_tag: "mcp",
+                    record_stats: true,
+                });
+                let mut o = format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, processed.text);
+                if st.exit_code != 0 {
+                    if !o.ends_with('\n') && !o.is_empty() { o.push('\n'); }
+                    o.push_str(&format!("[exit_code={}]\n", st.exit_code));
+                }
+                (o, st.exit_code)
+            } else {
+                (format!("@@ $ ({}) {} @@\n", cwd_label, cmd_header), chain.exit_code)
+            }
+        } else {
+            let mut raw_map = exec_shell_raw(&ctx, &req, cancel)?;
+            let exit_code = raw_map.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let duration_ms = raw_map.get("duration_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+            let stdout = raw_map.remove("stdout").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            let stderr = raw_map.remove("stderr").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+
+            let processed = process_output(OutputRequest { command, stdout: &stdout, stderr: &stderr, cwd: &eff_cwd.display().to_string(), exit_code, duration_ms, builtin: false, opts: &ctx.opts, source_tag: "mcp", record_stats: true });
+            let mut o = format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, processed.text);
+            if exit_code != 0 {
+                if !o.ends_with('\n') && !o.is_empty() { o.push('\n'); }
+                o.push_str(&format!("[exit_code={}]\n", exit_code));
+            }
+            (o, exit_code)
+        };
         if crate::jsfilter::extract_command_heads(command).iter().any(|h| h.program == "hush") {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
             out.push_str("[tip: prefer MCP tools (hush_explore/hush_grep/hush_batch/hush_edit/hush_fs/hush_meta) directly instead of shelling out to 'hush']\n");

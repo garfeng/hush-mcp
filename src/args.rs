@@ -299,7 +299,7 @@ pub const GLOBAL_FLAGS: &[FlagDef] = &[
     sw!(&["--json"], "Structured JSON output").surface(SurfaceMode::Shell),
     sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} Unicode escapes in args & stdin (ASCII-safe transport)").surface(SurfaceMode::Shell),
     sw!(&["--from-json"], "Read structured JSON invocation {\"argv\":[...],\"stdin\"?:...} from stdin").surface(SurfaceMode::Shell),
-    vl!(&["--shell"], "<name>", Some("auto"), "Shell (auto|pwsh|powershell|cmd|bash|sh)"),
+    vl!(&["--shell"], "<name>", Some("direct"), "Shell mode: direct (direct subprocess + POSIX builtins + &&/||/;/|) or explicit pwsh|powershell|cmd|bash|sh"),
     vl!(&["--env"], "<KEY=VAL>", None, "Extra environment variable").surface(SurfaceMode::Shell),
     vl!(&["--timeout-sec"], "<sec>", None, "Command timeout in seconds", &["--timeout", "--job-timeout"]),
     vl!(&["--history-dir"], "<dir>", None, "Override offline history directory").surface(SurfaceMode::Shell),

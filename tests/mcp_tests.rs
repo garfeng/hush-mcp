@@ -1855,3 +1855,50 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
+    let dir = temp_dir("mcp_run_direct");
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
+    );
+
+    // 1. Multi-step && uses batch-style @@ [1] ... @@ / @@ [2] ... @@ headers
+    let multi = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 601, "method": "tools/call",
+            "params": { "name": "hush_run", "arguments": { "command": "echo first_step && echo second_step" } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(multi["result"]["isError"], json!(false));
+    let mtxt = multi["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(mtxt.contains("@@ [1] echo first_step @@"), "got:\n{}", mtxt);
+    assert!(mtxt.contains("@@ [2] echo second_step @@"), "got:\n{}", mtxt);
+    assert!(mtxt.contains("first_step") && mtxt.contains("second_step"), "got:\n{}", mtxt);
+
+    // 2. Very long command header is truncated to <= 80 chars (no double token echo)
+    let long_arg = "a".repeat(140);
+    let long_cmd = format!("echo {}", long_arg);
+    let lres = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 602, "method": "tools/call",
+            "params": { "name": "hush_run", "arguments": { "command": long_cmd } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(lres["result"]["isError"], json!(false));
+    let ltxt = lres["result"]["content"][0]["text"].as_str().unwrap();
+    let first_line = ltxt.lines().next().unwrap_or("");
+    assert!(first_line.contains("... @@"), "header should be truncated, got: {}", first_line);
+    assert!(first_line.chars().count() < 100, "header too long ({}): {}", first_line.chars().count(), first_line);
+
+    let _ = fs::remove_dir_all(&dir);
+}

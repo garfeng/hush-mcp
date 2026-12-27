@@ -1883,7 +1883,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     assert!(t1.contains("BG_HELLO_42"), "got: {}", t1);
 
     // 2. Start a longer command in background -> returns immediately with job_id, then kill it
-    let sleep_cmd = if cfg!(windows) { "Start-Sleep -Seconds 30" } else { "sleep 30" };
+    let sleep_cmd = if cfg!(windows) { "pwsh -NoProfile -Command \"Start-Sleep -Seconds 30\"" } else { "sleep 30" };
     let r2 = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
@@ -1955,7 +1955,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     assert!(kill_t.contains("status: killed"), "got: {}", kill_t);
 
     // 6. Non-zero exit code in hush_run sets MCP isError=true while preserving output
-    let fail_cmd = if cfg!(windows) { "Write-Output 'boom'; exit 2" } else { "echo boom; exit 2" };
+    let fail_cmd = if cfg!(windows) { "pwsh -NoProfile -Command \"Write-Output 'boom'; exit 2\"" } else { "sh -c \"echo boom; exit 2\"" };
     let fail_r = handle_jsonrpc_request_with_session(
         &rt,
         &json!({
@@ -2913,5 +2913,54 @@ fn test_default_filter_preserves_blank_lines_without_false_compression() {
     let res = denoise_command_output("echo table", raw, "", &dir.display().to_string(), 0, 10, "", 16384);
     assert!(!res.compressed, "blank-only lines must not falsely mark output as compressed:\n{}", res.text);
     assert!(!res.text.contains("[filtered by default.js"), "must not emit footer when nothing was filtered:\n{}", res.text);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_direct_exec_posix_builtins_pipeline_and_chain_headers() {
+    use hush::shell::{compact_cmd_label, exec_direct_chain, format_direct_chain_output};
+
+    let dir = temp_dir("direct_exec_chain");
+    let ctx = ctx_for(&dir);
+
+    // 1. POSIX builtins + && chain + pipeline without spawning pwsh
+    let req = ShellExecRequest {
+        command: "mkdir -p sub/a && echo \"hello $literal\" && ls sub && rm -rf sub".into(),
+        shell: Some("direct".into()),
+        cwd: None,
+        env: HashMap::new(),
+        timeout_sec: None,
+    };
+    let chain = exec_direct_chain(&ctx, &req, None).unwrap();
+    assert_eq!(chain.exit_code, 0);
+    assert_eq!(chain.steps.len(), 4);
+    let formatted = format_direct_chain_output(&ctx, &chain, "cli", false);
+    assert!(formatted.contains("@@ [1] mkdir -p sub/a @@"), "got:\n{}", formatted);
+    assert!(formatted.contains("@@ [2] echo \"hello $literal\" @@"), "got:\n{}", formatted);
+    assert!(formatted.contains("hello $literal"), "must not expand $literal in direct mode:\n{}", formatted);
+    assert!(formatted.contains("@@ [3] ls sub @@"), "got:\n{}", formatted);
+    assert!(formatted.contains("@@ [4] rm -rf sub @@"), "got:\n{}", formatted);
+    assert!(!dir.join("sub").exists(), "rm -rf sub should remove directory");
+
+    // 2. Pipeline: builtin echo -> builtin grep
+    fs::write(dir.join("lines.txt"), "alpha\nbeta_hit\ngamma\n").unwrap();
+    let pipe_req = ShellExecRequest {
+        command: "cat lines.txt | grep beta_hit".into(),
+        shell: Some("direct".into()),
+        cwd: None,
+        env: HashMap::new(),
+        timeout_sec: None,
+    };
+    let pchain = exec_direct_chain(&ctx, &pipe_req, None).unwrap();
+    assert_eq!(pchain.exit_code, 0);
+    assert!(pchain.steps[0].stdout.contains("beta_hit"), "got: {:?}", pchain.steps[0].stdout);
+
+    // 3. compact_cmd_label collapses newlines and caps at 80 chars
+    let long_cmd = format!("pwsh -NoProfile -Command \"\n{}\n\"", "x".repeat(120));
+    let label = compact_cmd_label(&long_cmd, 80);
+    assert_eq!(label.chars().count(), 80);
+    assert!(label.ends_with("..."));
+    assert!(!label.contains('\n'));
+
     let _ = fs::remove_dir_all(&dir);
 }
