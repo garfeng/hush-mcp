@@ -293,13 +293,13 @@ macro_rules! cmd {
 
 pub const GLOBAL_FLAGS: &[FlagDef] = &[
     vl!(&["--cwd"], "<dir>", None, "Working directory"),
-    sw!(&["--full"], "Bypass JS filters and 16K cap (raw output)"),
+    sw!(&["--full"], "Bypass filters and output cap (raw output)"),
     vl!(&["--max-chars"], "<N>", Some("16384"), "Override inline output budget"),
     sw!(&["--readonly"], "Disable mutating filesystem & shell commands").surface(SurfaceMode::Shell),
     sw!(&["--json"], "Structured JSON output").surface(SurfaceMode::Shell),
     sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} Unicode escapes in args & stdin (ASCII-safe transport)").surface(SurfaceMode::Shell),
     sw!(&["--from-json"], "Read structured JSON invocation {\"argv\":[...],\"stdin\"?:...} from stdin").surface(SurfaceMode::Shell),
-    vl!(&["--shell"], "<name>", Some("direct"), "Shell mode: direct (direct subprocess + POSIX builtins + &&/||/;/|) or explicit pwsh|powershell|cmd|bash|sh"),
+    vl!(&["--shell"], "<name>", Some("direct"), "Shell mode: direct (default) or explicit pwsh|powershell|cmd|bash|sh"),
     vl!(&["--env"], "<KEY=VAL>", None, "Extra environment variable").surface(SurfaceMode::Shell),
     vl!(&["--timeout-sec"], "<sec>", None, "Command timeout in seconds", &["--timeout", "--job-timeout"]),
     vl!(&["--history-dir"], "<dir>", None, "Override offline history directory").surface(SurfaceMode::Shell),
@@ -429,7 +429,7 @@ cmd!(CMD_BATCH, "batch", "Exec", "Run multiple @directive steps in one call (ser
 
 cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "hush [global-options] run <command...>\n  hush [global-options] <any-shell-command...>",
     flags: &[
-        sw!(&["--background"], "Run asynchronously in background and return a job_id immediately (poll via hush(argv=[\"jobs\", \"status\", \"<id>\"]))").surface(SurfaceMode::Mcp),
+        sw!(&["--background"], "Run in background and return job_id (manage via jobs builtin)").surface(SurfaceMode::Mcp),
         vl!(&["--wait-sec"], "<sec>", None, "Wait up to N seconds (0-30); if still running, detach to background and return job_id").surface(SurfaceMode::Mcp),
     ],
     examples: &["hush cargo test", "hush --grep error cargo build", "hush --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");

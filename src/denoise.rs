@@ -105,7 +105,7 @@ pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: u
             (false, false) => ("FILTERED".into(), "compressed/filtered".into()),
         };
         base.push_str(&format!(
-            "\n[HUSH-DEBUG: {}] Output was {}. Check if this hid required info (forcing history/full=true/re-run). If so, you MUST record it via hush(argv=[\"feedback\", \"...\"]), evaluate whether to optimize the JS filter or budget/truncation algorithm, and report it to the user in your final reply.",
+            "\n[HUSH-DEBUG: {}] Output was {}. If this hid needed info, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.",
             tag, status
         ));
     }

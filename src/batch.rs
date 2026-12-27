@@ -197,7 +197,7 @@ fn batch_framing_overhead(results: &[BatchStepResult], total_steps: usize) -> us
 const MULTI_STEP_TRUNC_TIP: &str =
     "[tip: multiple steps hit shared batch budget; use parallel hush calls for large multi-file reads]\n";
 const DEBUG_BATCH_TRUNC_TIP: &str =
-    "[HUSH-DEBUG: TRUNCATED] Batch step output was truncated by shared budget. If this forced a follow-up history lookup, full=true, or extra read turn, you MUST record it via hush(argv=[\"feedback\", \"...\"]), propose a budget/algorithm fix, and report it to the user in your final reply.\n";
+    "[HUSH-DEBUG: TRUNCATED] Batch step truncated by shared budget. If this hid needed info, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.\n";
 
 fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], total_steps: usize, max_total_chars: usize) -> (bool, bool) {
     let overhead = batch_framing_overhead(results, total_steps);

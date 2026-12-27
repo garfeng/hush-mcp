@@ -302,13 +302,13 @@ impl McpToolRuntime {
     pub fn server_info(&self) -> Value {
         let root_str = self.workspace_root.display().to_string();
         let mut instructions = format!(
-            "MCP root: {}. Pass `cwd` on tool calls or run `hush(argv=[\"cd\", \"...\"])` to set the session working directory.\n{}",
+            "MCP root: {}. Pass `cwd` or run `hush(argv=[\"cd\", \"...\"])` for subprojects.\n{}",
             root_str,
             crate::init::mcp_rules_from_agent_usage()
         );
         if self.debug {
             instructions.push_str(
-                "\n[HUSH-DEBUG MODE] Diagnostic mode is enabled. Whenever ANY hush tool error, JS filter, budget truncation, or grep miss/extra cat increases your turns, you MUST: (1) run hush(argv=[\"feedback\", \"<cause & fix>\"]), (2) analyze a concrete hush fix in your reasoning, and (3) include a dedicated HUSH Debug Friction Report in your final reply to the user."
+                "\n[HUSH-DEBUG MODE] Whenever a hush error, filter, truncation, or grep miss adds turns: (1) log via hush(argv=[\"feedback\", \"<cause & fix>\"]), (2) design a fix in your reasoning, and (3) add a HUSH Debug Friction Report to your final reply."
             );
         }
         json!({
@@ -322,21 +322,17 @@ impl McpToolRuntime {
     pub fn list_tools(&self, principal: Option<&AuthPrincipal>) -> Value {
         use crate::args::mcp_prop_from_flag as pf;
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
-        let root_str = self.workspace_root.display().to_string();
-        let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
+        let cwd_desc = "Working dir (relative to root or absolute)";
 
-        let hush_desc = format!(
-            "Run builtin or external commands via `argv` (zero-escape, recommended) or `command` string (MCP root: {}; pass `cwd` for subprojects). Builtins (all support `--help` / `-h`): cat, head, tail, ls, tree, find, grep, map, ctx, stat, wc, sort, uniq, echo, pwd, which, rm, cp, mv, mkdir, touch, cd, status, history, stats, jobs, feedback, help. Standalone `&&`, `||`, `;`, `|`, `>`, `>>`, `2>&1`, `2>` elements work inside `argv` (set `raw=true` to disable operator parsing). Pass `argv=[\"help\"]` or `argv=[\"<cmd>\", \"--help\"]` for detailed flags.",
-            root_str
-        );
+        let hush_desc = "Run builtins or external commands via `argv` (preferred) or `command`. Builtins (--help supported): cat, head, tail, ls, tree, find, grep, map, ctx, stat, wc, sort, uniq, echo, pwd, which, rm, cp, mv, mkdir, touch, cd, status, history, stats, jobs, feedback, help.";
 
         let mut tools = vec![
-            tool_def("hush", &hush_desc, json!({
-                "argv": { "type": "array", "items": { "type": "string" }, "description": "Command and arguments array (zero shell escaping; standalone operators &&/||/;/|/>/>>/2>&1 supported unless raw=true)" },
-                "command": { "type": "string", "description": "Alternative command string (use `argv` when arguments contain quotes, regexes, or newlines)" },
-                "raw": { "type": "boolean", "description": "With `argv`: disable operator & KEY=VAL parsing and pass every element literally (default false)" },
-                "cwd": { "type": "string", "description": &cwd_desc },
-                "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables for this command" },
+            tool_def("hush", hush_desc, json!({
+                "argv": { "type": "array", "items": { "type": "string" }, "description": "Zero-escape command array; standalone &&/||/;/|/>/>>/2>&1/KEY=VAL supported" },
+                "command": { "type": "string", "description": "Alternative command string (prefer argv for quotes/regex/newlines)" },
+                "raw": { "type": "boolean", "description": "Literal argv (disable operator & KEY=VAL parsing; default false)" },
+                "cwd": { "type": "string", "description": cwd_desc },
+                "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment variables" },
                 "shell": pf(GLOBAL_FLAGS, "--shell", None),
                 "timeout_sec": pf(GLOBAL_FLAGS, "--timeout-sec", None),
                 "background": pf(CMD_RUN.flags, "--background", None),
@@ -347,30 +343,30 @@ impl McpToolRuntime {
         ];
 
         if writable {
-            tools.push(tool_def("hush_edit", &format!("{} (MCP root: {}; pass `cwd` for subprojects).", CMD_EDIT.summary, root_str), json!({
-                "path": { "type": "string", "description": "Target existing file path" },
-                "old_text": { "type": "string", "description": "Exact text to replace (single edit)" },
-                "new_text": { "type": "string", "description": "Replacement text (single edit)" },
-                "edits": { "type": "array", "description": "Atomic batch of edits: [{old_text, new_text, replace_all?}]", "items": { "type": "object", "properties": { "old_text": { "type": "string" }, "new_text": { "type": "string" }, "replace_all": { "type": "boolean" } }, "required": ["old_text", "new_text"] } },
+            tools.push(tool_def("hush_edit", CMD_EDIT.summary, json!({
+                "path": { "type": "string", "description": "Existing file path" },
+                "old_text": { "type": "string", "description": "Exact text to replace" },
+                "new_text": { "type": "string", "description": "Replacement text" },
+                "edits": { "type": "array", "description": "Atomic batch: [{old_text, new_text, replace_all?}]", "items": { "type": "object", "properties": { "old_text": { "type": "string" }, "new_text": { "type": "string" }, "replace_all": { "type": "boolean" } }, "required": ["old_text", "new_text"] } },
                 "replace_all": pf(CMD_EDIT.flags, "--all", None),
-                "start_line": pf(CMD_EDIT.flags, "--start", Some("line-range edit")),
-                "end_line": pf(CMD_EDIT.flags, "--end", Some("line-range edit")),
-                "content": { "type": "string", "description": "Replacement content for line-range edit" },
-                "cwd": { "type": "string", "description": &cwd_desc },
+                "start_line": pf(CMD_EDIT.flags, "--start", Some("line-range")),
+                "end_line": pf(CMD_EDIT.flags, "--end", Some("line-range")),
+                "content": { "type": "string", "description": "Replacement text for line-range edit" },
+                "cwd": { "type": "string", "description": cwd_desc },
                 "sha256": pf(CMD_EDIT.flags, "--sha256", None),
                 "dry_run": pf(CMD_EDIT.flags, "--dry-run", None),
-                "diff": { "type": "boolean", "description": "Return unified diff instead of compact summary" },
+                "diff": { "type": "boolean", "description": "Return unified diff instead of summary" },
                 "backup": pf(CMD_EDIT.flags, "--backup", None)
             }), &["path"], "Edit File", false, true, false, false));
 
-            tools.push(tool_def("hush_write", &format!("{} (MCP root: {}; pass `cwd` for subprojects).", CMD_WRITE.summary, root_str), json!({
-                "path": { "type": "string", "description": "Target file path (creates parent dirs automatically)" },
-                "content": { "type": "string", "description": "Full file content to write or append" },
-                "append": { "type": "boolean", "description": "Append content to end of file instead of overwriting (default false)" },
+            tools.push(tool_def("hush_write", CMD_WRITE.summary, json!({
+                "path": { "type": "string", "description": "File path (creates parent dirs)" },
+                "content": { "type": "string", "description": "Content to write or append" },
+                "append": { "type": "boolean", "description": "Append instead of overwrite (default false)" },
                 "eol": pf(CMD_WRITE.flags, "--eol", None),
-                "cwd": { "type": "string", "description": &cwd_desc },
+                "cwd": { "type": "string", "description": cwd_desc },
                 "sha256": pf(CMD_WRITE.flags, "--sha256", None),
-                "dry_run": { "type": "boolean", "description": "Preview write without modifying disk (default false)" },
+                "dry_run": { "type": "boolean", "description": "Preview without writing (default false)" },
                 "backup": pf(CMD_WRITE.flags, "--backup", None)
             }), &["path", "content"], "Write File", false, true, false, false));
         }
@@ -417,7 +413,7 @@ impl McpToolRuntime {
                 if self.max_total_chars > 0 && !explicit_full && text.chars().count() > self.max_total_chars {
                     text = clamp_chars_head_tail(&text, self.max_total_chars);
                     if self.debug && !text.contains("[HUSH-DEBUG:") {
-                        text.push_str("\n[HUSH-DEBUG: TRUNCATED] Output was truncated by max_total_chars budget. If this forced a follow-up history lookup, full=true, or extra turn, you MUST record it via hush(argv=[\"feedback\", \"...\"]), propose a fix, and report it to the user in your final reply.");
+                        text.push_str("\n[HUSH-DEBUG: TRUNCATED] If this hid needed info, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.");
                     }
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
@@ -436,9 +432,9 @@ impl McpToolRuntime {
                     format!("error [{}]: {}\n{}", e.code, e.message, extra)
                 };
                 if self.debug {
-                    err_text.push_str("\n[HUSH-DEBUG: ERROR] Mandatory diagnostic: determine whether this error was caused by hush (schema, parser, edit anchor, filter, sandbox, etc.). If caused by hush, you MUST: (1) run hush(argv=[\"feedback\", \"<cause & fix>\"]), (2) design a concrete fix in your reasoning, and (3) report it to the user in your final reply.");
+                    err_text.push_str("\n[HUSH-DEBUG: ERROR] If hush caused this, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.");
                 } else {
-                    err_text.push_str("\ntip: if this error is caused by hush itself, record feedback via hush(argv=[\"feedback\", \"<note>\"])");
+                    err_text.push_str("\ntip: if caused by hush, log via hush(argv=[\"feedback\", \"<note>\"])");
                 }
                 json!({ "content": [{ "type": "text", "text": err_text }], "isError": true })
             }

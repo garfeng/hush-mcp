@@ -692,7 +692,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                 }
             }
             if ctx.opts.debug && !results.is_empty() {
-                text.push_str("[HUSH-DEBUG: GREP] If this grep should have let you locate/edit the target in one step but forced an extra cat or re-grep turn, you MUST record the cause via hush(argv=[\"feedback\", \"...\"]), propose a fix, and report it to the user in your final reply.\n");
+                text.push_str("[HUSH-DEBUG: GREP] If this forced extra cat/grep, log via hush(argv=[\"feedback\", ...]), design a fix, and report to user.\n");
             }
 
             if kind_fallback {
