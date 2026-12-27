@@ -90,11 +90,19 @@ pub fn execute_batch_with_budget(
         (results, all_ok)
     };
 
-    if max_total_chars > 0 && !ctx.opts.full_output && !results.is_empty() {
-        apply_batch_total_budget(ctx, &mut results, total_steps, max_total_chars);
-    }
+    let emit_multi_tip = if max_total_chars > 0 && !ctx.opts.full_output && !results.is_empty() {
+        apply_batch_total_budget(ctx, &mut results, total_steps, max_total_chars)
+    } else {
+        false
+    };
 
     let mut formatted = format_batch_results(&results, total_steps);
+    if emit_multi_tip {
+        if !formatted.is_empty() && !formatted.ends_with('\n') {
+            formatted.push('\n');
+        }
+        formatted.push_str(MULTI_STEP_TRUNC_TIP);
+    }
     if max_total_chars > 0 && !ctx.opts.full_output && formatted.chars().count() > max_total_chars {
         formatted = clamp_chars_head_tail(&formatted, max_total_chars);
     }
@@ -180,12 +188,26 @@ fn batch_framing_overhead(results: &[BatchStepResult], total_steps: usize) -> us
     overhead
 }
 
-fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], total_steps: usize, max_total_chars: usize) {
+const MULTI_STEP_TRUNC_TIP: &str =
+    "[tip: multiple steps hit shared batch budget; use parallel lsh_explore calls for large multi-file reads]\n";
+
+fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], total_steps: usize, max_total_chars: usize) -> bool {
     let overhead = batch_framing_overhead(results, total_steps);
     let pool = max_total_chars.saturating_sub(overhead);
     let lengths: Vec<usize> = results.iter().map(|r| r.output.chars().count()).collect();
     let per_step_cap = if ctx.opts.max_chars > 0 { ctx.opts.max_chars } else { CLIENT_INLINE_CHARS };
-    let budgets = water_fill_budgets(&lengths, pool, per_step_cap);
+    let mut budgets = water_fill_budgets(&lengths, pool, per_step_cap);
+
+    let trunc_cnt = results
+        .iter()
+        .zip(&budgets)
+        .filter(|(r, &b)| r.output.chars().count() > b)
+        .count();
+    let tip_len = MULTI_STEP_TRUNC_TIP.chars().count();
+    let emit_multi_tip = ctx.opts.mcp_mode && trunc_cnt >= 2 && pool > tip_len + 64;
+    if emit_multi_tip {
+        budgets = water_fill_budgets(&lengths, pool.saturating_sub(tip_len), per_step_cap);
+    }
 
     for (r, &budget) in results.iter_mut().zip(&budgets) {
         if r.output.chars().count() <= budget {
@@ -201,11 +223,11 @@ fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], 
         let hint = if ctx.opts.mcp_mode {
             if !r.history_id.is_empty() {
                 format!(
-                    "\n[budget truncated -> lsh_meta(action=\"history\", history_action=\"cat\"|\"grep\"|\"full\", history_id=\"{}\") or full=true]",
+                    "\n[budget truncated -> lsh_meta(action=\"history\", history_id=\"{}\", history_action=\"full\") or full=true]",
                     r.history_id
                 )
             } else {
-                "\n[budget truncated -> pass full=true for complete output]".to_string()
+                "\n[budget truncated -> pass full=true]".to_string()
             }
         } else if !r.history_id.is_empty() {
             format!("\n[budget truncated -> lsh history full {} (or --full)]", r.history_id)
@@ -228,6 +250,7 @@ fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], 
         }
         r.truncated = true;
     }
+    emit_multi_tip
 }
 
 fn build_step_opts(base: &GlobalOptions, s: &BatchStep) -> GlobalOptions {

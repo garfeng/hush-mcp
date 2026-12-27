@@ -2727,3 +2727,24 @@ fn test_edit_nearby_context_smart_anchor_skips_frequent_header() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_unified_line_diff_large_span_patience_anchoring() {
+    use lsh::fs_ops::{format_edit_compact_summary, unified_line_diff};
+
+    let old_lines: Vec<String> = (1..=1000).map(|i| format!("let v_{:04} = {};", i, i)).collect();
+    let mut new_lines = old_lines.clone();
+    new_lines[9] = "let v_0010 = 10_000;".into();
+    new_lines[799] = "let v_0800 = 800_000;".into();
+    let old_s = format!("{}\n", old_lines.join("\n"));
+    let new_s = format!("{}\n", new_lines.join("\n"));
+
+    let diff = unified_line_diff(&old_s, &new_s, 2);
+    assert_eq!(diff.matches("@@ ").count(), 2, "expected 2 compact hunks, got:\n{}", diff);
+    assert!(diff.contains("@@ -8,5 +8,5 @@"), "got:\n{}", diff);
+    assert!(diff.contains("@@ -798,5 +798,5 @@"), "got:\n{}", diff);
+    assert!(!diff.contains("-let v_0400"), "unchanged middle lines must not be marked deleted:\n{}", diff);
+
+    let summary = format_edit_compact_summary("big.rs", &json!({ "changed": true, "diff": diff }));
+    assert_eq!(summary, "OK big.rs (+2 -2 @ L10,L800)\n");
+}

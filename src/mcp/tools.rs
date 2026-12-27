@@ -389,7 +389,7 @@ impl McpToolRuntime {
         let root_str = self.workspace_root.display().to_string();
         let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use lsh_batch for 2+ steps; prefer action='map' for symbol/function line ranges). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
+            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use parallel lsh_explore calls for multi-file cat/large reads so each gets an independent budget; use lsh_batch for 2+ small read/check steps; prefer action='map' for symbol/function line ranges). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
             root_str, CMD_CTX.summary
         );
         let batch_ops = if executable {
@@ -403,12 +403,15 @@ impl McpToolRuntime {
             self.default_max_chars.to_string()
         };
         let budget_note = if self.max_total_chars > 0 {
-            format!("{} per-step / {} total budget", step_budget_label, self.max_total_chars)
+            format!(
+                "{} per-step / {} shared total budget — for reading multiple large file slices, prefer parallel lsh_explore calls",
+                step_budget_label, self.max_total_chars
+            )
         } else {
             format!("{} per-step budget", step_budget_label)
         };
         let batch_desc = format!(
-            "Preferred for 2+ read/check steps: {} ({}; {}; MCP root: {}; pass 'cwd' for subprojects).",
+            "Preferred for 2+ small read/check steps or serial shell steps: {} ({}; {}; MCP root: {}; pass 'cwd' for subprojects).",
             CMD_BATCH.summary, batch_ops, budget_note, root_str
         );
         let mut tools = vec![

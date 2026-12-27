@@ -1139,56 +1139,130 @@ pub fn edit_file_lines(
     })
 }
 
-/// Fast native unified diff (`-U<ctx>`) with common-prefix/suffix trimming + LCS edit script.
-pub fn unified_line_diff(old: &str, new: &str, ctx: usize) -> String {
-    if old == new { return String::new(); }
-    let (old_l, new_l): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
-    let mut pre = 0;
-    while pre < old_l.len() && pre < new_l.len() && old_l[pre] == new_l[pre] { pre += 1; }
-    let mut suf = 0;
-    while suf < old_l.len() - pre && suf < new_l.len() - pre && old_l[old_l.len() - 1 - suf] == new_l[new_l.len() - 1 - suf] { suf += 1; }
-    let (a, b) = (&old_l[pre..old_l.len() - suf], &new_l[pre..new_l.len() - suf]);
+#[derive(Clone, Copy)]
+enum DiffOp { Eq(usize, usize), Del(usize), Add(usize) }
 
-    #[derive(Clone, Copy)] enum Op { Eq(usize, usize), Del(usize), Add(usize) }
-    let mut ops: Vec<Op> = (0..pre).map(|i| Op::Eq(i, i)).collect();
-    if a.len() * b.len() <= 250_000 {
-        let (m, n, w) = (a.len(), b.len(), b.len() + 1);
+fn diff_segment<'a>(a: &[&'a str], b: &[&'a str], a_off: usize, b_off: usize, ops: &mut Vec<DiffOp>) {
+    let mut pre = 0;
+    while pre < a.len() && pre < b.len() && a[pre] == b[pre] {
+        ops.push(DiffOp::Eq(a_off + pre, b_off + pre));
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < a.len() - pre && suf < b.len() - pre && a[a.len() - 1 - suf] == b[b.len() - 1 - suf] {
+        suf += 1;
+    }
+    let (am, bm) = (&a[pre..a.len() - suf], &b[pre..b.len() - suf]);
+    let (am_off, bm_off) = (a_off + pre, b_off + pre);
+
+    if am.is_empty() {
+        ops.extend((0..bm.len()).map(|j| DiffOp::Add(bm_off + j)));
+    } else if bm.is_empty() {
+        ops.extend((0..am.len()).map(|i| DiffOp::Del(am_off + i)));
+    } else if am.len().saturating_mul(bm.len()) <= 250_000 {
+        let (m, n, w) = (am.len(), bm.len(), bm.len() + 1);
         let mut dp = vec![0u32; (m + 1) * w];
         for i in (0..m).rev() {
             for j in (0..n).rev() {
-                dp[i * w + j] = if a[i] == b[j] { dp[(i + 1) * w + j + 1] + 1 } else { dp[(i + 1) * w + j].max(dp[i * w + j + 1]) };
+                dp[i * w + j] = if am[i] == bm[j] {
+                    dp[(i + 1) * w + j + 1] + 1
+                } else {
+                    dp[(i + 1) * w + j].max(dp[i * w + j + 1])
+                };
             }
         }
         let (mut i, mut j) = (0, 0);
         while i < m && j < n {
-            if a[i] == b[j] { ops.push(Op::Eq(pre + i, pre + j)); i += 1; j += 1; }
-            else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] { ops.push(Op::Del(pre + i)); i += 1; }
-            else { ops.push(Op::Add(pre + j)); j += 1; }
+            if am[i] == bm[j] {
+                ops.push(DiffOp::Eq(am_off + i, bm_off + j));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * w + j] >= dp[i * w + j + 1] {
+                ops.push(DiffOp::Del(am_off + i));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Add(bm_off + j));
+                j += 1;
+            }
         }
-        ops.extend((i..m).map(|k| Op::Del(pre + k)));
-        ops.extend((j..n).map(|k| Op::Add(pre + k)));
+        ops.extend((i..m).map(|k| DiffOp::Del(am_off + k)));
+        ops.extend((j..n).map(|k| DiffOp::Add(bm_off + k)));
     } else {
-        ops.extend((0..a.len()).map(|i| Op::Del(pre + i)));
-        ops.extend((0..b.len()).map(|j| Op::Add(pre + j)));
+        // Patience unique-line anchor splitting + LIS (O(N log N)) before recursing into small gaps.
+        let mut a_pos: std::collections::HashMap<&str, Option<usize>> = std::collections::HashMap::with_capacity(am.len());
+        for (i, &line) in am.iter().enumerate() {
+            a_pos.entry(line).and_modify(|v| *v = None).or_insert(Some(i));
+        }
+        let mut b_pos: std::collections::HashMap<&str, Option<usize>> = std::collections::HashMap::with_capacity(bm.len());
+        for (j, &line) in bm.iter().enumerate() {
+            b_pos.entry(line).and_modify(|v| *v = None).or_insert(Some(j));
+        }
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for (i, &line) in am.iter().enumerate() {
+            if let Some(Some(_)) = a_pos.get(line) {
+                if let Some(Some(j)) = b_pos.get(line) {
+                    pairs.push((i, *j));
+                }
+            }
+        }
+        if pairs.is_empty() {
+            ops.extend((0..am.len()).map(|i| DiffOp::Del(am_off + i)));
+            ops.extend((0..bm.len()).map(|j| DiffOp::Add(bm_off + j)));
+        } else {
+            let mut tails: Vec<usize> = Vec::new();
+            let mut prev: Vec<Option<usize>> = vec![None; pairs.len()];
+            for (idx, &(_, bj)) in pairs.iter().enumerate() {
+                let pos = tails.partition_point(|&ti| pairs[ti].1 < bj);
+                if pos > 0 { prev[idx] = Some(tails[pos - 1]); }
+                if pos == tails.len() { tails.push(idx); } else { tails[pos] = idx; }
+            }
+            let mut anchors: Vec<(usize, usize)> = Vec::with_capacity(tails.len());
+            let mut cur = tails.last().copied();
+            while let Some(idx) = cur {
+                anchors.push(pairs[idx]);
+                cur = prev[idx];
+            }
+            anchors.reverse();
+
+            let (mut ai, mut bj) = (0usize, 0usize);
+            for (next_a, next_b) in anchors {
+                diff_segment(&am[ai..next_a], &bm[bj..next_b], am_off + ai, bm_off + bj, ops);
+                ops.push(DiffOp::Eq(am_off + next_a, bm_off + next_b));
+                ai = next_a + 1;
+                bj = next_b + 1;
+            }
+            diff_segment(&am[ai..], &bm[bj..], am_off + ai, bm_off + bj, ops);
+        }
     }
-    ops.extend((0..suf).map(|k| Op::Eq(old_l.len() - suf + k, new_l.len() - suf + k)));
+
+    for k in 0..suf {
+        ops.push(DiffOp::Eq(a_off + a.len() - suf + k, b_off + b.len() - suf + k));
+    }
+}
+
+/// Fast native unified diff (`-U<ctx>`) with prefix/suffix trimming, Patience unique-line anchoring, and LCS edit script.
+pub fn unified_line_diff(old: &str, new: &str, ctx: usize) -> String {
+    if old == new { return String::new(); }
+    let (old_l, new_l): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let mut ops: Vec<DiffOp> = Vec::with_capacity(old_l.len().max(new_l.len()) + 16);
+    diff_segment(&old_l, &new_l, 0, 0, &mut ops);
 
     let mut hunks: Vec<(usize, usize)> = Vec::new();
     for (idx, o) in ops.iter().enumerate() {
-        if matches!(o, Op::Eq(_, _)) { continue; }
+        if matches!(o, DiffOp::Eq(_, _)) { continue; }
         let (lo, hi) = (idx.saturating_sub(ctx), (idx + ctx + 1).min(ops.len()));
         if let Some(last) = hunks.last_mut().filter(|l| lo <= l.1) { last.1 = last.1.max(hi); } else { hunks.push((lo, hi)); }
     }
     let mut out = String::new();
     for (lo, hi) in hunks {
         let slice = &ops[lo..hi];
-        let old_cnt = slice.iter().filter(|o| matches!(o, Op::Eq(_, _) | Op::Del(_))).count();
-        let new_cnt = slice.iter().filter(|o| matches!(o, Op::Eq(_, _) | Op::Add(_))).count();
-        let old_start = slice.iter().find_map(|o| match o { Op::Eq(i, _) | Op::Del(i) => Some(*i + 1), _ => None }).unwrap_or(1);
-        let new_start = slice.iter().find_map(|o| match o { Op::Eq(_, j) | Op::Add(j) => Some(*j + 1), _ => None }).unwrap_or(1);
+        let old_cnt = slice.iter().filter(|o| matches!(o, DiffOp::Eq(_, _) | DiffOp::Del(_))).count();
+        let new_cnt = slice.iter().filter(|o| matches!(o, DiffOp::Eq(_, _) | DiffOp::Add(_))).count();
+        let old_start = slice.iter().find_map(|o| match o { DiffOp::Eq(i, _) | DiffOp::Del(i) => Some(*i + 1), _ => None }).unwrap_or(1);
+        let new_start = slice.iter().find_map(|o| match o { DiffOp::Eq(_, j) | DiffOp::Add(j) => Some(*j + 1), _ => None }).unwrap_or(1);
         out.push_str(&format!("@@ -{},{} +{},{} @@\n", old_start, old_cnt, new_start, new_cnt));
         for &o in slice {
-            let (sig, line) = match o { Op::Eq(i, _) => (' ', old_l[i]), Op::Del(i) => ('-', old_l[i]), Op::Add(j) => ('+', new_l[j]) };
+            let (sig, line) = match o { DiffOp::Eq(i, _) => (' ', old_l[i]), DiffOp::Del(i) => ('-', old_l[i]), DiffOp::Add(j) => ('+', new_l[j]) };
             out.push(sig); out.push_str(line); out.push('\n');
         }
     }

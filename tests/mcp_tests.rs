@@ -1694,3 +1694,72 @@ fn test_mcp_grep_multi_path_zero_match_and_edit_smart_anchor() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
+    let dir = temp_dir("mcp_batch_multi_tip");
+    let big_a: String = (1..=60).map(|i| format!("file_a_row_{:03}_0123456789abcdef\n", i)).collect();
+    let big_b: String = (1..=60).map(|i| format!("file_b_row_{:03}_0123456789abcdef\n", i)).collect();
+    fs::write(dir.join("a.txt"), &big_a).unwrap();
+    fs::write(dir.join("b.txt"), &big_b).unwrap();
+    fs::write(dir.join("tiny.txt"), "ok\n").unwrap();
+
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
+    )
+    .with_budgets(16384, 1400);
+
+    // 1. tools/list descriptions guide parallel lsh_explore for large multi-file reads
+    let tools = runtime.list_tools(None);
+    let list = tools["tools"].as_array().unwrap();
+    let exp_desc = list.iter().find(|t| t["name"] == "lsh_explore").unwrap()["description"].as_str().unwrap();
+    let bat_desc = list.iter().find(|t| t["name"] == "lsh_batch").unwrap()["description"].as_str().unwrap();
+    assert!(exp_desc.contains("parallel lsh_explore"), "explore desc: {}", exp_desc);
+    assert!(bat_desc.contains("parallel lsh_explore"), "batch desc: {}", bat_desc);
+
+    // 2. Two large steps both truncated -> emits shared batch budget tip and stays <= 1400
+    let multi = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 401, "method": "tools/call",
+            "params": {
+                "name": "lsh_batch",
+                "arguments": { "steps": ["@cat a.txt", "@cat b.txt"] }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(multi["result"]["isError"], json!(false));
+    let multi_txt = multi["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(multi_txt.chars().count() <= 1400, "got {} chars:\n{}", multi_txt.chars().count(), multi_txt);
+    assert!(
+        multi_txt.contains("[tip: multiple steps hit shared batch budget; use parallel lsh_explore calls for large multi-file reads]"),
+        "expected multi-step truncation tip:\n{}",
+        multi_txt
+    );
+
+    // 3. Only 1 step truncated -> does NOT emit multi-step tip
+    let single = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 402, "method": "tools/call",
+            "params": {
+                "name": "lsh_batch",
+                "arguments": { "steps": ["@cat tiny.txt", "@cat a.txt"] }
+            }
+        }),
+        None, "stdio", None, None,
+    )
+    .unwrap();
+    assert_eq!(single["result"]["isError"], json!(false));
+    let single_txt = single["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!single_txt.contains("multiple steps hit shared batch budget"), "unexpected tip:\n{}", single_txt);
+
+    let _ = fs::remove_dir_all(&dir);
+}
