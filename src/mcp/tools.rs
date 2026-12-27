@@ -242,11 +242,7 @@ impl McpToolRuntime {
         };
         opts.mcp_mode = true;
         opts.env.insert("HUSH_IN_MCP".into(), "1".into());
-        opts.history_dir = if !self.history_dir.is_empty() {
-            self.history_dir.clone()
-        } else {
-            self.workspace_root.join(".hush").join("history").display().to_string()
-        };
+        opts.history_dir = self.history_dir.clone();
         let base = self.effective_session_cwd(session_id);
         let eff = match cwd_opt.map(str::trim).filter(|s| !s.is_empty()) {
             Some(c) => {
