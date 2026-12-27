@@ -1,14 +1,14 @@
 use crate::args::{
     find_command, format_command_help, format_global_help, format_mcp_help, CMD_CAT, CMD_CD,
-    CMD_CTX, CMD_FIND, CMD_GREP, CMD_HEAD, CMD_LS, CMD_MAP, CMD_STATS, CMD_TAIL, CMD_TOUCH,
-    CMD_TREE,
+    CMD_CTX, CMD_FIND, CMD_GREP, CMD_HEAD, CMD_LS, CMD_MAP, CMD_STAT, CMD_STATS, CMD_TAIL,
+    CMD_TOUCH, CMD_TREE,
 };
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
 use crate::feedback::record_feedback;
 use crate::fs_ops::{
     copy_path, delete_path, find_files, grep_search, list_dir, merge_split_path_slices,
-    mkdir_path, move_path, read_file_lines, read_text_file_bounded, stat_path, sysinfo,
+    mkdir_path, move_path, read_file_lines, read_text_file_bounded, stat_path_opts, sysinfo,
     tree_dir_opts, which_cmd, which_cmds, GrepOptions, DEFAULT_WALK_DEPTH,
 };
 use crate::history::run_history_command;
@@ -807,8 +807,9 @@ fn try_run_posix_builtin(
             Ok(find_files(&bctx, &path, &pattern, &fuzzy, &kind, p.num_or("-d", 0)?, p.num_or("-n", 200)?)?.0)
         })(),
         "stat" => (|| {
-            let target = args.first().ok_or_else(|| ApiError::usage("stat requires a path"))?;
-            Ok(stat_path(&bctx, target)?.0)
+            let p = CMD_STAT.parse(args)?;
+            let target = p.pos().first().ok_or_else(|| ApiError::usage("stat requires <path>"))?;
+            Ok(stat_path_opts(&bctx, target, p.has("--sha256"))?.0)
         })(),
         "which" => (|| {
             if args.is_empty() { return Err(ApiError::usage("which requires at least one command name")); }

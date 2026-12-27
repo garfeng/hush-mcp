@@ -1,6 +1,6 @@
 use crate::args::{
     self, parse_bool_inline, CMD_CAT, CMD_CP, CMD_CTX, CMD_EDIT, CMD_FILTER, CMD_FIND,
-    CMD_GREP, CMD_HEAD, CMD_INIT, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_RM, CMD_STATS,
+    CMD_GREP, CMD_HEAD, CMD_INIT, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_RM, CMD_STAT, CMD_STATS,
     CMD_TAIL, CMD_TREE, CMD_WRITE, GLOBAL_FLAGS,
 };
 use crate::ctx::build_workspace_ctx;
@@ -10,7 +10,7 @@ use crate::feedback::record_feedback;
 use crate::fs_ops::{
     copy_path, delete_path, edit_file_lines, edit_file_replace, find_files, format_write_summary, grep_search, list_dir,
     merge_split_path_slices, mkdir_path, move_path, normalize_write_eol, read_file_lines,
-    read_text_file_bounded, stat_path, sysinfo, tree_dir_opts, which_cmds, write_file_atomic,
+    read_text_file_bounded, stat_path_opts, sysinfo, tree_dir_opts, which_cmds, write_file_atomic,
     GrepOptions, DEFAULT_WALK_DEPTH,
 };
 use crate::history::run_history_command;
@@ -168,7 +168,11 @@ fn dispatch_cmd(ctx: &ExecContext, cmd: &str, sub: &[String], rest: &[String]) -
         "cat" => cmd_cat(ctx, sub),
         "head" => cmd_head_tail(ctx, sub, true),
         "tail" => cmd_head_tail(ctx, sub, false),
-        "stat" => { let p = sub.first().ok_or_else(|| ApiError::usage("usage: hush stat <path>"))?; builtin("stat", stat_path(ctx, p)?) }
+        "stat" => {
+            let p = CMD_STAT.parse(sub)?;
+            let target = p.pos().first().ok_or_else(|| ApiError::usage("usage: hush stat [--sha256] <path>"))?;
+            builtin("stat", stat_path_opts(ctx, target, p.has("--sha256"))?)
+        }
         "which" => { if sub.is_empty() { return Err(ApiError::usage("usage: hush which <cmd> [cmd...]")); } builtin("which", which_cmds(sub)) }
         "write" => cmd_write(ctx, sub),
         "edit" => cmd_edit(ctx, sub),
@@ -474,7 +478,7 @@ fn cmd_edit(ctx: &ExecContext, args: &[String]) -> Result<i32, ApiError> {
         if p.has("--stat") {
             let add = diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++")).count();
             let del = diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).count();
-            println!("{}: +{} -{} lines (sha256={})", pos[0], add, del, val["sha256"].as_str().unwrap_or(""));
+            println!("{}: +{} -{} lines", pos[0], add, del);
         } else if !diff.is_empty() { print!("{}", diff); } else { println!("no changes"); }
     }
     Ok(0)

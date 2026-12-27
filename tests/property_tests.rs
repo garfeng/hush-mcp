@@ -414,7 +414,7 @@ fn prop_history_stats_shell_and_native_filters() {
 
     for _ in 0..100 {
         let id = new_random_history_id();
-        assert_eq!(id.len(), 22);
+        assert_eq!(id.len(), 6);
         assert!(is_valid_history_id(&id));
     }
     let (_saved_id, saved_path) = save_history_full(&hdir, "p\r100%\r\x1b[32mok\x1b[0m\n", "echo hi", "req-1").unwrap();

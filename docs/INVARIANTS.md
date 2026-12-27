@@ -123,7 +123,7 @@ This document catalogs every implicit safety, security, algebraic, and liveness 
 
 ### `I-HIST-1`: History Line-Number Alignment & Non-Destructive Cleanup
 - **Formal statement**:
-  1. Every generated `history_id` is 22 base62 chars satisfying `is_valid_history_id(id)`.
+  1. Every generated `history_id` is 6 lowercase base36 chars satisfying `is_valid_history_id(id)`.
   2. `save_history_full` applies `normalize_cr_overwrites(strip_ansi(content))` so offline line numbers match `denoise.rs` inline chunk headers 1-to-1.
   3. `cleanup_old_history_now` deletes ONLY files matching `<valid_history_id>.(log|meta.json)` and NEVER touches unrelated files in the directory.
 - **Pre-fix counterexample**: `cleanup_old_history_now` previously deleted any file in `--history-dir` when exceeding count/byte quotas; `save_history_full` stripped ANSI without normalizing `\r` overwrites.

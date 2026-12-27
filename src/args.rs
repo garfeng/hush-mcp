@@ -374,7 +374,9 @@ cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers
 
 cmd!(CMD_HEAD, "head", "Read", "Show the first N lines of file(s)", "hush head [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush head -n 40 Cargo.toml", "hush head -40 a.rs b.rs"]);
 cmd!(CMD_TAIL, "tail", "Read", "Show the last N lines of file(s)", "hush tail [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush tail -n 50 app.log", "hush tail -40 a.rs b.rs"]);
-cmd!(CMD_STAT, "stat", "Read", "Show file/directory metadata (type, size, mtime, sha256)", "hush stat <path>", flags: &[], examples: &["hush stat Cargo.toml"]);
+cmd!(CMD_STAT, "stat", "Read", "Show file/directory metadata (type, size, mtime)", "hush stat [--sha256] <path>",
+    flags: &[sw!(&["--sha256"], "Compute and print file SHA-256 hash")],
+    examples: &["hush stat Cargo.toml", "hush stat --sha256 Cargo.toml"]);
 cmd!(CMD_WHICH, "which", "Read", "Locate executable(s) on PATH", "hush which <cmd> [cmd...]", flags: &[], examples: &["hush which git cargo pwsh"]);
 cmd!(CMD_SYSINFO, "sysinfo", "Read", "Show host OS, arch, shell, cwd, and hush version", "hush sysinfo", flags: &[], examples: &["hush sysinfo", "hush --json sysinfo"], unknown: UnknownFlagMode::Ignore);
 

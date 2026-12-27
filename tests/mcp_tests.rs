@@ -1453,7 +1453,7 @@ fn test_mcp_surface_mode_batch_edits_and_compact_summary() {
     assert_eq!(bad_batch["result"]["isError"], json!(true));
     let bad_txt = bad_batch["result"]["content"][0]["text"].as_str().unwrap();
     assert!(bad_txt.contains("edits[1]"), "expected edits[1] in error: {}", bad_txt);
-    assert!(bad_txt.contains("sha256:"), "expected current file sha256 on failure: {}", bad_txt);
+    assert!(!bad_txt.contains("sha256:"), "edit failure must not waste tokens on sha256: {}", bad_txt);
     assert_eq!(fs::read_to_string(dir.join("code.rs")).unwrap(), orig, "atomic rollback failed");
 
     // 3. hush_edit batch edits[] atomic success -> compact summary (no diff, no sha256)

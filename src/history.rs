@@ -11,12 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-pub const HISTORY_ID_LENGTH: usize = 22;
+pub const HISTORY_ID_LENGTH: usize = 6;
 pub const HISTORY_KEEP_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 pub const HISTORY_MAX_FILES: usize = 500;
 pub const HISTORY_MAX_TOTAL_BYTES: u64 = 100 * 1024 * 1024;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
-const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const BASE36: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryMeta {
@@ -25,13 +25,11 @@ pub struct HistoryMeta {
 }
 
 pub fn new_random_history_id() -> String {
-    let mut bytes = [0u8; 16];
+    let mut bytes = [0u8; 8];
     rand::thread_rng().fill_bytes(&mut bytes);
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let (mut val, mut chars) = (u128::from_be_bytes(bytes), [b'0'; HISTORY_ID_LENGTH]);
-    for i in (0..HISTORY_ID_LENGTH).rev() { chars[i] = BASE62[(val % 62) as usize]; val /= 62; }
-    String::from_utf8(chars.to_vec()).unwrap_or_else(|_| "0000000000000000000000".into())
+    let (mut val, mut chars) = (u64::from_be_bytes(bytes), [b'0'; HISTORY_ID_LENGTH]);
+    for i in (0..HISTORY_ID_LENGTH).rev() { chars[i] = BASE36[(val % 36) as usize]; val /= 36; }
+    String::from_utf8(chars.to_vec()).unwrap_or_else(|_| "000000".into())
 }
 
 pub fn is_valid_history_id(s: &str) -> bool {
@@ -53,7 +51,11 @@ pub fn save_history_full(dir: &Path, content: &str, command: &str, request_id: &
     cleanup_old_history(dir);
     let no_ansi = crate::denoise::strip_ansi_cow(content);
     let cleaned = crate::denoise::normalize_cr_overwrites_cow(&no_ansi);
-    let id = new_random_history_id();
+    let mut id = new_random_history_id();
+    for _ in 0..8 {
+        if !dir.join(format!("{}.log", id)).exists() { break; }
+        id = new_random_history_id();
+    }
     let log_path = dir.join(format!("{}.log", id));
     fs::write(&log_path, cleaned.as_bytes())?;
     let meta = HistoryMeta { id: id.clone(), created_at: Utc::now().to_rfc3339(), bytes: cleaned.len(), lines: cleaned.lines().count(), command: command.into(), request_id: request_id.into() };

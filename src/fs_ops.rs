@@ -1323,12 +1323,16 @@ pub fn unified_line_diff(old: &str, new: &str, ctx: usize) -> String {
 }
 
 pub fn stat_path(ctx: &ExecContext, raw_path: &str) -> Result<(String, Value), ApiError> {
+    stat_path_opts(ctx, raw_path, false)
+}
+
+pub fn stat_path_opts(ctx: &ExecContext, raw_path: &str, include_sha256: bool) -> Result<(String, Value), ApiError> {
     let path = ctx.resolve_path(raw_path)?;
     if !path.exists() { return Ok((format!("{}: not found\n", path.display()), json!({ "path": path.display().to_string(), "exists": false }))); }
     let meta = fs::metadata(&path)?;
     let (is_dir, size) = (meta.is_dir(), meta.len());
     let mtime = meta.modified().ok().map(|t| DateTime::<Utc>::from(t).to_rfc3339()).unwrap_or_default();
-    let sha = (!is_dir && size <= 16 * 1024 * 1024).then(|| fs::read(&path).ok().map(|b| sha256_hex(&b))).flatten();
+    let sha = (include_sha256 && !is_dir && size <= 16 * 1024 * 1024).then(|| fs::read(&path).ok().map(|b| sha256_hex(&b))).flatten();
     let typ = if is_dir { "dir" } else { "file" };
     let mut text = format!("path: {}\ntype: {}\nsize: {} ({})\nmodified: {}\n", path.display(), typ, size, format_size(size), mtime);
     if let Some(h) = &sha { text.push_str(&format!("sha256: {}\n", h)); }

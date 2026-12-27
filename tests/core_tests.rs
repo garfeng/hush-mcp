@@ -166,7 +166,7 @@ fn test_ctx_and_map_symbols() {
 fn test_history_id_policy_and_offline_views() {
     let dir = temp_dir("history");
     let id = new_random_history_id();
-    assert_eq!(id.len(), 22);
+    assert_eq!(id.len(), 6);
     assert!(is_valid_history_id(&id));
 
     let hist_dir = dir.join("hist");
@@ -175,7 +175,7 @@ fn test_history_id_policy_and_offline_views() {
         big.push_str(&format!("line {:03}: payload item alpha_{}\n", i, i));
     }
     let (saved_id, _) = save_history_full(&hist_dir, &big, "echo big", "").unwrap();
-    assert_eq!(saved_id.len(), 22);
+    assert_eq!(saved_id.len(), 6);
 
     let mut opts = GlobalOptions::default();
     opts.history_dir = hist_dir.display().to_string();
@@ -367,7 +367,7 @@ function filter(ctx) {
     assert!(gen_res.compressed);
     assert!(!gen_res.custom_rule_matched);
     assert_eq!(gen_res.filter_name, "default.js");
-    assert_eq!(gen_res.history_id.len(), 22);
+    assert_eq!(gen_res.history_id.len(), 6);
     assert!(gen_res.text.contains(&gen_res.history_id));
     assert!(gen_res.text.contains(".hush/filters/weirdtool-run.js"));
     let (full_back, _) = run_history_command(&h_opts, &["full".into(), gen_res.history_id]).unwrap();
@@ -388,7 +388,7 @@ function filter(ctx) {
     });
     assert!(cust_res.compressed);
     assert!(cust_res.custom_rule_matched);
-    assert_eq!(cust_res.history_id.len(), 22);
+    assert_eq!(cust_res.history_id.len(), 6);
     assert!(cust_res.text.contains(&cust_res.history_id));
     assert!(!cust_res.text.contains(".hush/filters/mytool-build.js"));
 
@@ -409,7 +409,7 @@ function filter(ctx) {
         record_stats: false,
     });
     assert!(trunc_res.truncated);
-    assert_eq!(trunc_res.history_id.len(), 22);
+    assert_eq!(trunc_res.history_id.len(), 6);
     assert!(trunc_res.text.contains("[truncated ->"));
 
     let mut full_opts = h_opts.clone();
@@ -1139,7 +1139,7 @@ fn test_init_print_only_non_destructive_and_write_content_file() {
     let hist_dir = dir.join("hist_ansi");
     let ansi_log = "\x1b[31;1mParserError:\x1b[0m\n\x1b[36;1mLine |\x1b[0m\n   4 | --bogus\n";
     let (hid, log_path) = hush::history::save_history_full(&hist_dir, ansi_log, "pwsh", "cli").unwrap();
-    assert_eq!(hid.len(), 22);
+    assert_eq!(hid.len(), 6);
     let saved = fs::read_to_string(&log_path).unwrap();
     assert!(!saved.contains('\x1b'), "history log must not contain ANSI escape codes");
     assert_eq!(saved, "ParserError:\nLine |\n   4 | --bogus\n");
