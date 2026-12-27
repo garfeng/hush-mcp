@@ -389,7 +389,7 @@ impl McpToolRuntime {
         let root_str = self.workspace_root.display().to_string();
         let cwd_desc = format!("Working directory (absolute or relative to MCP root {})", root_str);
         let explore_desc = format!(
-            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use parallel lsh_explore calls for multi-file cat/large reads so each gets an independent budget; use lsh_batch for 2+ small read/check steps; prefer action='map' for symbol/function line ranges). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
+            "Single-step read-only explorer (MCP root: {}; pass 'cwd' for subprojects; use parallel lsh_explore calls for multi-file cat/large reads so each gets an independent budget; use lsh_batch for 2+ small read/check steps; prefer action='map' for symbol/function line ranges; use kind='def'|'ref'|'fn'|'class'|'ns' in grep to filter definitions vs references). Default 'ctx': {}; also grep, find, cat, head, tail, ls, tree, map, stat.",
             root_str, CMD_CTX.summary
         );
         let batch_ops = if executable {
@@ -414,6 +414,11 @@ impl McpToolRuntime {
             "Preferred for 2+ small read/check steps or serial shell steps: {} ({}; {}; MCP root: {}; pass 'cwd' for subprojects).",
             CMD_BATCH.summary, batch_ops, budget_note, root_str
         );
+        let kind_desc = format!(
+            "{}; {}",
+            pf(CMD_FIND.flags, "--type", Some("find"))["description"].as_str().unwrap_or(""),
+            pf(CMD_GREP.flags, "--kind", Some("grep"))["description"].as_str().unwrap_or("")
+        );
         let mut tools = vec![
             tool_def("lsh_explore", &explore_desc, json!({
                 "action": { "type": "string", "enum": ["ctx", "grep", "find", "cat", "head", "tail", "ls", "tree", "map", "stat"], "description": "Explore action (default 'ctx')" },
@@ -423,7 +428,7 @@ impl McpToolRuntime {
                 "pattern": { "type": "string", "description": "Search regex/literal (grep) or filename glob/substring (find)" },
                 "query": pf(CMD_FIND.flags, "--fuzzy", Some("find")),
                 "glob": pf(CMD_GREP.flags, "--glob", Some("grep")),
-                "kind": { "type": "string", "description": "Entry type filter: 'file'|'dir' [find]; or symbol kind filter: 'all'|'def'|'ref'|language kind/alias (default 'all') [grep]" },
+                "kind": { "type": "string", "description": &kind_desc },
                 "depth": pf(CMD_GREP.flags, "--depth", Some("ctx/tree/ls/find/grep")),
                 "limit": pf(CMD_GREP.flags, "--limit", Some("grep/find/tree/ls/ctx")),
                 "include_map": { "type": "boolean", "description": "Include code symbol skeleton map in ctx (default true)" },

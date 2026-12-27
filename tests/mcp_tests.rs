@@ -1718,9 +1718,13 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
     // 1. tools/list descriptions guide parallel lsh_explore for large multi-file reads
     let tools = runtime.list_tools(None);
     let list = tools["tools"].as_array().unwrap();
-    let exp_desc = list.iter().find(|t| t["name"] == "lsh_explore").unwrap()["description"].as_str().unwrap();
+    let exp_tool = list.iter().find(|t| t["name"] == "lsh_explore").unwrap();
+    let exp_desc = exp_tool["description"].as_str().unwrap();
+    let kind_desc = exp_tool["inputSchema"]["properties"]["kind"]["description"].as_str().unwrap();
     let bat_desc = list.iter().find(|t| t["name"] == "lsh_batch").unwrap()["description"].as_str().unwrap();
     assert!(exp_desc.contains("parallel lsh_explore"), "explore desc: {}", exp_desc);
+    assert!(exp_desc.contains("kind='def'|'ref'"), "explore desc missing grep kind guidance: {}", exp_desc);
+    assert!(kind_desc.contains("fn, struct, class, ns"), "kind desc should inherit args.rs examples: {}", kind_desc);
     assert!(bat_desc.contains("parallel lsh_explore"), "batch desc: {}", bat_desc);
 
     // 2. Two large steps both truncated -> emits shared batch budget tip and stays <= 1400

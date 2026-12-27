@@ -352,7 +352,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
         sw!(&["-l", "--files-with-matches"], "Print matching file paths only"), sw!(&["-c", "--count"], "Print match count per matching file"),
         sw!(&["-n", "--line-number"], "Include line numbers (always enabled)").surface(SurfaceMode::Shell),
         vl!(&["-g", "--glob"], "<PAT>", None, "Filter files by glob (e.g. \"*.rs\")"),
-        vl!(&["--kind"], "<KIND>", Some("all"), "Symbol kind filter: all|def|ref or language kind/alias"),
+        vl!(&["--kind"], "<KIND>", Some("all"), "Symbol kind filter: all|def|ref or language kind/alias (e.g. fn, struct, class, ns, method; omit -C to enable)"),
         vl!(&["-C", "--context"], "<N>", Some("1"), "Context lines before & after match"),
         vl!(&["-A", "--after-context"], "<N>", Some("0"), "Context lines after match"),
         vl!(&["-B", "--before-context"], "<N>", Some("0"), "Context lines before match"),
