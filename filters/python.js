@@ -32,8 +32,8 @@ function filter(ctx) {
     return { text: r.text, summary: "python tests OK", truncated: Boolean(r.truncated) };
   }
 
-  const g = hush.grep(entries, /^(?:_{3,}|={3,}\s*(?:FAILURES|ERRORS)|E\s{2,}|FAILED\s+|ERROR\s+|Traceback|File\s+"|\w*Error:|\w*Exception:)/);
-  const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 60);
+  const g = hush.grep(entries, /^(?:_{3,}|={3,}\s*(?:FAILURES|ERRORS)|E\s{2,}|FAIL(?:ED)?[:\s]|ERROR[:\s]|Traceback|\s*File\s+"|\w*Error:|\w*Exception:)/, { after: 1 });
+  const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 80);
   const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `python tests failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

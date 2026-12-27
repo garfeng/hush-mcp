@@ -2952,5 +2952,62 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
         .collect();
     assert_eq!(hush::args::CMD_EDIT.parse(&dup_alias).unwrap_err().code, "USAGE_ERROR");
 
+    // python.js preserves unittest FAIL: header and indented File "..." line
+    let py_raw = "======================================================================\nFAIL: test_cap (test_checkout.TestSuite)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"python/test_checkout.py\", line 42, in test_cap\n    self.assertEqual(compute_discount(5000, c), 500)\nAssertionError: 1000 != 500\n";
+    let py_in = JsFilterInput {
+        cmd: "python -m unittest discover -s python -v".into(),
+        stdout: py_raw.into(),
+        stderr: String::new(),
+        combined: py_raw.into(),
+        lines: py_raw.lines().map(str::to_string).collect(),
+        cwd: dir.display().to_string(),
+        exit_code: 1,
+        duration_ms: 20,
+        builtin: false,
+        max_chars: 9216,
+    };
+    let py_out = run_js_filters(&py_in, &dir).unwrap();
+    assert_eq!(py_out.filter_name, "python.js");
+    assert!(py_out.text.contains("FAIL: test_cap"), "missing FAIL header:\n{}", py_out.text);
+    assert!(py_out.text.contains("File \"python/test_checkout.py\""), "missing File line:\n{}", py_out.text);
+
+    // node.js matches `node --test` and strips node:internal stack frames
+    let node_raw = "✔ ok test (1ms)\n✖ bad test (1ms)\n  AssertionError [ERR_ASSERTION]: 41 !== 3\n      at TestContext.<anonymous> (app.test.js:19:10)\n      at Test.run (node:internal/test_runner/test:1402:25)\n      at async startSubtest (node:internal/test_runner/harness:387:3)\n";
+    let node_in = JsFilterInput {
+        cmd: "node --test node/test/app.test.js".into(),
+        stdout: node_raw.into(),
+        stderr: String::new(),
+        combined: node_raw.into(),
+        lines: node_raw.lines().map(str::to_string).collect(),
+        cwd: dir.display().to_string(),
+        exit_code: 1,
+        duration_ms: 20,
+        builtin: false,
+        max_chars: 9216,
+    };
+    let node_out = run_js_filters(&node_in, &dir).unwrap();
+    assert_eq!(node_out.filter_name, "node.js");
+    assert!(node_out.text.contains("bad test"), "missing failing test:\n{}", node_out.text);
+    assert!(!node_out.text.contains("node:internal/"), "should strip node:internal stack:\n{}", node_out.text);
+
+    // dotnet.js matches `dotnet run` and aggregates CS0219 warnings
+    let dn_raw = "Reconciler.cs(10,13): warning CS0219: unused1\nReconciler.cs(11,13): warning CS0219: unused2\nFAIL: overdraft -> Expected InvalidOperationException\nTotal: 4, Passed: 2, Failed: 2\n";
+    let dn_in = JsFilterInput {
+        cmd: "dotnet run --project csharp/LedgerBench.csproj".into(),
+        stdout: dn_raw.into(),
+        stderr: String::new(),
+        combined: dn_raw.into(),
+        lines: dn_raw.lines().map(str::to_string).collect(),
+        cwd: dir.display().to_string(),
+        exit_code: 1,
+        duration_ms: 20,
+        builtin: false,
+        max_chars: 9216,
+    };
+    let dn_out = run_js_filters(&dn_in, &dir).unwrap();
+    assert_eq!(dn_out.filter_name, "dotnet.js");
+    assert!(dn_out.text.contains("warning CS0219 x 2"), "missing aggregated warning:\n{}", dn_out.text);
+    assert!(dn_out.text.contains("FAIL: overdraft"), "missing FAIL line:\n{}", dn_out.text);
+
     let _ = fs::remove_dir_all(&dir);
 }

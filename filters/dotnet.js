@@ -5,10 +5,10 @@ function match(ctx) {
       if (c.program === "msbuild") return true;
       if (c.program !== "dotnet") return false;
       const sub = (c.args || []).find((a) => !a.startsWith("-"));
-      return /^(?:build|test|publish|restore)$/i.test(sub || "");
+      return /^(?:build|test|publish|restore|run)$/i.test(sub || "");
     });
   }
-  return /(?:^|[\s/\\])(dotnet(?:\.exe)?\s+(build|test|publish|restore)|msbuild(?:\.exe)?)(?:\s|$)/i.test(ctx.cmd);
+  return /(?:^|[\s/\\])(dotnet(?:\.exe)?\s+(build|test|publish|restore|run)|msbuild(?:\.exe)?)(?:\s|$)/i.test(ctx.cmd);
 }
 
 function filter(ctx) {
@@ -53,7 +53,7 @@ function filter(ctx) {
   }
 
   // Exit != 0: keep MSBuild errors, test failures, summary, and exception context (English & Chinese)
-  const g = hush.grep(out, /(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|失败)\s+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:/i, { before: 1, after: 2 });
+  const g = hush.grep(out, /(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|FAIL|失败)[:\s]|^\s*Total:\s*\d+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:/i, { before: 1, after: 2 });
   const finalEntries = g.count === 0 ? out.slice(-20) : g.matches.slice(0, 50);
   for (const [code, cnt] of warnCounts.entries()) {
     finalEntries.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
