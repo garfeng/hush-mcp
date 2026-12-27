@@ -1782,3 +1782,76 @@ fn test_mcp_batch_multi_step_truncation_tip_and_tool_guidance() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
+    let dir = temp_dir("mcp_debug_mode");
+    fs::write(dir.join("code.rs"), "pub fn target_fn() -> i32 { 1 }\n").unwrap();
+    let big: String = (1..=80).map(|i| format!("row_{:03}_0123456789abcdef0123456789\n", i)).collect();
+    fs::write(dir.join("big.txt"), &big).unwrap();
+
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
+    )
+    .with_budgets(16384, 800)
+    .with_debug(true);
+
+    // 1. initialize instructions & status report debug mode
+    let info = runtime.server_info();
+    assert!(info["instructions"].as_str().unwrap().contains("[LSH-DEBUG MODE]"));
+    let st = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "lsh_meta", "arguments": { "action": "status" } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert!(st["result"]["content"][0]["text"].as_str().unwrap().contains("debug: true"));
+
+    // 2. Error response emits mandatory [LSH-DEBUG: ERROR] instead of soft tip
+    let err = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 502, "method": "tools/call",
+            "params": { "name": "lsh_edit", "arguments": { "path": "code.rs", "old_text": "missing", "new_text": "x" } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    assert_eq!(err["result"]["isError"], json!(true));
+    let err_txt = err["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(err_txt.contains("[LSH-DEBUG: ERROR]"), "got:\n{}", err_txt);
+
+    // 3. lsh_grep emits [LSH-DEBUG: GREP]
+    let gr = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 503, "method": "tools/call",
+            "params": { "name": "lsh_grep", "arguments": { "pattern": "target_fn" } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    let gr_txt = gr["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(gr_txt.contains("[LSH-DEBUG: GREP]"), "got:\n{}", gr_txt);
+
+    // 4. lsh_batch budget truncation emits [LSH-DEBUG: TRUNCATED]
+    let bt = handle_jsonrpc_request(
+        &runtime,
+        &json!({
+            "jsonrpc": "2.0", "id": 504, "method": "tools/call",
+            "params": { "name": "lsh_batch", "arguments": { "steps": ["@cat big.txt"] } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    let bt_txt = bt["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(bt_txt.contains("[LSH-DEBUG: TRUNCATED]"), "got:\n{}", bt_txt);
+
+    // 5. CLI --debug flag parses into McpServerConfig
+    let ctx = lsh::types::ExecContext::new(lsh::types::GlobalOptions::default());
+    let cfg = lsh::mcp::parse_mcp_args(&ctx, &["--debug".into()]).unwrap();
+    assert!(cfg.debug);
+
+    let _ = fs::remove_dir_all(&dir);
+}

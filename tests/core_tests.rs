@@ -1974,10 +1974,12 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     assert!(fail_t.contains("[exit_code=2]"), "got: {}", fail_t);
 
     // 7. MCP-mode footer hints use lsh_meta(...) instead of CLI `lsh history ...`
-    let mcp_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true);
+    let mcp_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, false);
     assert!(mcp_footer.contains("lsh_meta(action=\"history\""), "got: {}", mcp_footer);
     assert!(!mcp_footer.contains("lsh history"), "MCP footer must not suggest CLI lsh history: {}", mcp_footer);
-    let cli_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false);
+    let cli_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false, false);
+    let dbg_footer = lsh::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, true);
+    assert!(dbg_footer.contains("[LSH-DEBUG: FILTERED BY cargo.js + TRUNCATED]"), "got:\n{}", dbg_footer);
     assert!(cli_footer.contains("lsh history cat"), "got: {}", cli_footer);
 
     // 8. MCP context sets mcp_mode=true and LSH_IN_MCP=1; status header avoids CLI `@@ $ lsh `

@@ -53,6 +53,7 @@ pub struct McpToolRuntime {
     pub session_cwds: Arc<Mutex<HashMap<String, PathBuf>>>,
     pub jobs: Arc<JobManager>,
     pub readonly: bool,
+    pub debug: bool,
     pub exec_policy: Arc<McpExecPolicy>,
     pub history_dir: String,
     pub audit: Arc<McpAuditLogger>,
@@ -245,6 +246,7 @@ impl McpToolRuntime {
             session_cwds: Arc::new(Mutex::new(HashMap::new())),
             jobs: Arc::new(JobManager::new()),
             readonly,
+            debug: false,
             exec_policy,
             history_dir,
             audit,
@@ -256,6 +258,11 @@ impl McpToolRuntime {
     pub fn with_budgets(mut self, default_max_chars: usize, max_total_chars: usize) -> Self {
         self.default_max_chars = if default_max_chars > 0 { default_max_chars } else { CLIENT_INLINE_CHARS };
         self.max_total_chars = max_total_chars;
+        self
+    }
+
+    pub fn with_debug(mut self, debug: bool) -> Self {
+        self.debug = debug;
         self
     }
 
@@ -316,6 +323,7 @@ impl McpToolRuntime {
     ) -> ExecContext {
         let mut opts = GlobalOptions::default();
         opts.readonly = self.readonly || readonly_override;
+        opts.debug = self.debug;
         opts.full_output = full_output;
         opts.max_chars = if max_chars > 0 {
             max_chars
@@ -379,15 +387,21 @@ impl McpToolRuntime {
 
     pub fn server_info(&self) -> Value {
         let root_str = self.workspace_root.display().to_string();
+        let mut instructions = format!(
+            "MCP root: {}. Pass `cwd` on tool calls or call `lsh_meta(action=\"cd\", cwd=\"...\")` to set the session working directory.\n{}",
+            root_str,
+            crate::init::mcp_rules_from_agent_usage()
+        );
+        if self.debug {
+            instructions.push_str(
+                "\n[LSH-DEBUG MODE] Diagnostic mode is enabled. Whenever ANY lsh tool error, JS filter, budget truncation, grep miss/extra cat, or batch cutoff increases your turns, you MUST: (1) call lsh_meta(action=\"feedback\", message=\"<cause & fix>\"), (2) analyze a concrete lsh fix in your reasoning, and (3) include a dedicated LSH Debug Friction Report in your final reply to the user."
+            );
+        }
         json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": CLI_NAME, "version": CLI_VERSION },
-            "instructions": format!(
-                "MCP root: {}. Pass `cwd` on tool calls or call `lsh_meta(action=\"cd\", cwd=\"...\")` to set the session working directory.\n{}",
-                root_str,
-                crate::init::mcp_rules_from_agent_usage()
-            )
+            "instructions": instructions
         })
     }
 
@@ -591,6 +605,9 @@ impl McpToolRuntime {
             Ok((mut text, exit_code)) => {
                 if self.max_total_chars > 0 && !explicit_full && text.chars().count() > self.max_total_chars {
                     text = clamp_chars_head_tail(&text, self.max_total_chars);
+                    if self.debug && !text.contains("[LSH-DEBUG:") {
+                        text.push_str("\n[LSH-DEBUG: TRUNCATED] Output was truncated by max_total_chars budget. If this forced a follow-up history lookup, full=true, or extra turn, you MUST record it via lsh_meta(action=\"feedback\"), propose a fix, and report it to the user in your final reply.");
+                    }
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
                 let already_recorded = matches!(tool_name, "lsh_explore" | "lsh_grep" | "lsh_run" | "lsh_batch" | "lsh_edit");
@@ -609,7 +626,11 @@ impl McpToolRuntime {
                 } else {
                     format!("error [{}]: {}\n{}", e.code, e.message, extra)
                 };
-                err_text.push_str("\ntip: if this error is caused by lsh itself, record feedback via lsh_meta(action=\"feedback\", message=\"<note>\")");
+                if self.debug {
+                    err_text.push_str("\n[LSH-DEBUG: ERROR] Mandatory diagnostic: determine whether this error was caused by lsh (schema, parser, edit anchor, filter, sandbox, etc.). If caused by lsh, you MUST: (1) call lsh_meta(action=\"feedback\", message=\"<cause & fix>\"), (2) design a concrete fix in your reasoning, and (3) report it to the user in your final reply.");
+                } else {
+                    err_text.push_str("\ntip: if this error is caused by lsh itself, record feedback via lsh_meta(action=\"feedback\", message=\"<note>\")");
+                }
                 json!({ "content": [{ "type": "text", "text": err_text }], "isError": true })
             }
         }
@@ -731,7 +752,8 @@ impl McpToolRuntime {
         match action.as_str() {
             "" | "status" => {
                 let (t, _) = sysinfo(&ctx);
-                Ok((format!("@@ status @@\nlsh {} OK\nmcp_root: {}\n{}", CLI_VERSION, self.workspace_root.display(), t), Some(0)))
+                let dbg_line = if self.debug { "debug: true\n" } else { "" };
+                Ok((format!("@@ status @@\nlsh {} OK\n{}mcp_root: {}\n{}", CLI_VERSION, dbg_line, self.workspace_root.display(), t), Some(0)))
             }
             "cd" => {
                 let sid = session_id.unwrap_or("default");

@@ -90,10 +90,10 @@ pub fn execute_batch_with_budget(
         (results, all_ok)
     };
 
-    let emit_multi_tip = if max_total_chars > 0 && !ctx.opts.full_output && !results.is_empty() {
+    let (emit_multi_tip, emit_debug_trunc) = if max_total_chars > 0 && !ctx.opts.full_output && !results.is_empty() {
         apply_batch_total_budget(ctx, &mut results, total_steps, max_total_chars)
     } else {
-        false
+        (false, false)
     };
 
     let mut formatted = format_batch_results(&results, total_steps);
@@ -105,6 +105,12 @@ pub fn execute_batch_with_budget(
     }
     if max_total_chars > 0 && !ctx.opts.full_output && formatted.chars().count() > max_total_chars {
         formatted = clamp_chars_head_tail(&formatted, max_total_chars);
+    }
+    if emit_debug_trunc {
+        if !formatted.is_empty() && !formatted.ends_with('\n') {
+            formatted.push('\n');
+        }
+        formatted.push_str(DEBUG_BATCH_TRUNC_TIP);
     }
     let total_raw_bytes: usize = results.iter().map(|r| r.raw_bytes.max(r.output.len())).sum();
     let executed_steps = results.len();
@@ -190,8 +196,10 @@ fn batch_framing_overhead(results: &[BatchStepResult], total_steps: usize) -> us
 
 const MULTI_STEP_TRUNC_TIP: &str =
     "[tip: multiple steps hit shared batch budget; use parallel lsh_explore calls for large multi-file reads]\n";
+const DEBUG_BATCH_TRUNC_TIP: &str =
+    "[LSH-DEBUG: TRUNCATED] Batch step output was truncated by shared budget. If this forced a follow-up history lookup, full=true, or extra read turn, you MUST record it via lsh_meta(action=\"feedback\"), propose a budget/algorithm fix, and report it to the user in your final reply.\n";
 
-fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], total_steps: usize, max_total_chars: usize) -> bool {
+fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], total_steps: usize, max_total_chars: usize) -> (bool, bool) {
     let overhead = batch_framing_overhead(results, total_steps);
     let pool = max_total_chars.saturating_sub(overhead);
     let lengths: Vec<usize> = results.iter().map(|r| r.output.chars().count()).collect();
@@ -250,7 +258,7 @@ fn apply_batch_total_budget(ctx: &ExecContext, results: &mut [BatchStepResult], 
         }
         r.truncated = true;
     }
-    emit_multi_tip
+    (emit_multi_tip, ctx.opts.debug && trunc_cnt > 0)
 }
 
 fn build_step_opts(base: &GlobalOptions, s: &BatchStep) -> GlobalOptions {

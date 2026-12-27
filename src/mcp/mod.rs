@@ -39,6 +39,7 @@ pub struct McpServerConfig {
     pub handshake_ttl_secs: u64,
     pub root: PathBuf,
     pub readonly: bool,
+    pub debug: bool,
     pub exec_allow: Vec<String>,
     pub exec_deny: Vec<String>,
     pub allowed_origins: Vec<String>,
@@ -62,7 +63,7 @@ impl Default for McpServerConfig {
             handshake_ttl_secs: DEFAULT_HANDSHAKE_TTL_SECS,
             root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             default_cwd: None,
-            readonly: false, exec_allow: Vec::new(), exec_deny: Vec::new(),
+            readonly: false, debug: false, exec_allow: Vec::new(), exec_deny: Vec::new(),
             allowed_origins: Vec::new(), rate_limit_rpm: 120, max_concurrent: 16,
             store_path: None, history_dir: String::new(), no_repl: false,
             max_chars: CLIENT_INLINE_CHARS, max_total_chars: 0,
@@ -168,6 +169,7 @@ pub fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerCon
                 cfg.default_cwd = Some(PathBuf::from(v));
             }
             "--readonly" => { cfg.readonly = true; i += 1; }
+            "--debug" => { cfg.debug = true; i += 1; }
             "--max-chars" => { let v = next(&mut i, "--max-chars requires N")?; cfg.max_chars = parse_num_flag("--max-chars", &v)?; }
             "--max-total-chars" => { let v = next(&mut i, "--max-total-chars requires N")?; cfg.max_total_chars = parse_num_flag("--max-total-chars", &v)?; }
             "--exec-allow" => { let v = next(&mut i, "--exec-allow requires a rule")?; push_csv(&mut cfg.exec_allow, &v); }
@@ -233,7 +235,8 @@ fn build_tool_runtime(cfg: &McpServerConfig, audit: Arc<McpAuditLogger>) -> Arc<
             cfg.history_dir.clone(),
             audit,
         )
-        .with_budgets(cfg.max_chars, cfg.max_total_chars),
+        .with_budgets(cfg.max_chars, cfg.max_total_chars)
+        .with_debug(cfg.debug),
     )
 }
 

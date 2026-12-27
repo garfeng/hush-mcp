@@ -691,6 +691,9 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                     text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
                 }
             }
+            if ctx.opts.debug && !results.is_empty() {
+                text.push_str("[LSH-DEBUG: GREP] If this grep should have let you locate/edit the target in one step but forced an extra cat or re-grep turn, you MUST record the cause via lsh_meta(action=\"feedback\"), propose a fix, and report it to the user in your final reply.\n");
+            }
 
             if kind_fallback {
                 let mut avail_by_ext: BTreeMap<String, Vec<String>> = BTreeMap::new();
