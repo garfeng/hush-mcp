@@ -938,11 +938,11 @@ pub fn edit_file_batch_replace(
                     if is_batch {
                         return Err(ApiError::with_details(
                             "CONFLICT",
-                            format!("edits[{}]: old_string matched {} times (lines: {}); pass replace_all or provide more context (no changes written)", idx, count, hit_lines.join(", ")),
+                            format!("edits[{}]: old_text matched {} times (lines: {}); pass replace_all or provide more context (no changes written)", idx, count, hit_lines.join(", ")),
                             json!({ "edit_index": idx }),
                         ));
                     }
-                    return Err(ApiError::conflict(format!("old_string matched {} times (lines: {}); pass --replace-all or provide more context", count, hit_lines.join(", "))));
+                    return Err(ApiError::conflict(format!("old_text matched {} times (lines: {}); pass replace_all (--all) or provide more context", count, hit_lines.join(", "))));
                 }
                 cur = if edit.replace_all { cur.replace(edit.old_text, &norm_new) } else { cur.replacen(edit.old_text, &norm_new, 1) };
                 continue;
@@ -959,12 +959,16 @@ pub fn edit_file_batch_replace(
                 details["edit_index"] = json!(idx);
             }
             if smart {
-                details["hint"] = json!("target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `hush --unescape edit ...` with \\u201c / \\u201d or `hush --from-json` to avoid host shell scanner blocks");
+                details["hint"] = json!(if ctx.opts.mcp_mode {
+                    "target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); copy the exact Unicode quote characters into old_text"
+                } else {
+                    "target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `hush --unescape edit ...` with \\u201c / \\u201d or `hush --from-json` to avoid host shell scanner blocks"
+                });
             }
             let msg = if is_batch {
-                format!("edits[{}]: old_string not found in file (no changes written)", idx)
+                format!("edits[{}]: old_text not found in file (no changes written)", idx)
             } else {
-                "old_string not found in file".to_string()
+                "old_text not found in file".to_string()
             };
             return Err(ApiError::with_details("NOT_FOUND", msg, details));
         }
