@@ -522,13 +522,13 @@ cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.hu
 cmd!(CMD_CD, "cd", "Meta", "Set session working directory", "hush cd <dir>",
     flags: &[], examples: &[], surface: SurfaceMode::Mcp);
 
-cmd!(CMD_JOBS, "jobs", "Meta", "Manage background jobs", "hush jobs [list|status|kill] [job_id] [--wait-sec N]",
+cmd!(CMD_JOBS, "jobs", "Meta", "Manage MCP background jobs", "jobs list\n  jobs status <job_id> [--wait-sec <0-30>]\n  jobs kill <job_id>",
     flags: &[
-        vl!(&["--job-id"], "<ID>", None, "Background job ID (when action='jobs')").surface(SurfaceMode::Mcp),
-        vl!(&["--job-action"], "<list|status|kill>", None, "Job operation (default 'status' when job_id is given, else 'list')").surface(SurfaceMode::Mcp),
-        vl!(&["--wait-sec"], "<sec>", None, "Long-poll wait seconds for job completion (0-30)").surface(SurfaceMode::Mcp),
+        vl!(&["--wait-sec"], "<sec>", Some("0"), "Long-poll wait seconds for job completion (0-30)"),
     ],
-    examples: &[], surface: SurfaceMode::Mcp);
+    examples: &["jobs list", "jobs status job_1 --wait-sec 10", "jobs kill job_1"],
+    notes: "Use exec(..., background=true) or wait_sec to launch background jobs; alias `jobs wait <id>` matches `jobs status <id>`.",
+    surface: SurfaceMode::Mcp);
 
 cmd!(CMD_INIT, "init", "Meta", "Print agent rules & MCP setup commands (and install example.js filter)", "hush init [--dry-run]",
     flags: &[sw!(&["--dry-run"], "Print setup guide only")],
