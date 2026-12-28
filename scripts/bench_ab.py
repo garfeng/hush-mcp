@@ -17,6 +17,7 @@ import argparse
 import collections
 import json
 import os
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -291,9 +292,8 @@ def main() -> int:
     parser.add_argument("--prompt-file", default="", help="Path to UTF-8 file containing prompt text")
     parser.add_argument(
         "--verify-cmd",
-        nargs="*",
-        default=None,
-        help="Command tokens to verify passing tests after each run (e.g. dotnet test ...)",
+        default="",
+        help="Command string to verify passing tests after each run (e.g. 'dotnet test ... -c Debug')",
     )
     parser.add_argument("--test-dir", default="", help="Relative test directory that must remain unmodified")
     parser.add_argument("--run-timeout", type=int, default=900, help="Per-run timeout in seconds (default: 900)")
@@ -330,9 +330,11 @@ def main() -> int:
 
     opencode_bin = resolve_exe("opencode")
     git_bin = resolve_exe("git")
-    verify_cmd = args.verify_cmd
-    if verify_cmd:
-        verify_cmd = [resolve_exe(verify_cmd[0]), *verify_cmd[1:]]
+    verify_cmd: list[str] | None = None
+    if args.verify_cmd:
+        tokens = shlex.split(args.verify_cmd, posix=False)
+        tokens = [t.strip('"').strip("'") for t in tokens]
+        verify_cmd = [resolve_exe(tokens[0]), *tokens[1:]]
 
     done_keys = {(r["round"], r["group"]) for r in records} if args.resume else set()
     if not args.resume:
