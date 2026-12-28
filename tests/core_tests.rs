@@ -3027,6 +3027,31 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     assert!(dn_ok_out.text.contains("warning CS0219 x 1"), "missing aggregated warning:\n{}", dn_ok_out.text);
     assert!(!dn_ok_out.text.contains("Determining projects to restore"), "should strip restore noise:\n{}", dn_ok_out.text);
 
+    // dotnet test failure must preserve NUnit `But was:` (after: 4) and >50 failure lines within max_chars
+    let mut dn_test_raw = String::new();
+    for i in 1..=15 {
+        dn_test_raw.push_str(&format!(
+            "  已通过 OkTest_{i} [1 ms]\n  失败 FailTest_{i} [2 ms]\n  错误消息:\n     Expected: True\n  But was:  False (case {i})\n\n"
+        ));
+    }
+    dn_test_raw.push_str("失败! - 失败: 15，通过: 15，总计: 30\n");
+    let dn_test_in = JsFilterInput {
+        cmd: "dotnet test Foo.Tests.csproj -c Debug".into(),
+        stdout: dn_test_raw.clone(),
+        stderr: String::new(),
+        combined: dn_test_raw.clone(),
+        lines: dn_test_raw.lines().map(str::to_string).collect(),
+        cwd: dir.display().to_string(),
+        exit_code: 1,
+        duration_ms: 50,
+        builtin: false,
+        max_chars: 20480,
+    };
+    let dn_test_out = run_js_filters(&dn_test_in, &dir).unwrap();
+    assert_eq!(dn_test_out.filter_name, "dotnet.js");
+    assert!(dn_test_out.text.contains("But was:  False (case 15)"), "missing 15th failure But was:\n{}", dn_test_out.text);
+    assert!(!dn_test_out.text.contains("已通过 OkTest_1"), "should not pull preceding passing test line:\n{}", dn_test_out.text);
+
     // Windows which_cmd must prefer PATHEXT (.cmd/.exe) over extensionless POSIX npm shims
     #[cfg(windows)]
     {
