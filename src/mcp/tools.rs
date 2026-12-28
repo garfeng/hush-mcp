@@ -11,7 +11,7 @@ use crate::jobs::{JobManager, JobSnapshot};
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::sandbox::{load_user_sandbox_config, McpExecPolicy, SandboxPolicy};
 use crate::shell::{
-    classify_segments_access, compact_cmd_label, exec_direct_argv, exec_direct_chain,
+    classify_segments_access, compact_cmd_label, compact_cmd_label_argv, exec_direct_argv, exec_direct_chain,
     exec_shell_raw, format_argv_display, parse_argv_chain, parse_command_chain,
     render_direct_chain_output, resolve_shell, SegmentAccess, ShellExecRequest,
 };
@@ -505,7 +505,11 @@ impl McpToolRuntime {
             return Ok((format_job_snapshot(&snap), snap.exit_code.or(Some(0))));
         }
 
-        let cmd_header = compact_cmd_label(&display_cmd, 80);
+        let cmd_header = if let Some(ref argv) = a.argv {
+            compact_cmd_label_argv(argv, 40)
+        } else {
+            compact_cmd_label(&display_cmd, 40)
+        };
         let (mut out, exit_code) = if shell == "direct" {
             let chain = if let Some(ref argv) = a.argv {
                 exec_direct_argv(&ctx, argv, a.raw, None, &a.env, a.timeout_sec, cancel)?

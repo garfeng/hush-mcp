@@ -1235,9 +1235,14 @@ fn test_mcp_write_and_edit_with_smart_quotes_and_sandbox() {
     assert!(dry["result"]["content"][0]["text"].as_str().unwrap().contains("dry_run=true"));
     assert!(fs::read_to_string(dir.join("docs/note.md")).unwrap().contains("第二行"));
 
-    // 4. Sandbox escape is rejected for both hush_write and hush_edit
+    // 4. Sandbox escape is rejected for both hush_write and hush_edit under strict default policy
+    let mut strict_runtime = runtime.clone();
+    strict_runtime.sandbox_policy = hush::sandbox::SandboxPolicy::from_root(
+        runtime.workspace_root.clone(),
+        &hush::sandbox::UserSandboxConfig::default(),
+    );
     let esc_w = handle_jsonrpc_request(
-        &runtime,
+        &strict_runtime,
         &json!({
             "jsonrpc": "2.0", "id": 4, "method": "tools/call",
             "params": { "name": "write", "arguments": { "path": "../escape.txt", "content": "x" } }

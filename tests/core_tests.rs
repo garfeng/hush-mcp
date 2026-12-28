@@ -1740,8 +1740,13 @@ fn test_mcp_session_cwd_cd_roots_and_sandbox() {
     .unwrap();
     assert!(!status_b["result"]["content"][0]["text"].as_str().unwrap().contains("repo_a"));
 
-    // 5. Sandbox escape via cd is rejected
-    let esc = rt.set_session_cwd("sess-a", "../..");
+    // 5. Sandbox escape via cd is rejected under strict default sandbox policy
+    let mut strict_rt = rt.clone();
+    strict_rt.sandbox_policy = hush::sandbox::SandboxPolicy::from_root(
+        rt.workspace_root.clone(),
+        &hush::sandbox::UserSandboxConfig::default(),
+    );
+    let esc = strict_rt.set_session_cwd("sess-a", "../..");
     assert!(esc.is_err(), "cd escaping mcp_root must fail");
 
     // 6. Standard MCP file:// URI parsing + roots application
@@ -2827,12 +2832,13 @@ fn test_direct_exec_posix_builtins_pipeline_and_chain_headers() {
     assert_eq!(pchain.exit_code, 0);
     assert!(pchain.steps[0].stdout.contains("beta_hit"), "got: {:?}", pchain.steps[0].stdout);
 
-    // 3. compact_cmd_label collapses newlines and caps at 80 chars
+    // 3. compact_cmd_label collapses newlines and stops at token boundary within max_chars
     let long_cmd = format!("pwsh -NoProfile -Command \"\n{}\n\"", "x".repeat(120));
     let label = compact_cmd_label(&long_cmd, 80);
-    assert_eq!(label.chars().count(), 80);
+    assert!(label.chars().count() <= 80);
     assert!(label.ends_with("..."));
     assert!(!label.contains('\n'));
+    assert!(!label.contains("xxx"), "should not split long token mid-word: {}", label);
 
     // 4. Redirections (> / >> / /dev/null), touch, wc, sort, uniq, and inline KEY=VAL env
     let redir_req = ShellExecRequest {
@@ -3130,6 +3136,22 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
 
     // Malformed JSON returns Err (caller falls back to strict default)
     assert!(hush::sandbox::parse_user_sandbox_config("{not json").is_err());
+
+    // Token-aware compact_cmd_label_argv (max 40 chars, never splits mid-token except >40 first arg)
+    let short = hush::shell::compact_cmd_label_argv(&["git".into(), "status".into(), "--short".into()], 40);
+    assert_eq!(short, "git status --short");
+    let multi = hush::shell::compact_cmd_label_argv(
+        &["git".into(), "add".into(), "Cargo.toml".into(), "Cargo.lock".into(), "filters/dotnet.js".into(), "tests/core_tests.rs".into()],
+        40,
+    );
+    assert_eq!(multi, "git add Cargo.toml Cargo.lock ...");
+    assert!(multi.chars().count() <= 40);
+    let long_first = hush::shell::compact_cmd_label_argv(
+        &["C:\\very\\long\\custom\\directory\\path\\my-super-long-tool.exe".into(), "--version".into()],
+        40,
+    );
+    assert_eq!(long_first.chars().count(), 40);
+    assert!(long_first.ends_with("..."));
     assert!(ls_out.contains("=== d2 ==="), "ls multi-dir missing d2:\n{}", ls_out);
     assert!(ls_out.contains("a.rs"), "ls -R missing nested a.rs:\n{}", ls_out);
 

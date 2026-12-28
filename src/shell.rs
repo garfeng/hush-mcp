@@ -32,10 +32,10 @@ use std::time::{Duration, Instant};
 const MAX_CAPTURE_BYTES: usize = 32 * 1024 * 1024;
 const ALLOWED_SHELLS: &[&str] = &["direct", "pwsh", "powershell", "cmd", "bash", "sh", "zsh"];
 
-pub fn compact_cmd_label(cmd: &str, max_chars: usize) -> String {
-    let mut single = String::with_capacity(cmd.len().min(max_chars + 16));
+fn normalize_label_token(tok: &str) -> String {
+    let mut single = String::with_capacity(tok.len().min(64));
     let mut prev_ws = false;
-    for ch in cmd.trim().chars() {
+    for ch in tok.trim().chars() {
         if ch == '\r' || ch == '\n' || ch == '\t' {
             if !prev_ws {
                 single.push(' ');
@@ -46,11 +46,50 @@ pub fn compact_cmd_label(cmd: &str, max_chars: usize) -> String {
             prev_ws = ch == ' ';
         }
     }
-    if max_chars >= 4 && single.chars().count() > max_chars {
-        format!("{}...", single.chars().take(max_chars - 3).collect::<String>())
-    } else {
-        single
+    single
+}
+
+pub fn compact_cmd_label_argv(tokens: &[String], max_chars: usize) -> String {
+    let cleaned: Vec<String> = tokens
+        .iter()
+        .map(|t| normalize_label_token(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return String::new();
     }
+    let full = cleaned.join(" ");
+    if max_chars < 4 || full.chars().count() <= max_chars {
+        return full;
+    }
+    let first = &cleaned[0];
+    let first_len = first.chars().count();
+    if first_len > max_chars {
+        return format!("{}...", first.chars().take(max_chars - 3).collect::<String>());
+    }
+    // Leave room for " ..." (4 chars) when omitting trailing tokens so total <= max_chars.
+    let budget = max_chars.saturating_sub(4);
+    if first_len > budget {
+        return format!("{}...", first.chars().take(max_chars - 3).collect::<String>());
+    }
+    let mut out = first.clone();
+    let mut cur_len = first_len;
+    for tok in &cleaned[1..] {
+        let tlen = tok.chars().count();
+        if cur_len + 1 + tlen > budget {
+            break;
+        }
+        out.push(' ');
+        out.push_str(tok);
+        cur_len += 1 + tlen;
+    }
+    out.push_str(" ...");
+    out
+}
+
+pub fn compact_cmd_label(cmd: &str, max_chars: usize) -> String {
+    let tokens: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
+    compact_cmd_label_argv(&tokens, max_chars)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1353,7 +1392,7 @@ pub fn format_direct_chain_output(
             source_tag,
             record_stats: record_stats && !is_stats,
         });
-        out.push_str(&format!("@@ [{}] {} @@\n", st.index, compact_cmd_label(&st.raw, 80)));
+        out.push_str(&format!("@@ [{}] {} @@\n", st.index, compact_cmd_label(&st.raw, 40)));
         if !processed.text.is_empty() {
             out.push_str(&processed.text);
             if !processed.text.ends_with('\n') {
