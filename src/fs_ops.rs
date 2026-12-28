@@ -1,6 +1,6 @@
 use crate::chunks::{format_line_slice, normalize_lines, split_normalized_lines};
 use crate::error::ApiError;
-use crate::sandbox::{clean_path, is_path_within_root, is_resolved_within_canon_root, resolve_real_path, validate_sandbox_path};
+use crate::sandbox::{clean_path, is_path_within_root, is_resolved_within_canon_root, resolve_real_path};
 use crate::symbols::{extract_symbols_for_lines, SymbolExtraction, SymbolInfo};
 use crate::types::ExecContext;
 use crate::view::LineMatcher;
@@ -117,14 +117,13 @@ pub fn list_dir(ctx: &ExecContext, raw_path: &str, max_depth: usize, show_hidden
         entries.push(json!({ "name": name, "path": root.display().to_string(), "type": "file", "size": meta.len() }));
         return Ok((text, json!({ "path": root.display().to_string(), "entries": entries })));
     }
-    let canon_sb = ctx.sandbox_root.as_deref().map(resolve_real_path);
     let walker = WalkDir::new(&root).min_depth(1).max_depth(depth).sort_by_file_name().into_iter().filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
         (show_hidden || !name.starts_with('.')) && !(e.file_type().is_dir() && e.depth() > 0 && is_ignored_dir_name(&name))
     });
     for entry in walker.flatten() {
         if entries.len() >= lim { break; }
-        if !entry_within_sandbox(canon_sb.as_deref(), entry.path(), entry.file_type().is_symlink()) { continue; }
+        if !ctx.allows_entry(entry.path(), entry.file_type().is_symlink()) { continue; }
         let (rel, is_dir, meta) = (rel_display(&root, entry.path()), entry.file_type().is_dir(), entry.metadata().ok());
         let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let mtime = meta.and_then(|m| m.modified().ok()).map(|t| DateTime::<Utc>::from(t).to_rfc3339()).unwrap_or_default();
@@ -142,11 +141,10 @@ pub fn tree_dir_opts(ctx: &ExecContext, raw_path: &str, max_depth: usize, max_en
     let root = ctx.resolve_existing(raw_path)?;
     if !root.is_dir() { return Err(ApiError::usage(format!("'{}' is not a directory", root.display()))); }
     let (depth, cap) = (clamp_walk_depth(max_depth, 3), if max_entries == 0 { 200 } else { max_entries });
-    let canon_sb = ctx.sandbox_root.as_deref().map(resolve_real_path);
     let mut out = format!("{}/\n", root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.display().to_string()));
     let (mut count, mut truncated) = (0usize, false);
 
-    struct TreeCfg<'a> { sb: Option<&'a Path>, max_depth: usize, cap: usize, hidden: bool, dirs_only: bool }
+    struct TreeCfg<'a> { ctx: &'a ExecContext, max_depth: usize, cap: usize, hidden: bool, dirs_only: bool }
     fn walk(cfg: &TreeCfg<'_>, dir: &Path, prefix: &str, cur_depth: usize, out: &mut String, count: &mut usize, trunc: &mut bool) {
         if cur_depth > cfg.max_depth || *count >= cfg.cap { return; }
         let Ok(rd) = fs::read_dir(dir) else { return };
@@ -154,7 +152,7 @@ pub fn tree_dir_opts(ctx: &ExecContext, raw_path: &str, max_depth: usize, max_en
             let name = e.file_name().to_string_lossy().into_owned();
             let ft = e.file_type().ok()?;
             let p = e.path();
-            if (!cfg.hidden && name.starts_with('.')) || !entry_within_sandbox(cfg.sb, &p, ft.is_symlink()) { return None; }
+            if (!cfg.hidden && name.starts_with('.')) || !cfg.ctx.allows_entry(&p, ft.is_symlink()) { return None; }
             let is_dir = ft.is_dir();
             if (is_dir && is_ignored_dir_name(&name)) || (cfg.dirs_only && !is_dir) { return None; }
             let size = if is_dir { 0 } else { e.metadata().map(|m| m.len()).unwrap_or(0) };
@@ -176,7 +174,7 @@ pub fn tree_dir_opts(ctx: &ExecContext, raw_path: &str, max_depth: usize, max_en
         }
     }
 
-    walk(&TreeCfg { sb: canon_sb.as_deref(), max_depth: depth, cap, hidden: show_hidden, dirs_only }, &root, "", 1, &mut out, &mut count, &mut truncated);
+    walk(&TreeCfg { ctx, max_depth: depth, cap, hidden: show_hidden, dirs_only }, &root, "", 1, &mut out, &mut count, &mut truncated);
     if truncated { out.push_str(&format!("... (truncated at {} entries)\n", cap)); }
     let json_val = json!({ "path": root.display().to_string(), "entries": count, "truncated": truncated, "tree": &out });
     Ok((out, json_val))
@@ -186,7 +184,6 @@ pub fn find_files(ctx: &ExecContext, raw_path: &str, pattern: &str, fuzzy_query:
     let root = ctx.resolve_existing(raw_path)?;
     let lim = if limit == 0 { 200 } else { limit };
     let norm_kind = match kind { "f" | "file" => "file", "d" | "dir" | "directory" => "dir", o => o };
-    let canon_sb = ctx.sandbox_root.as_deref().map(resolve_real_path);
     let has_wild = pattern.contains('*') || pattern.contains('?') || pattern.contains('[');
     let compiled_glob = (!pattern.is_empty() && has_wild).then(|| CompiledGlob::new(pattern));
     let pat_lower = (!pattern.is_empty() && !has_wild).then(|| pattern.to_ascii_lowercase());
@@ -202,7 +199,7 @@ pub fn find_files(ctx: &ExecContext, raw_path: &str, pattern: &str, fuzzy_query:
         if scanned > MAX_FIND_ENTRIES_SCANNED { scan_capped = true; break; }
         let (path, ft) = (entry.path(), entry.file_type());
         let is_dir = ft.is_dir();
-        if !entry_within_sandbox(canon_sb.as_deref(), path, ft.is_symlink()) || (norm_kind == "file" && is_dir) || (norm_kind == "dir" && !is_dir) { continue; }
+        if !ctx.allows_entry(path, ft.is_symlink()) || (norm_kind == "file" && is_dir) || (norm_kind == "dir" && !is_dir) { continue; }
         let (rel, name) = (rel_display(&root, path), entry.file_name().to_string_lossy());
         if let Some(g) = &compiled_glob { if !g.is_match(&name) && !g.is_match(&rel) { continue; } }
         else if let Some(pl) = &pat_lower { if !name.to_ascii_lowercase().contains(pl) && !rel.to_ascii_lowercase().contains(pl) { continue; } }
@@ -547,7 +544,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
         }
     }
     let (before_ctx, after_ctx) = (opts.before_context.max(opts.context), opts.after_context.max(opts.context));
-    let (base_cwd, canon_sb) = (ctx.effective_cwd(), ctx.sandbox_root.as_deref().map(resolve_real_path));
+    let base_cwd = ctx.effective_cwd();
     let matcher = LineMatcher::new(&opts.pattern, opts.ignore_case, opts.fixed);
     let literal_fallback = !matches!(matcher, LineMatcher::Regex(_));
     let compiled_glob = (!opts.glob.is_empty()).then(|| CompiledGlob::new(&opts.glob));
@@ -562,7 +559,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     let mut seen_files = HashSet::new();
 
     let mut scan_file = |file: &Path, is_symlink: bool| -> bool {
-        if !entry_within_sandbox(canon_sb.as_deref(), file, is_symlink) { return false; }
+        if !ctx.allows_entry(file, is_symlink) { return false; }
         if dedup_files && !seen_files.insert(resolve_real_path(file)) { return false; }
         let rel = rel_display(&base_cwd, file);
         if let Some(g) = &compiled_glob {
@@ -817,7 +814,7 @@ fn verify_expected_sha(bytes: &[u8], expected: Option<&str>) -> Result<String, A
 fn create_backup_if_requested(ctx: &ExecContext, path: &Path, backup: bool) -> Result<(), ApiError> {
     if !backup || !path.exists() { return Ok(()); }
     let bak = PathBuf::from(format!("{}.bak", path.display()));
-    if let Some(root) = &ctx.sandbox_root { validate_sandbox_path(root, &bak)?; }
+    ctx.validate_path(&bak)?;
     fs::copy(path, &bak)?;
     Ok(())
 }
@@ -1364,7 +1361,7 @@ pub fn delete_path(ctx: &ExecContext, raw_path: &str) -> Result<Value, ApiError>
 
 fn validate_final_dst(ctx: &ExecContext, src: &Path, dst: &Path) -> Result<PathBuf, ApiError> {
     let final_dst = if dst.is_dir() { dst.join(src.file_name().unwrap_or_default()) } else { dst.to_path_buf() };
-    if let Some(root) = &ctx.sandbox_root { validate_sandbox_path(root, &final_dst)?; }
+    ctx.validate_path(&final_dst)?;
     Ok(final_dst)
 }
 
@@ -1372,15 +1369,13 @@ pub fn copy_path(ctx: &ExecContext, src_raw: &str, dst_raw: &str) -> Result<Valu
     ctx.check_readonly("cp")?;
     let (src, dst) = (ctx.resolve_path(src_raw)?, ctx.resolve_path(dst_raw)?);
     let src_meta = fs::symlink_metadata(&src).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { ApiError::not_found(format!("source not found: {}", src.display())) } else { e.into() })?;
-    let (sandbox_real, src_real) = (ctx.sandbox_root.as_deref().map(resolve_real_path), resolve_real_path(&src));
-    if let Some(sb) = sandbox_real.as_deref() {
-        if !is_resolved_within_canon_root(sb, &src_real) { return Err(ApiError::denied(format!("source escapes sandbox: {}", src.display()))); }
-    }
+    let src_real = resolve_real_path(&src);
+    ctx.validate_path(&src_real)?;
     if src_meta.is_dir() || (src_meta.file_type().is_symlink() && src_real.is_dir()) {
         if is_path_within_root(&src_real, &resolve_real_path(&dst)) {
             return Err(ApiError::usage(format!("cannot copy directory into itself: {} -> {}", src.display(), dst.display())));
         }
-        copy_dir_recursive(&src, &dst, sandbox_real.as_deref(), &mut HashSet::from([src_real]), 0)?;
+        copy_dir_recursive(ctx, &src, &dst, &mut HashSet::from([src_real]), 0)?;
     } else {
         let final_dst = validate_final_dst(ctx, &src, &dst)?;
         if let Some(p) = final_dst.parent() { fs::create_dir_all(p)?; }
@@ -1389,26 +1384,22 @@ pub fn copy_path(ctx: &ExecContext, src_raw: &str, dst_raw: &str) -> Result<Valu
     Ok(json!({ "src": src.display().to_string(), "dst": dst.display().to_string(), "copied": true }))
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path, sandbox_real: Option<&Path>, visited: &mut HashSet<PathBuf>, depth: usize) -> Result<(), ApiError> {
+fn copy_dir_recursive(ctx: &ExecContext, src: &Path, dst: &Path, visited: &mut HashSet<PathBuf>, depth: usize) -> Result<(), ApiError> {
     if depth > MAX_WALK_DEPTH {
         return Err(ApiError::usage(format!("directory copy exceeded max recursion depth ({}): {}", MAX_WALK_DEPTH, src.display())));
     }
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)?.flatten() {
         let (s, d, ft) = (entry.path(), dst.join(entry.file_name()), entry.file_type()?);
-        if sandbox_real.is_some_and(|sb| !is_resolved_within_canon_root(sb, &resolve_real_path(&d))) {
-            return Err(ApiError::denied(format!("destination escapes sandbox: {}", d.display())));
-        }
+        ctx.validate_path(&d)?;
         if ft.is_symlink() {
             let real = resolve_real_path(&s);
-            if sandbox_real.is_some_and(|sb| !is_resolved_within_canon_root(sb, &real)) {
-                return Err(ApiError::denied(format!("refusing to copy symlink escaping sandbox: {}", s.display())));
-            }
+            ctx.validate_path(&real)?;
             if !real.is_dir() { fs::copy(&real, &d)?; }
         } else if ft.is_dir() {
             let real = resolve_real_path(&s);
             if !visited.insert(real.clone()) { return Err(ApiError::usage(format!("detected directory cycle while copying: {}", s.display()))); }
-            let res = copy_dir_recursive(&s, &d, sandbox_real, visited, depth + 1);
+            let res = copy_dir_recursive(ctx, &s, &d, visited, depth + 1);
             visited.remove(&real);
             res?;
         } else { fs::copy(&s, &d)?; }
@@ -1427,8 +1418,7 @@ pub fn move_path(ctx: &ExecContext, src_raw: &str, dst_raw: &str) -> Result<Valu
             if is_path_within_root(&src_real, &resolve_real_path(&final_dst)) {
                 return Err(ApiError::usage(format!("cannot move directory into itself: {} -> {}", src.display(), final_dst.display())));
             }
-            let sb = ctx.sandbox_root.as_deref().map(resolve_real_path);
-            copy_dir_recursive(&src, &final_dst, sb.as_deref(), &mut HashSet::from([src_real]), 0)?;
+            copy_dir_recursive(ctx, &src, &final_dst, &mut HashSet::from([src_real]), 0)?;
             fs::remove_dir_all(&src)?;
         } else { fs::copy(&src, &final_dst)?; fs::remove_file(&src)?; }
     }

@@ -67,6 +67,218 @@ pub fn validate_sandbox_path(root: &Path, target: &Path) -> Result<PathBuf, ApiE
     Ok(resolved)
 }
 
+pub const DEFAULT_USER_CONFIG_JSON: &str = "{\n  \"sandbox\": {\n    \"allow_all\": false,\n    \"allow_dirs\": [\n      \"$TEMP\"\n    ],\n    \"deny_dirs\": []\n  }\n}\n";
+
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Some(p) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(p));
+        }
+    }
+    std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+pub fn user_config_path() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("HUSH_CONFIG").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(custom));
+    }
+    user_home_dir().map(|h| h.join(".hush").join("config.json"))
+}
+
+pub fn ensure_default_user_config(dry_run: bool, readonly: bool) -> (String, &'static str) {
+    let Some(path) = user_config_path() else {
+        return (String::new(), "skipped");
+    };
+    let path_str = path.display().to_string();
+    if path.exists() {
+        return (path_str, "exists");
+    }
+    if dry_run {
+        return (path_str, "would_create");
+    }
+    if readonly {
+        return (path_str, "skipped");
+    }
+    if let Some(parent) = path.parent() {
+        if fs::create_dir_all(parent).is_err() {
+            return (path_str, "error");
+        }
+    }
+    match fs::write(&path, DEFAULT_USER_CONFIG_JSON) {
+        Ok(()) => (path_str, "created"),
+        Err(_) => (path_str, "error"),
+    }
+}
+
+pub fn expand_config_dir(raw: &str) -> Option<PathBuf> {
+    let t = raw.trim();
+    if t.is_empty() || t == "*" {
+        return None;
+    }
+    let replaced = if t.eq_ignore_ascii_case("$TEMP") || t.eq_ignore_ascii_case("%TEMP%") {
+        std::env::temp_dir()
+    } else if let Some(rest) = t.strip_prefix("$TEMP/").or_else(|| t.strip_prefix("$TEMP\\")) {
+        std::env::temp_dir().join(rest)
+    } else if t.eq_ignore_ascii_case("$HOME") || t.eq_ignore_ascii_case("%USERPROFILE%") || t == "~" {
+        user_home_dir()?
+    } else if let Some(rest) = t.strip_prefix("~/").or_else(|| t.strip_prefix("~\\"))
+        .or_else(|| t.strip_prefix("$HOME/")).or_else(|| t.strip_prefix("$HOME\\"))
+    {
+        user_home_dir()?.join(rest)
+    } else {
+        PathBuf::from(t)
+    };
+    Some(resolve_real_path(&replaced))
+}
+
+#[derive(Debug, Clone)]
+pub struct UserSandboxConfig {
+    pub allow_all: bool,
+    pub allow_temp: bool,
+    pub allow_dirs: Vec<PathBuf>,
+    pub deny_dirs: Vec<PathBuf>,
+}
+
+impl Default for UserSandboxConfig {
+    fn default() -> Self {
+        Self {
+            allow_all: false,
+            allow_temp: true,
+            allow_dirs: Vec::new(),
+            deny_dirs: Vec::new(),
+        }
+    }
+}
+
+pub fn parse_user_sandbox_config(raw_json: &str) -> Result<UserSandboxConfig, String> {
+    let val: serde_json::Value = serde_json::from_str(raw_json).map_err(|e| e.to_string())?;
+    let sb = val.get("sandbox").unwrap_or(&val);
+    let mut allow_all = sb.get("allow_all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut allow_temp = false;
+    let mut allow_dirs = Vec::new();
+    if let Some(arr) = sb.get("allow_dirs").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let t = s.trim();
+                if t == "*" {
+                    allow_all = true;
+                } else if t.eq_ignore_ascii_case("$TEMP") || t.eq_ignore_ascii_case("%TEMP%") {
+                    allow_temp = true;
+                } else if let Some(p) = expand_config_dir(t) {
+                    allow_dirs.push(p);
+                }
+            }
+        }
+    } else {
+        allow_temp = true;
+    }
+    let mut deny_dirs = Vec::new();
+    if let Some(arr) = sb.get("deny_dirs").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if let Some(p) = expand_config_dir(s) {
+                    deny_dirs.push(p);
+                }
+            }
+        }
+    }
+    Ok(UserSandboxConfig { allow_all, allow_temp, allow_dirs, deny_dirs })
+}
+
+pub fn load_user_sandbox_config() -> UserSandboxConfig {
+    let _ = ensure_default_user_config(false, false);
+    let Some(path) = user_config_path() else {
+        return UserSandboxConfig::default();
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return UserSandboxConfig::default();
+    };
+    match parse_user_sandbox_config(&raw) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("warning: invalid hush config '{}': {} (using strict defaults)", path.display(), e);
+            UserSandboxConfig::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SandboxPolicy {
+    pub root: Option<PathBuf>,
+    pub allow_all: bool,
+    pub allow_dirs: Vec<PathBuf>,
+    pub deny_dirs: Vec<PathBuf>,
+}
+
+impl SandboxPolicy {
+    pub fn from_root(root: PathBuf, user: &UserSandboxConfig) -> Self {
+        let canon_root = resolve_real_path(&root);
+        let mut allow_dirs = user.allow_dirs.clone();
+        if user.allow_temp {
+            let temp_canon = resolve_real_path(&std::env::temp_dir());
+            // Do not punch a hole out of an explicit sandbox placed inside $TEMP itself.
+            if !is_resolved_within_canon_root(&temp_canon, &canon_root) {
+                allow_dirs.push(temp_canon);
+            }
+        }
+        Self {
+            root: Some(canon_root),
+            allow_all: user.allow_all,
+            allow_dirs,
+            deny_dirs: user.deny_dirs.clone(),
+        }
+    }
+
+    pub fn from_user_only(user: &UserSandboxConfig) -> Self {
+        Self {
+            root: None,
+            allow_all: true,
+            allow_dirs: user.allow_dirs.clone(),
+            deny_dirs: user.deny_dirs.clone(),
+        }
+    }
+
+    pub fn is_allowed_resolved(&self, resolved: &Path, raw_display: &Path) -> Result<(), ApiError> {
+        for denied in &self.deny_dirs {
+            if is_resolved_within_canon_root(denied, resolved) {
+                return Err(ApiError::new(
+                    "SANDBOX_VIOLATION",
+                    format!("path '{}' is denied by sandbox deny_dirs ('{}')", raw_display.display(), denied.display()),
+                ));
+            }
+        }
+        if self.allow_all || self.root.is_none() {
+            return Ok(());
+        }
+        if self.root.as_deref().is_some_and(|r| is_resolved_within_canon_root(r, resolved)) {
+            return Ok(());
+        }
+        if self.allow_dirs.iter().any(|a| is_resolved_within_canon_root(a, resolved)) {
+            return Ok(());
+        }
+        let root_str = self.root.as_deref().map(|r| r.display().to_string()).unwrap_or_default();
+        Err(ApiError::new(
+            "SANDBOX_VIOLATION",
+            format!("path '{}' escapes sandbox root '{}'", raw_display.display(), root_str),
+        ))
+    }
+
+    pub fn validate(&self, target: &Path) -> Result<PathBuf, ApiError> {
+        let resolved = resolve_real_path(target);
+        self.is_allowed_resolved(&resolved, target)?;
+        Ok(resolved)
+    }
+
+    pub fn allows_entry(&self, path: &Path, is_symlink: bool) -> bool {
+        if !is_symlink && self.deny_dirs.is_empty() && (self.allow_all || self.root.is_none()) {
+            return true;
+        }
+        let resolved = if is_symlink { resolve_real_path(path) } else { clean_path(path) };
+        self.is_allowed_resolved(&resolved, path).is_ok()
+    }
+}
+
 pub fn sanitize_subprocess_env(env: Vec<(String, String)>) -> Vec<(String, String)> {
     const EXACT: &[&str] = &["AWS_ACCESS_KEY_ID", "SSH_AUTH_SOCK", "DATABASE_URL", "REDIS_URL"];
     const SUBS: &[&str] = &["SECRET", "TOKEN", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH_KEY", "COOKIE", "BEARER"];

@@ -52,8 +52,11 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
 
     let (mut filters_dir_str, mut example_filter_str, mut filter_status) = (String::new(), String::new(), "skipped");
     let (mut symbols_dir_str, mut example_symbol_str, mut symbol_status) = (String::new(), String::new(), "skipped");
+    let (mut user_config_str, mut user_config_status) = (String::new(), "skipped");
 
     if ctx.sandbox_root.is_none() {
+        (user_config_str, user_config_status) =
+            crate::sandbox::ensure_default_user_config(dry_run, ctx.opts.readonly);
         if let Some(home) = home_dir() {
             let hush_home = home.join(".hush");
             (filters_dir_str, example_filter_str, filter_status) = install_example_template(
@@ -73,8 +76,11 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
 
     let mut out = AGENT_RULE_CARD.trim_end().to_string();
     out.push('\n');
+    if !user_config_str.is_empty() {
+        out.push_str(&format!("\nUser Config ({}): {}\n", user_config_status, user_config_str));
+    }
     if !example_filter_str.is_empty() {
-        out.push_str(&format!("\nCustom Filter Template ({}): {}\n", filter_status, example_filter_str));
+        out.push_str(&format!("Custom Filter Template ({}): {}\n", filter_status, example_filter_str));
     }
     if !example_symbol_str.is_empty() {
         out.push_str(&format!("Custom Symbol Template ({}): {}\n", symbol_status, example_symbol_str));
@@ -86,6 +92,8 @@ pub fn run_init(ctx: &ExecContext, dry_run: bool) -> Result<(String, Value), Api
             "dry_run": dry_run,
             "rule_card": AGENT_RULE_CARD,
             "rule_card_lines": card_lines,
+            "user_config": user_config_str,
+            "user_config_status": user_config_status,
             "filters_dir": filters_dir_str,
             "example_filter": example_filter_str,
             "example_filter_status": filter_status,

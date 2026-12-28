@@ -50,7 +50,9 @@ pub fn check_feedback_sandbox(sandbox_root: Option<&Path>, path: &Path, is_custo
 
 pub fn record_feedback(ctx: &ExecContext, message: &str) -> Result<(String, Value), ApiError> {
     let (path, is_custom) = resolve_feedback_path()?;
-    check_feedback_sandbox(ctx.sandbox_root.as_deref(), &path, is_custom)?;
+    if is_custom {
+        ctx.validate_path(&path)?;
+    }
     record_feedback_to_path(ctx, message, &path)
 }
 

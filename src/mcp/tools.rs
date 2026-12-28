@@ -9,7 +9,7 @@ use crate::fs_ops::{
 };
 use crate::jobs::{JobManager, JobSnapshot};
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
-use crate::sandbox::{validate_sandbox_path, McpExecPolicy};
+use crate::sandbox::{load_user_sandbox_config, McpExecPolicy, SandboxPolicy};
 use crate::shell::{
     classify_segments_access, compact_cmd_label, exec_direct_argv, exec_direct_chain,
     exec_shell_raw, format_argv_display, parse_argv_chain, parse_command_chain,
@@ -47,6 +47,7 @@ impl AuthPrincipal {
 #[derive(Clone)]
 pub struct McpToolRuntime {
     pub workspace_root: PathBuf,
+    pub sandbox_policy: SandboxPolicy,
     pub default_cwd: Option<PathBuf>,
     pub session_cwds: Arc<Mutex<HashMap<String, PathBuf>>>,
     pub jobs: Arc<JobManager>,
@@ -148,8 +149,11 @@ impl McpToolRuntime {
         history_dir: String,
         audit: Arc<McpAuditLogger>,
     ) -> Self {
+        let user_cfg = load_user_sandbox_config();
+        let sandbox_policy = SandboxPolicy::from_root(workspace_root.clone(), &user_cfg);
         Self {
             workspace_root,
+            sandbox_policy,
             default_cwd,
             session_cwds: Arc::new(Mutex::new(HashMap::new())),
             jobs: Arc::new(JobManager::new()),
@@ -196,7 +200,7 @@ impl McpToolRuntime {
             let p = Path::new(trimmed);
             if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
         };
-        let validated = validate_sandbox_path(&self.workspace_root, &candidate)?;
+        let validated = self.sandbox_policy.validate(&candidate)?;
         if !validated.is_dir() {
             return Err(ApiError::not_found(format!("directory not found: {}", validated.display())));
         }
@@ -254,6 +258,7 @@ impl McpToolRuntime {
         opts.cwd = eff.display().to_string();
         let mut ctx = ExecContext::new(opts);
         ctx.sandbox_root = Some(self.workspace_root.clone());
+        ctx.sandbox_policy = Some(self.sandbox_policy.clone());
         ctx.extra_clean_env = true;
         ctx.exec_policy = Some(self.exec_policy.clone());
         ctx

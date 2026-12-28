@@ -3096,6 +3096,40 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     let (h1, _) = hush::shell::exec_builtin_command(&gctx, "--help", &[], &[], false).unwrap().unwrap();
     let (h2, _) = hush::shell::exec_builtin_command(&gctx, "-h", &[], &[], false).unwrap().unwrap();
     assert!(h1.contains("hush") && h2.contains("hush"), "implicit --help/-h fallback failed");
+
+    // User sandbox config (~/.hush/config.json): allow_dirs ($TEMP + custom), allow_all, and deny_dirs precedence
+    let ws = dir.join("sb_ws");
+    let sibling = dir.join("sb_sibling");
+    let secret = ws.join("secret");
+    fs::create_dir_all(&secret).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+
+    // Default config allows workspace + $TEMP (for non-temp workspaces), blocks sibling outside root
+    let def_cfg = hush::sandbox::parse_user_sandbox_config(hush::sandbox::DEFAULT_USER_CONFIG_JSON).unwrap();
+    let def_pol = hush::sandbox::SandboxPolicy::from_root(ws.clone(), &def_cfg);
+    assert!(def_pol.validate(&ws.join("a.txt")).is_ok(), "workspace path must be allowed");
+    assert!(def_pol.validate(&sibling.join("b.txt")).is_err(), "sibling should be blocked under default config");
+    let non_temp_ws = std::env::current_dir().unwrap();
+    let non_temp_pol = hush::sandbox::SandboxPolicy::from_root(non_temp_ws, &def_cfg);
+    assert!(non_temp_pol.validate(&std::env::temp_dir().join("hush_probe.log")).is_ok(), "$TEMP must be allowed by default for non-temp workspaces");
+
+    // Custom allow_dirs + deny_dirs (deny_dirs overrides allow_all AND root!)
+    let custom_json = serde_json::json!({
+        "sandbox": {
+            "allow_all": true,
+            "allow_dirs": ["$TEMP", sibling.display().to_string()],
+            "deny_dirs": [secret.display().to_string()]
+        }
+    }).to_string();
+    let custom_cfg = hush::sandbox::parse_user_sandbox_config(&custom_json).unwrap();
+    let custom_pol = hush::sandbox::SandboxPolicy::from_root(ws.clone(), &custom_cfg);
+    assert!(custom_pol.validate(&sibling.join("b.txt")).is_ok(), "allow_all/allow_dirs should allow sibling");
+    let denied_err = custom_pol.validate(&secret.join("key.pem")).unwrap_err();
+    assert_eq!(denied_err.code, "SANDBOX_VIOLATION");
+    assert!(denied_err.message.contains("deny_dirs"), "expected deny_dirs error, got: {}", denied_err.message);
+
+    // Malformed JSON returns Err (caller falls back to strict default)
+    assert!(hush::sandbox::parse_user_sandbox_config("{not json").is_err());
     assert!(ls_out.contains("=== d2 ==="), "ls multi-dir missing d2:\n{}", ls_out);
     assert!(ls_out.contains("a.rs"), "ls -R missing nested a.rs:\n{}", ls_out);
 

@@ -1,5 +1,5 @@
 use crate::error::{format_edit_nearby_context, ApiError};
-use crate::sandbox::{clean_path, validate_sandbox_path, McpExecPolicy};
+use crate::sandbox::{clean_path, is_resolved_within_canon_root, resolve_real_path, validate_sandbox_path, McpExecPolicy, SandboxPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -34,13 +34,45 @@ impl Default for GlobalOptions {
 pub struct ExecContext {
     pub opts: GlobalOptions,
     pub sandbox_root: Option<PathBuf>,
+    pub sandbox_policy: Option<SandboxPolicy>,
     pub extra_clean_env: bool,
     pub exec_policy: Option<Arc<McpExecPolicy>>,
     pub stdin_override: Option<String>,
 }
 
 impl ExecContext {
-    pub fn new(opts: GlobalOptions) -> Self { Self { opts, sandbox_root: None, extra_clean_env: false, exec_policy: None, stdin_override: None } }
+    pub fn new(opts: GlobalOptions) -> Self {
+        let user_cfg = crate::sandbox::load_user_sandbox_config();
+        let policy = if user_cfg.deny_dirs.is_empty() {
+            None
+        } else {
+            Some(SandboxPolicy::from_user_only(&user_cfg))
+        };
+        Self { opts, sandbox_root: None, sandbox_policy: policy, extra_clean_env: false, exec_policy: None, stdin_override: None }
+    }
+
+    pub fn validate_path(&self, target: &Path) -> Result<PathBuf, ApiError> {
+        if let Some(pol) = &self.sandbox_policy {
+            return pol.validate(target);
+        }
+        match &self.sandbox_root {
+            Some(r) => validate_sandbox_path(r, target),
+            None => Ok(clean_path(target)),
+        }
+    }
+
+    pub fn allows_entry(&self, path: &Path, is_symlink: bool) -> bool {
+        if let Some(pol) = &self.sandbox_policy {
+            return pol.allows_entry(path, is_symlink);
+        }
+        let Some(root) = &self.sandbox_root else { return true };
+        let canon_sb = resolve_real_path(root);
+        if is_symlink {
+            is_resolved_within_canon_root(&canon_sb, &resolve_real_path(path))
+        } else {
+            is_resolved_within_canon_root(&canon_sb, path)
+        }
+    }
 
     fn raw_cwd(&self) -> PathBuf {
         let t = self.opts.cwd.trim();
@@ -55,11 +87,13 @@ impl ExecContext {
 
     pub fn resolve_cwd(&self) -> Result<PathBuf, ApiError> {
         let cand = self.raw_cwd();
-        match &self.sandbox_root { Some(r) => validate_sandbox_path(r, &cand), None => Ok(clean_path(&cand)) }
+        self.validate_path(&cand)
     }
 
     pub fn effective_cwd(&self) -> PathBuf {
-        match &self.sandbox_root { Some(r) => validate_sandbox_path(r, &self.raw_cwd()).unwrap_or_else(|_| r.clone()), None => clean_path(&self.raw_cwd()) }
+        self.validate_path(&self.raw_cwd()).unwrap_or_else(|_| {
+            self.sandbox_root.clone().unwrap_or_else(|| clean_path(&self.raw_cwd()))
+        })
     }
 
     fn candidate_path(&self, raw: &str) -> Result<PathBuf, ApiError> {
@@ -69,18 +103,20 @@ impl ExecContext {
 
     pub fn resolve_path(&self, raw: &str) -> Result<PathBuf, ApiError> {
         let cand = self.candidate_path(raw)?;
-        match &self.sandbox_root { Some(r) => validate_sandbox_path(r, &cand), None => Ok(clean_path(&cand)) }
+        self.validate_path(&cand)
     }
 
     pub fn resolve_path_nofollow(&self, raw: &str) -> Result<PathBuf, ApiError> {
         let cleaned = clean_path(&self.candidate_path(raw)?);
-        let Some(root) = &self.sandbox_root else { return Ok(cleaned) };
+        if self.sandbox_policy.is_none() && self.sandbox_root.is_none() {
+            return Ok(cleaned);
+        }
         if std::fs::symlink_metadata(&cleaned).is_ok_and(|m| m.file_type().is_symlink()) {
             if let (Some(parent), Some(name)) = (cleaned.parent(), cleaned.file_name()) {
-                return Ok(validate_sandbox_path(root, parent)?.join(name));
+                return Ok(self.validate_path(parent)?.join(name));
             }
         }
-        validate_sandbox_path(root, &cleaned)
+        self.validate_path(&cleaned)
     }
 
     pub fn resolve_existing(&self, raw: &str) -> Result<PathBuf, ApiError> {

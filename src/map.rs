@@ -1,7 +1,6 @@
 use crate::chunks::{normalize_lines, split_normalized_lines};
 use crate::error::ApiError;
-use crate::fs_ops::{entry_within_sandbox, is_ignored_dir_name, rel_display, DEFAULT_WALK_DEPTH};
-use crate::sandbox::resolve_real_path;
+use crate::fs_ops::{is_ignored_dir_name, rel_display, DEFAULT_WALK_DEPTH};
 use crate::symbols::extract_symbols_for_lines;
 use crate::types::ExecContext;
 use serde_json::{json, Value};
@@ -74,13 +73,12 @@ pub fn build_repo_map(
     let file_cap = if max_files == 0 { 80 } else { max_files };
     let sym_cap = if max_symbols_per_file == 0 { 40 } else { max_symbols_per_file };
     let base_cwd = ctx.effective_cwd();
-    let canon_sb = ctx.sandbox_root.as_deref().map(resolve_real_path);
 
     let (mut text, mut json_files, mut included) = (String::new(), Vec::new(), 0usize);
     let mut truncated = false;
 
     let mut visit = |p: &Path, is_symlink: bool| -> bool {
-        if !entry_within_sandbox(canon_sb.as_deref(), p, is_symlink) {
+        if !ctx.allows_entry(p, is_symlink) {
             return false;
         }
         let syms = extract_file_symbols_with_cwd(&base_cwd, p, sym_cap);

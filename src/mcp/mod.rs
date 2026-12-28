@@ -184,7 +184,9 @@ pub fn parse_mcp_args(ctx: &ExecContext, args: &[String]) -> Result<McpServerCon
     }
     if let Some(raw_dcwd) = cfg.default_cwd.take() {
         let cand = if raw_dcwd.is_absolute() { raw_dcwd } else { cfg.root.join(&raw_dcwd) };
-        let validated = crate::sandbox::validate_sandbox_path(&cfg.root, &cand)?;
+        let user_cfg = crate::sandbox::load_user_sandbox_config();
+        let policy = crate::sandbox::SandboxPolicy::from_root(cfg.root.clone(), &user_cfg);
+        let validated = policy.validate(&cand)?;
         if !validated.is_dir() {
             return Err(ApiError::not_found(format!("--default-cwd directory not found: {}", validated.display())));
         }
