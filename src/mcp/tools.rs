@@ -607,7 +607,7 @@ impl McpToolRuntime {
         } else {
             compact_cmd_label(&display_cmd, 40)
         };
-        let (out, exit_code) = if shell == "direct" {
+        let (mut out, exit_code) = if shell == "direct" {
             let chain = if let Some(ref argv) = a.argv {
                 exec_direct_argv(&ctx, argv, a.raw, None, &a.env, a.timeout_sec, cancel)?
             } else {
@@ -659,6 +659,10 @@ impl McpToolRuntime {
             }
             (o, exit_code)
         };
+        if crate::jsfilter::extract_command_heads(&display_cmd).iter().any(|h| h.program == "hush") {
+            if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
+            out.push_str("[tip: run builtins directly via exec(argv=[\"<cmd>\", ...]) instead of shelling out to 'hush']\n");
+        }
         Ok((out, Some(exit_code)))
     }
 
