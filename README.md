@@ -110,10 +110,17 @@ hush history grep -C 2 "error" <history_id>
 ### Local stdio Mode (Default)
 
 ```bash
-hush mcp --root /path/to/workspace [--readonly] [--max-chars 9216 --max-total-chars 9216]
+# Strict 10 KB inline-spill clients (e.g. Antigravity)
+hush mcp --root /path/to/workspace --max-chars 9216 --max-total-chars 9216
+
+# Generous inline clients (e.g. OpenCode, Claude Code, Codex, Cursor)
+hush mcp --root /path/to/workspace --max-chars 20480 --max-total-chars 51200
 ```
 
 Logs go to `stderr`; `stdout` carries pure JSON-RPC 2.0. When `--root` points to a parent directory (e.g. `C:/work`), pass `cwd` on tool calls (or run `exec(argv=["cd", "..."])`) to target a specific project.
+
+- **Output budgets**: `--max-chars` (default `16384`) caps each step's inline output; `--max-total-chars` (default `0`, unlimited) caps total chars per MCP tool call. Set both to `9216` for clients that spill >10 KB outputs to disk, or `20480` / `51200` for clients with larger inline limits.
+- **Sandbox directories (`~/.hush/config.json`)**: Auto-created on first run / `hush init` with `sandbox.allow_all` (default `false`), `sandbox.allow_dirs` (default `["$TEMP"]`), and `sandbox.deny_dirs` (always denied, highest priority even when `allow_all: true`).
 
 ### Remote Streamable HTTP + OAuth 2.1 (`http` edition)
 

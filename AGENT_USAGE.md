@@ -6,6 +6,7 @@
 {"mcpServers": {"hush": {"command": "hush", "args": ["mcp", "--root", "<workspace-dir>"]}}}
 ```
 CLI one-liners: `claude mcp add hush -- hush mcp` | `codex mcp add hush -- hush mcp`
+Output budget flags (optional): `--max-chars 9216 --max-total-chars 9216` for 10 KB-capped clients (e.g. Antigravity), or `--max-chars 20480 --max-total-chars 51200` for larger-context clients (e.g. OpenCode, Claude Code, Codex, Cursor).
 
 2. Add these rules to your Agent:
 - Use `hush` MCP `exec(argv=[...])` (zero-escape array) for workspace exploration, file management, and external commands; run `exec(argv=["help"])` to list all builtins, `exec(argv=["<cmd>", "--help"])` for flags, and issue parallel calls for independent multi-file reads.

@@ -110,10 +110,17 @@ hush history grep -C 2 "error" <history_id>
 ### 本地 stdio 模式（默认，零网络零鉴权）
 
 ```bash
-hush mcp --root /path/to/workspace [--readonly] [--max-chars 9216 --max-total-chars 9216]
+# 10 KB 严格落盘型客户端（如 Antigravity）
+hush mcp --root /path/to/workspace --max-chars 9216 --max-total-chars 9216
+
+# 大窗口宽松型客户端（如 OpenCode / Claude Code / Codex / Cursor）
+hush mcp --root /path/to/workspace --max-chars 20480 --max-total-chars 51200
 ```
 
 日志输出到 `stderr`，`stdout` 为纯 JSON-RPC 2.0。若 `--root` 指向工作区父目录（如 `C:/work`），调用工具时传入 `cwd`（或执行 `exec(argv=["cd", "..."])`）即可切换子项目。
+
+- **输出字符预算推荐**：`--max-chars`（默认 `16384`）限制单步内联输出，`--max-total-chars`（默认 `0` 不限）限制单次 MCP 调用总字符数。超过 10 KB 会强制落盘的客户端建议设为 `9216 / 9216`，宽松型客户端建议设为 `20480 / 51200`。
+- **用户沙箱配置（`~/.hush/config.json`）**：首次启动或 `hush init` 时自动生成，支持 `sandbox.allow_all`（默认 `false`）、`sandbox.allow_dirs`（默认 `["$TEMP"]`）与 `sandbox.deny_dirs`（最高优先级拒绝列表，即使 `allow_all: true` 也会强制拦截）。
 
 ### 远程 Streamable HTTP + OAuth 2.1（`http` 完整版）
 
