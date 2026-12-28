@@ -682,7 +682,7 @@ pub fn exec_builtin_command(
                     vals.push(json!({ "path": path }));
                 } else {
                     let (t, v) = read_file_lines(ctx, path, start, end, ln)?;
-                    if paths.len() > 1 { out.push_str(&format!("=== {} ===\n", path)); }
+                    if paths.len() > 1 && !piped_out { out.push_str(&format!("=== {} ===\n", path)); }
                     out.push_str(&t);
                     vals.push(v);
                 }

@@ -644,7 +644,7 @@ pub fn format_global_help() -> String {
         "hush {} — Cross-Language Agent-Native Local Shell\n\nUsage:\n  hush [global-options] <command> [args...]\n  hush [global-options] <any-shell-command...>\n  hush help <command> | hush <command> --help\n\nGlobal Options:\n{}",
         CLI_VERSION, format_flag_table(GLOBAL_FLAGS)
     );
-    out.push_str("\nBuilt-in Commands (run `hush <command> --help` for options & examples):\n");
+    out.push_str("\nBuilt-in Commands (flags differ from GNU/Linux — you MUST run `hush <command> --help` before first use of each builtin):\n");
     for cat in ["Read", "Edit", "Exec", "Meta"] {
         out.push_str(&format!("\n  [{}]\n", cat));
         for s in COMMANDS.iter().copied().filter(|s| s.surface.supports_shell() && s.category == cat) {
@@ -658,7 +658,8 @@ pub fn format_global_help() -> String {
 
 pub fn format_mcp_help() -> String {
     format!(
-        "hush {} — Built-in Commands (run [\"<cmd>\", \"--help\"] for flags & examples)\n\
+        "hush {} — Built-in Commands\n\
+         Note: builtin flags differ from GNU/Linux — you MUST run [\"<cmd>\", \"--help\"] before first use of each builtin.\n\
          \n\
          Explore:  ctx, map, tree, ls, find, grep, cat, head, tail, stat\n\
          Text:     wc, sort, uniq, echo, pwd, which\n\

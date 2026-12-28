@@ -2205,23 +2205,31 @@ fn test_cat_soft_tip_threshold_and_slices() {
     let mut mcp_ctx = ctx_for(&dir);
     mcp_ctx.opts.mcp_mode = true;
 
-    // <= 120 lines: zero tip
+    // <= 120 lines and > 120 lines un-sliced: zero injected [tip:] noise in both CLI and MCP
     let (s_cli, _) = read_file_lines(&cli_ctx, "small.txt", None, None, false).unwrap();
     assert!(!s_cli.contains("[tip:"), "120L file must not emit tip");
-
-    // > 120 lines un-sliced: CLI vs MCP soft tip
     let (b_cli, _) = read_file_lines(&cli_ctx, "big.txt", None, None, false).unwrap();
-    assert!(
-        b_cli.contains("[tip: full read of 121L file; prefer 'hush grep' or 'hush map' to read targeted chunks]"),
-        "got:\n{}",
-        b_cli
-    );
+    assert!(!b_cli.contains("[tip:"), "big file must not inject tip:\n{}", b_cli);
     let (b_mcp, _) = read_file_lines(&mcp_ctx, "big.txt", None, None, false).unwrap();
-    assert!(
-        b_mcp.contains("[tip: full read of 121L file; prefer exec(argv=[\"grep\"|\"map\", ...]) to read targeted chunks]"),
-        "got:\n{}",
-        b_mcp
-    );
+    assert!(!b_mcp.contains("[tip:"), "big file in MCP must not inject tip:\n{}", b_mcp);
+
+    // Multi-file cat redirection writes pure concatenated content (no === header, no [tip:])
+    let res = hush::shell::exec_direct_chain(
+        &cli_ctx,
+        &ShellExecRequest {
+            command: "cat small.txt big.txt > merged.txt".into(),
+            shell: Some("direct".into()),
+            cwd: None,
+            env: HashMap::new(),
+            timeout_sec: None,
+        },
+        None,
+    ).unwrap();
+    assert_eq!(res.exit_code, 0);
+    let merged = fs::read_to_string(dir.join("merged.txt")).unwrap();
+    assert!(!merged.contains("=== small.txt ==="), "redirected cat must not inject file header");
+    assert!(!merged.contains("[tip:"), "redirected cat must not inject tip");
+    assert_eq!(merged.lines().count(), 241);
 
     // Sliced read of > 120L file: zero tip
     let (sl1, _) = read_file_lines(&cli_ctx, "big.txt", Some(1), Some(40), false).unwrap();
@@ -2757,8 +2765,8 @@ fn test_grep_compact_multi_match_threshold_and_kind_tip() {
         out_all
     );
     assert!(
-        out_all.contains("[tip: narrow matches with -k def|ref|fn|struct|class|ns]"),
-        "missing -k tip when kind omitted:\n{}",
+        !out_all.contains("[tip:"),
+        "grep compact output must not inject [tip:] noise:\n{}",
         out_all
     );
 

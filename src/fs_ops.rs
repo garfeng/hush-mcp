@@ -701,9 +701,6 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
             if total_chunks > GREP_EXPAND_MAX_CHUNKS {
                 let ordered: Vec<&GrepChunk> = all_defs.iter().chain(all_refs.iter()).collect();
                 text.push_str(&format_compact_grep_groups(&matched_files, &ordered));
-                if req_kind == "all" {
-                    text.push_str("[tip: narrow matches with -k def|ref|fn|struct|class|ns]\n");
-                }
             } else {
                 for ch in &all_defs {
                     text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
@@ -776,20 +773,13 @@ pub fn read_file_lines(ctx: &ExecContext, raw_spec: &str, start_override: Option
     let total = lines.len();
     let is_sliced = start_override.is_some() || end_override.is_some() || slice_start.is_some() || slice_end.is_some();
     let (start, end) = (start_override.or(slice_start).unwrap_or(1).max(1), end_override.or(slice_end).unwrap_or(total).min(total));
-    let (mut out, j_start, j_end) = if start <= total && end >= start {
+    let (out, j_start, j_end) = if start <= total && end >= start {
         (format_line_slice(&lines[(start - 1)..end], start, total, line_numbers), start, end)
     } else if is_sliced && start > total {
         (format!("(EOF: file has {} lines)\n", total), 0, 0)
     } else {
         (String::new(), 0, 0)
     };
-    if !is_sliced && total > 120 {
-        if ctx.opts.mcp_mode {
-            out.push_str(&format!("[tip: full read of {}L file; prefer exec(argv=[\"grep\"|\"map\", ...]) to read targeted chunks]\n", total));
-        } else {
-            out.push_str(&format!("[tip: full read of {}L file; prefer 'hush grep' or 'hush map' to read targeted chunks]\n", total));
-        }
-    }
     let val = json!({ "path": path.display().to_string(), "sha256": sha, "total_lines": total, "start_line": j_start, "end_line": j_end, "content": &out });
     Ok((out, val))
 }
