@@ -3152,6 +3152,53 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
     );
     assert_eq!(long_first.chars().count(), 40);
     assert!(long_first.ends_with("..."));
+
+    // Piped/redirected grep, head, tail must emit raw lines (no @@ headers or implicit line numbers)
+    fs::write(dir.join("pipe_sample.txt"), "alpha\nbeta\ngamma\ndelta\n").unwrap();
+    let pipe_grep_wc = hush::shell::exec_direct_argv(
+        &gctx,
+        &["echo".into(), "你好世界".into(), "|".into(), "grep".into(), "你好".into(), "|".into(), "wc".into(), "-l".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    assert_eq!(pipe_grep_wc.steps[0].stdout.trim(), "1", "echo | grep | wc -l must be 1");
+
+    let redir_grep = hush::shell::exec_direct_argv(
+        &gctx,
+        &["echo".into(), "你好世界".into(), "|".into(), "grep".into(), "你好".into(), ">".into(), "tmp_pipe.txt".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    assert_eq!(redir_grep.exit_code, 0);
+    assert_eq!(fs::read_to_string(dir.join("tmp_pipe.txt")).unwrap(), "你好世界\n");
+
+    let redir_grep_n = hush::shell::exec_direct_argv(
+        &gctx,
+        &["echo".into(), "你好世界".into(), "|".into(), "grep".into(), "-n".into(), "你好".into(), ">".into(), "tmp_pipe_n.txt".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    assert_eq!(redir_grep_n.exit_code, 0);
+    assert_eq!(fs::read_to_string(dir.join("tmp_pipe_n.txt")).unwrap(), "1:你好世界\n");
+
+    let pipe_head_wc = hush::shell::exec_direct_argv(
+        &gctx,
+        &["head".into(), "-n".into(), "3".into(), "pipe_sample.txt".into(), "|".into(), "wc".into(), "-l".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    assert_eq!(pipe_head_wc.steps[0].stdout.trim(), "3", "head -n 3 | wc -l must be 3");
+
+    let pipe_file_grep = hush::shell::exec_direct_argv(
+        &gctx,
+        &["grep".into(), "beta".into(), "pipe_sample.txt".into(), ">".into(), "tmp_fgrep.txt".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    assert_eq!(pipe_file_grep.exit_code, 0);
+    assert_eq!(fs::read_to_string(dir.join("tmp_fgrep.txt")).unwrap(), "beta\n");
+
+    let pipe_zero_grep = hush::shell::exec_direct_argv(
+        &gctx,
+        &["grep".into(), "NO_SUCH_LINE".into(), "pipe_sample.txt".into(), "|".into(), "wc".into(), "-l".into()],
+        false, None, &HashMap::new(), None, None,
+    ).unwrap();
+    assert_eq!(pipe_zero_grep.steps[0].stdout.trim(), "0", "0-match piped grep | wc -l must be 0");
     assert!(ls_out.contains("=== d2 ==="), "ls multi-dir missing d2:\n{}", ls_out);
     assert!(ls_out.contains("a.rs"), "ls -R missing nested a.rs:\n{}", ls_out);
 

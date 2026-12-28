@@ -246,6 +246,7 @@ pub struct GrepOptions {
     pub context: usize, pub before_context: usize, pub after_context: usize,
     pub explicit_context: bool,
     pub limit: usize, pub max_depth: usize, pub files_only: bool, pub count_only: bool,
+    pub line_numbers: bool, pub raw: bool,
 }
 impl Default for GrepOptions {
     fn default() -> Self {
@@ -256,6 +257,7 @@ impl Default for GrepOptions {
             context: 1, before_context: 0, after_context: 0,
             explicit_context: false,
             limit: 200, max_depth: DEFAULT_WALK_DEPTH, files_only: false, count_only: false,
+            line_numbers: false, raw: false,
         }
     }
 }
@@ -625,7 +627,29 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
     let mut def_files: Vec<String> = Vec::new();
     let mut def_files_seen: HashSet<String> = HashSet::new();
     if !opts.files_only && !opts.count_only && !matched_files.is_empty() {
-        if opts.explicit_context {
+        if opts.raw {
+            let multi_target = roots.len() > 1 || roots.iter().any(|r| r.is_dir());
+            let (raw_b, raw_a) = if opts.explicit_context { (before_ctx, after_ctx) } else { (0, 0) };
+            for mf in &matched_files {
+                let mut emitted = std::collections::BTreeSet::new();
+                for &h1 in &mf.hit_lines {
+                    let h = h1.saturating_sub(1);
+                    let lo = h.saturating_sub(raw_b);
+                    let hi = (h + raw_a).min(mf.lines.len().saturating_sub(1));
+                    for idx in lo..=hi {
+                        if emitted.insert(idx) {
+                            let line = &mf.lines[idx];
+                            match (multi_target, opts.line_numbers) {
+                                (true, true) => text.push_str(&format!("{}:{}:{}\n", mf.rel, idx + 1, line)),
+                                (true, false) => text.push_str(&format!("{}:{}\n", mf.rel, line)),
+                                (false, true) => text.push_str(&format!("{}:{}\n", idx + 1, line)),
+                                (false, false) => { text.push_str(line); text.push('\n'); }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if opts.explicit_context {
             let mut explicit_chunks = Vec::new();
             for (fi, mf) in matched_files.iter().enumerate() {
                 explicit_chunks.extend(build_explicit_chunks(fi, mf, before_ctx, after_ctx));
@@ -715,7 +739,7 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
         }
     }
 
-    if results.is_empty() {
+    if results.is_empty() && !opts.raw {
         text.push_str("(0 matches)\n");
         if !opts.fixed && opts.pattern.contains("\\|") {
             text.push_str("[hint: hush grep uses ERE regex — use '|' instead of '\\|' for alternation]\n");

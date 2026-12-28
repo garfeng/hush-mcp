@@ -51,12 +51,47 @@ pub fn apply_view(text: &str, opts: &ViewOptions) -> Result<(String, Value), Api
             let n = if opts.lines == 0 { 50 } else { opts.lines };
             let (s, e) = if opts.mode == "tail" { (total.saturating_sub(n), total) } else { (0, n.min(total)) };
             let slice = &lines[s..e];
-            Ok((format_line_slice(slice, s + 1, total, opts.line_numbers), json!({ "mode": opts.mode, "lines": slice.len(), "total_lines": total, "start_line": if slice.is_empty() { 0 } else { s + 1 }, "end_line": e })))
+            let rendered = if opts.raw {
+                let mut buf = String::new();
+                for (i, line) in slice.iter().enumerate() {
+                    if opts.line_numbers {
+                        buf.push_str(&format!("{}:{}\n", s + 1 + i, line));
+                    } else {
+                        buf.push_str(line);
+                        buf.push('\n');
+                    }
+                }
+                buf
+            } else {
+                format_line_slice(slice, s + 1, total, opts.line_numbers)
+            };
+            Ok((rendered, json!({ "mode": opts.mode, "lines": slice.len(), "total_lines": total, "start_line": if slice.is_empty() { 0 } else { s + 1 }, "end_line": e })))
         }
         "grep" => {
             let m = LineMatcher::new(&opts.pattern, opts.ignore_case, opts.fixed);
             let hits: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| m.is_match(l)).map(|(i, _)| i).take(if opts.limit == 0 { 100 } else { opts.limit }).collect();
-            Ok((format_grep_hunks(None, &lines, &hits, opts.context, opts.context, true), json!({ "mode": "grep", "pattern": opts.pattern, "matched_lines": hits.len(), "total_lines": total })))
+            let rendered = if opts.raw {
+                let mut buf = String::new();
+                let mut emitted = std::collections::BTreeSet::new();
+                for &h in &hits {
+                    let lo = h.saturating_sub(opts.context);
+                    let hi = (h + opts.context).min(total.saturating_sub(1));
+                    for idx in lo..=hi {
+                        if emitted.insert(idx) {
+                            if opts.line_numbers {
+                                buf.push_str(&format!("{}:{}\n", idx + 1, lines[idx]));
+                            } else {
+                                buf.push_str(lines[idx]);
+                                buf.push('\n');
+                            }
+                        }
+                    }
+                }
+                buf
+            } else {
+                format_grep_hunks(None, &lines, &hits, opts.context, opts.context, true)
+            };
+            Ok((rendered, json!({ "mode": "grep", "pattern": opts.pattern, "matched_lines": hits.len(), "total_lines": total })))
         }
         "fuzzy" => Ok(apply_fuzzy_view(&lines, opts)),
         _ => Ok((text.into(), json!({ "mode": "none", "total_lines": total }))),

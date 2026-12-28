@@ -13,6 +13,7 @@ pub const CLIENT_INLINE_CHARS: usize = 16384;
 pub struct ViewOptions {
     pub mode: String, pub pattern: String, pub lines: usize, pub context: usize,
     pub limit: usize, pub ignore_case: bool, pub is_regex: bool, pub fixed: bool, pub line_numbers: bool,
+    pub raw: bool,
 }
 impl ViewOptions { pub fn active(&self) -> bool { !self.mode.is_empty() } }
 

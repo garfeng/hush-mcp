@@ -709,7 +709,7 @@ pub fn exec_builtin_command(
             if p.pos().is_empty() {
                 if !stdin_bytes.is_empty() {
                     let content = String::from_utf8_lossy(stdin_bytes);
-                    let (t, meta) = apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, ..Default::default() })?;
+                    let (t, meta) = apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, raw: piped_out, ..Default::default() })?;
                     return Ok((t, meta));
                 }
                 return Err(ApiError::usage(format!("usage: hush {} [-n N | -N] [--line-numbers] <file> [...]", spec.name)));
@@ -718,9 +718,9 @@ pub fn exec_builtin_command(
             for path in p.pos() {
                 let bytes = read_text_file_bounded(&ctx.resolve_existing(path)?)?;
                 let content = String::from_utf8_lossy(&bytes);
-                let (t, meta) = apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, ..Default::default() })?;
+                let (t, meta) = apply_view(&content, &ViewOptions { mode: lower.clone(), lines: n, line_numbers: ln, raw: piped_out, ..Default::default() })?;
                 vals.push(json!({ "path": path, "start_line": meta["start_line"], "end_line": meta["end_line"], "total_lines": meta["total_lines"], "lines": meta["lines"], "content": t }));
-                if p.pos().len() > 1 { out.push_str(&format!("=== {} ===\n", path)); }
+                if !piped_out && p.pos().len() > 1 { out.push_str(&format!("=== {} ===\n", path)); }
                 out.push_str(&t);
             }
             Ok((out, one_or_many_json(vals)))
@@ -774,6 +774,8 @@ pub fn exec_builtin_command(
                     fixed,
                     context: p.num_opt("-C")?.unwrap_or(0),
                     limit: p.num_or("-m", 200)?,
+                    line_numbers: p.has("-n"),
+                    raw: piped_out,
                     ..Default::default()
                 };
                 return apply_view(&content, &vo);
@@ -798,6 +800,8 @@ pub fn exec_builtin_command(
                 explicit_context,
                 limit: p.num_or("-m", 200)?,
                 max_depth: p.num_or("-d", DEFAULT_WALK_DEPTH)?,
+                line_numbers: p.has("-n"),
+                raw: piped_out,
             };
             grep_search(ctx, &gopts)
         })(),
