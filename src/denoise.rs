@@ -76,10 +76,10 @@ pub fn format_single_footer(cmd: &str, filter: &str, hid: &str, raw_lines: usize
     format_single_footer_for(cmd, filter, hid, raw_lines, truncated, compressed, generic, false, false)
 }
 
-pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: usize, truncated: bool, compressed: bool, generic: bool, mcp_mode: bool, debug: bool) -> String {
+pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: usize, truncated: bool, compressed: bool, generic: bool, mcp_mode: bool, _debug: bool) -> String {
     if !truncated && !compressed { return String::new(); }
     let suf = if generic { format!("; write .hush/filters/{}.js for tailored filtering", suggest_filter_name(cmd)) } else { String::new() };
-    let mut base = if mcp_mode {
+    if mcp_mode {
         if truncated {
             if !hid.is_empty() { format!("[truncated -> ({}L) exec(argv=[\"history\", \"cat\"|\"grep\"|\"full\", \"{}\"]) or full=true{}]", raw_lines, hid, suf) }
             else { format!("[pass full=true or max_chars=N for complete output{}]", suf) }
@@ -95,21 +95,7 @@ pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: u
         format!("[filtered by {} -> ({}L) hush history cat -s A -e B {} | hush history full {} (or --full){}]", filter, raw_lines, hid, hid, suf)
     } else {
         format!("[filtered by {} -> ({}L) pass --full for raw output{}]", filter, raw_lines, suf)
-    };
-    if debug {
-        let is_js_filtered = compressed && !filter.is_empty() && filter != "builtin.js" && filter != "fallback" && filter != "raw";
-        let (tag, status) = match (is_js_filtered, truncated) {
-            (true, true) => (format!("FILTERED BY {} + TRUNCATED", filter), format!("filtered by {} and truncated by budget", filter)),
-            (true, false) => (format!("FILTERED BY {}", filter), format!("filtered by {}", filter)),
-            (false, true) => ("TRUNCATED".into(), "truncated by budget".into()),
-            (false, false) => ("FILTERED".into(), "compressed/filtered".into()),
-        };
-        base.push_str(&format!(
-            "\n[HUSH-DEBUG: {}] Output was {}. If this hid needed info, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.",
-            tag, status
-        ));
     }
-    base
 }
 
 pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
@@ -120,6 +106,17 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
 
     if !req.opts.view.active() && req.opts.full_output {
         if req.record_stats { record_stat_ext(req.command, raw_bytes, raw_combined.len(), "raw", req.exit_code, req.source_tag, 0); }
+        if req.opts.debug {
+            crate::debug_log::push_trace(crate::debug_log::DenoiseTrace {
+                cmd: req.command.into(),
+                filter_name: "raw".into(),
+                history_id: String::new(),
+                truncated: false,
+                raw_text: raw_combined.clone(),
+                filtered_text: raw_combined.clone(),
+                final_text: raw_combined.clone(),
+            });
+        }
         return DenoiseResult { text: raw_combined, summary: default_sum, filter_name: "raw".into(), truncated: false, compressed: false, custom_rule_matched: false, raw_lines: raw_line_count, emitted_lines: raw_line_count, history_id: String::new(), raw_bytes };
     }
 
@@ -148,6 +145,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
             (t, sum, fname.clone(), trunc, gen, !gen && fname != "builtin.js", comb, false)
         };
 
+    let filtered_before_cap = if req.opts.debug { text.clone() } else { String::new() };
     if !skip_cap && max_inline > 0 && text.len() > max_inline && text.chars().count() > max_inline {
         text = truncate_head_tail(&text, max_inline).0;
         truncated = true;
@@ -170,6 +168,17 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
     if summary.is_empty() { summary = format!("exit={}", req.exit_code); }
     if req.record_stats {
         record_stat_ext(req.command, raw_bytes, text.len(), &filter_name, req.exit_code, req.source_tag, 0);
+    }
+    if req.opts.debug {
+        crate::debug_log::push_trace(crate::debug_log::DenoiseTrace {
+            cmd: req.command.into(),
+            filter_name: filter_name.clone(),
+            history_id: history_id.clone(),
+            truncated,
+            raw_text: raw_combined,
+            filtered_text: filtered_before_cap,
+            final_text: text.clone(),
+        });
     }
     DenoiseResult { text, summary, filter_name, truncated, compressed, custom_rule_matched: custom, raw_lines: raw_line_count, emitted_lines, history_id, raw_bytes }
 }

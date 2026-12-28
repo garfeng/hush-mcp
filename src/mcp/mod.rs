@@ -332,7 +332,12 @@ pub fn handle_jsonrpc_request_with_session(
     let params = req.get("params");
 
     match method {
-        "initialize" => id.map(|r| rpc_ok(r, runtime.server_info())),
+        "initialize" => {
+            if session_id.is_none() {
+                runtime.rotate_stdio_session();
+            }
+            id.map(|r| rpc_ok(r, runtime.server_info()))
+        }
         "notifications/initialized" | "notifications/cancelled" | "notifications/roots/list_changed" => None,
         "ping" => id.map(|r| rpc_ok(r, json!({}))),
         "tools/list" => id.map(|r| rpc_ok(r, runtime.list_tools(principal))),

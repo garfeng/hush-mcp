@@ -140,7 +140,6 @@ impl ExecContext {
             eprintln!("error: {}", err);
             let nb = format_edit_nearby_context(err);
             if !nb.is_empty() { eprintln!("{}", nb); }
-            eprintln!("tip: if this error is caused by hush itself, record feedback via: hush feedback \"<note>\"");
         }
         err.exit_code()
     }

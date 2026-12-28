@@ -2,6 +2,7 @@ pub mod args;
 pub mod chunks;
 pub mod cli;
 pub mod ctx;
+pub mod debug_log;
 pub mod denoise;
 pub mod error;
 pub mod feedback;

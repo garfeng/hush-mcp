@@ -1897,7 +1897,8 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     assert!(!mcp_footer.contains("hush history"), "MCP footer must not suggest CLI hush history: {}", mcp_footer);
     let cli_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, false, false);
     let dbg_footer = hush::denoise::format_single_footer_for("cargo test", "cargo.js", "abc123", 500, true, true, false, true, true);
-    assert!(dbg_footer.contains("[HUSH-DEBUG: FILTERED BY cargo.js + TRUNCATED]"), "got:\n{}", dbg_footer);
+    assert!(!dbg_footer.contains("[HUSH-DEBUG:"), "debug mode must not inject banner noise:\n{}", dbg_footer);
+    assert_eq!(dbg_footer, mcp_footer);
     assert!(cli_footer.contains("hush history cat"), "got: {}", cli_footer);
 
     // 8. MCP context sets mcp_mode=true and HUSH_IN_MCP=1; status works via hush(argv=["status"])

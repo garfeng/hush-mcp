@@ -552,7 +552,7 @@ cmd!(CMD_MCP, "mcp", "Meta", "Start stdio / Streamable HTTP MCP server or manage
         vl!(&["--root"], "<dir>", None, "Hard workspace sandbox root (default: cwd)"),
         vl!(&["--default-cwd"], "<dir>", None, "Initial session working directory inside --root", &["--cwd"]),
         sw!(&["--readonly"], "Disable write & external exec commands (allow read-only builtins only)"),
-        sw!(&["--debug"], "Enable strict [HUSH-DEBUG] self-diagnostic directives on errors, filtering, truncation, and grep/batch friction"),
+        sw!(&["--debug"], "Record per-session structured debug JSONL logs (raw/filtered/final text & errors) to ~/.hush/debug/"),
         vl!(&["--max-chars"], "<N>", Some("16384"), "Default per-tool / per-step inline character budget"),
         vl!(&["--max-total-chars"], "<N>", Some("0"), "Max total chars per MCP tool call (0 = unlimited)"),
         vl!(&["--exec-allow"], "<rules>", None, "Comma-separated allowed command prefixes/regexes"), vl!(&["--exec-deny"], "<rules>", None, "Comma-separated denied command prefixes/regexes"),

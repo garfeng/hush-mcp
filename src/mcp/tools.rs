@@ -1,5 +1,6 @@
 use crate::args::{format_command_help, format_mcp_help, CMD_EDIT, CMD_JOBS, CMD_RUN, CMD_WRITE, GLOBAL_FLAGS};
 use crate::chunks::clamp_chars_head_tail;
+use crate::debug_log::{clear_traces, new_stdio_session_id, take_traces, DebugEvent, DebugLogger};
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::{format_edit_nearby_context, ApiError};
 use crate::fs_ops::{
@@ -53,6 +54,8 @@ pub struct McpToolRuntime {
     pub jobs: Arc<JobManager>,
     pub readonly: bool,
     pub debug: bool,
+    pub debug_logger: Arc<DebugLogger>,
+    pub stdio_session_id: Arc<Mutex<String>>,
     pub exec_policy: Arc<McpExecPolicy>,
     pub history_dir: String,
     pub audit: Arc<McpAuditLogger>,
@@ -159,6 +162,8 @@ impl McpToolRuntime {
             jobs: Arc::new(JobManager::new()),
             readonly,
             debug: false,
+            debug_logger: Arc::new(DebugLogger::new(false)),
+            stdio_session_id: Arc::new(Mutex::new(new_stdio_session_id())),
             exec_policy,
             history_dir,
             audit,
@@ -175,7 +180,18 @@ impl McpToolRuntime {
 
     pub fn with_debug(mut self, debug: bool) -> Self {
         self.debug = debug;
+        self.debug_logger = Arc::new(DebugLogger::new(debug));
         self
+    }
+
+    pub fn with_debug_dir(mut self, dir: PathBuf) -> Self {
+        self.debug = true;
+        self.debug_logger = Arc::new(DebugLogger::with_dir(true, Some(dir)));
+        self
+    }
+
+    pub fn rotate_stdio_session(&self) {
+        *self.stdio_session_id.lock().unwrap_or_else(|e| e.into_inner()) = new_stdio_session_id();
     }
 
     pub fn effective_session_cwd(&self, session_id: Option<&str>) -> PathBuf {
@@ -302,16 +318,11 @@ impl McpToolRuntime {
 
     pub fn server_info(&self) -> Value {
         let root_str = self.workspace_root.display().to_string();
-        let mut instructions = format!(
+        let instructions = format!(
             "MCP root: {}. Pass `cwd` or run `exec(argv=[\"cd\", \"...\"])` for subprojects.\n{}",
             root_str,
             crate::init::mcp_rules_from_agent_usage()
         );
-        if self.debug {
-            instructions.push_str(
-                "\n[HUSH-DEBUG MODE] Whenever a hush error, filter, truncation, or grep miss adds turns: (1) log via exec(argv=[\"feedback\", \"<cause & fix>\"]), (2) design a fix in your reasoning, and (3) add a HUSH Debug Friction Report to your final reply."
-            );
-        }
         json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "capabilities": { "tools": { "listChanged": false } },
@@ -382,6 +393,9 @@ impl McpToolRuntime {
         let start = Instant::now();
         let client_id = principal.map(|p| p.client_id.clone()).unwrap_or_else(|| "stdio".into());
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
+        if self.debug_logger.is_enabled() {
+            clear_traces();
+        }
 
         let result: Result<(String, Option<i32>), ApiError> = match tool_name {
             "exec" => {
@@ -409,13 +423,83 @@ impl McpToolRuntime {
             .unwrap_or_default();
 
         let explicit_full = args.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
+        let log_mode = if session_id.is_some() { "mcp-http" } else { "mcp-stdio" };
+        let log_sid = || {
+            session_id.map(str::to_string).unwrap_or_else(|| {
+                self.stdio_session_id.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            })
+        };
+        let log_cwd = || {
+            args.get("cwd")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| self.effective_session_cwd(session_id).display().to_string())
+        };
+        let log_argv = || -> Vec<String> {
+            args.get("argv")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default()
+        };
+        let log_cmd = || {
+            args.get("command")
+                .or_else(|| args.get("cmd"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let log_path = || {
+            args.get("path")
+                .or_else(|| args.get("file_path"))
+                .or_else(|| args.get("file"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+
         match result {
             Ok((mut text, exit_code)) => {
+                let pre_clamp = if self.debug_logger.is_enabled() { Some(text.clone()) } else { None };
+                let mut budget_truncated = false;
                 if self.max_total_chars > 0 && !explicit_full && text.chars().count() > self.max_total_chars {
                     text = clamp_chars_head_tail(&text, self.max_total_chars);
-                    if self.debug && !text.contains("[HUSH-DEBUG:") {
-                        text.push_str("\n[HUSH-DEBUG: TRUNCATED] If this hid needed info, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.");
-                    }
+                    budget_truncated = true;
+                }
+                if self.debug_logger.is_enabled() {
+                    let traces = take_traces();
+                    let (raw_text, filtered_text, filter_name, history_id, trace_truncated) = if !traces.is_empty() {
+                        let raw = traces.iter().map(|t| t.raw_text.as_str()).collect::<Vec<_>>().join("\n");
+                        let flt = traces.iter().map(|t| t.filtered_text.as_str()).collect::<Vec<_>>().join("\n");
+                        let fname = traces.iter().filter(|t| !t.filter_name.is_empty()).map(|t| t.filter_name.as_str()).collect::<Vec<_>>().join(",");
+                        let hid = traces.iter().filter(|t| !t.history_id.is_empty()).map(|t| t.history_id.as_str()).collect::<Vec<_>>().join(",");
+                        let tr = traces.iter().any(|t| t.truncated);
+                        (raw, flt, fname, hid, tr)
+                    } else {
+                        let base = pre_clamp.unwrap_or_else(|| text.clone());
+                        (base.clone(), base, String::new(), String::new(), false)
+                    };
+                    self.debug_logger.record(DebugEvent {
+                        mode: log_mode.into(),
+                        session_id: log_sid(),
+                        cwd: log_cwd(),
+                        tool: tool_name.into(),
+                        argv: log_argv(),
+                        cmd: log_cmd(),
+                        path: log_path(),
+                        exit_code,
+                        duration_ms,
+                        error: None,
+                        filter_name,
+                        history_id,
+                        truncated: trace_truncated || budget_truncated,
+                        raw_chars: raw_text.chars().count(),
+                        filtered_chars: filtered_text.chars().count(),
+                        final_chars: text.chars().count(),
+                        raw_text,
+                        filtered_text,
+                        final_text: text.clone(),
+                        ..Default::default()
+                    });
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
                 json!({ "content": [{ "type": "text", "text": text }], "isError": exit_code.is_some_and(|c| c != 0) })
@@ -423,15 +507,28 @@ impl McpToolRuntime {
             Err(e) => {
                 self.audit.log(McpAuditEvent { event: "mcp_tool_denied_or_error".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, duration_ms, denied_reason: format!("{}: {}", e.code, e.message), ..Default::default() });
                 let extra = format_edit_nearby_context(&e);
-                let mut err_text = if extra.is_empty() {
+                let err_text = if extra.is_empty() {
                     format!("error [{}]: {}", e.code, e.message)
                 } else {
                     format!("error [{}]: {}\n{}", e.code, e.message, extra)
                 };
-                if self.debug {
-                    err_text.push_str("\n[HUSH-DEBUG: ERROR] If hush caused this, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.");
-                } else {
-                    err_text.push_str("\ntip: if caused by hush, log via exec(argv=[\"feedback\", \"<note>\"])");
+                if self.debug_logger.is_enabled() {
+                    let _ = take_traces();
+                    self.debug_logger.record(DebugEvent {
+                        mode: log_mode.into(),
+                        session_id: log_sid(),
+                        cwd: log_cwd(),
+                        tool: tool_name.into(),
+                        argv: log_argv(),
+                        cmd: log_cmd(),
+                        path: log_path(),
+                        exit_code: None,
+                        duration_ms,
+                        error: Some(format!("{}: {}", e.code, e.message)),
+                        final_chars: err_text.chars().count(),
+                        final_text: err_text.clone(),
+                        ..Default::default()
+                    });
                 }
                 json!({ "content": [{ "type": "text", "text": err_text }], "isError": true })
             }

@@ -1793,8 +1793,9 @@ fn test_mcp_no_arg_help_and_builtin_help_flags() {
 }
 
 #[test]
-fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
+fn test_mcp_debug_mode_silent_jsonl_logging_and_session_isolation() {
     let dir = temp_dir("mcp_debug_mode");
+    let dbg_dir = dir.join("debug_logs");
     fs::write(dir.join("code.rs"), "pub fn target_fn() -> i32 { 1 }\n").unwrap();
     let big: String = (1..=80).map(|i| format!("row_{:03}_0123456789abcdef0123456789\n", i)).collect();
     fs::write(dir.join("big.txt"), &big).unwrap();
@@ -1808,11 +1809,11 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
         Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
     )
     .with_budgets(16384, 800)
-    .with_debug(true);
+    .with_debug_dir(dbg_dir.clone());
 
-    // 1. initialize instructions & status report debug mode
+    // 1. initialize instructions stay clean (no [HUSH-DEBUG MODE] banner); status reports debug: true
     let info = runtime.server_info();
-    assert!(info["instructions"].as_str().unwrap().contains("[HUSH-DEBUG MODE]"));
+    assert!(!info["instructions"].as_str().unwrap().contains("[HUSH-DEBUG"));
     let st = handle_jsonrpc_request(
         &runtime,
         &json!({ "jsonrpc": "2.0", "id": 501, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["status"] } } }),
@@ -1820,7 +1821,7 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
     ).unwrap();
     assert!(st["result"]["content"][0]["text"].as_str().unwrap().contains("debug: true"));
 
-    // 2. Error response emits mandatory [HUSH-DEBUG: ERROR] instead of soft tip
+    // 2. Error response stays clean (no [HUSH-DEBUG: ERROR] or feedback tip noise)
     let err = handle_jsonrpc_request(
         &runtime,
         &json!({
@@ -1831,9 +1832,10 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
     ).unwrap();
     assert_eq!(err["result"]["isError"], json!(true));
     let err_txt = err["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(err_txt.contains("[HUSH-DEBUG: ERROR]"), "got:\n{}", err_txt);
+    assert!(!err_txt.contains("[HUSH-DEBUG:"), "got:\n{}", err_txt);
+    assert!(!err_txt.contains("feedback"), "got:\n{}", err_txt);
 
-    // 3. hush grep emits [HUSH-DEBUG: GREP]
+    // 3. hush grep stays clean (no [HUSH-DEBUG: GREP])
     let gr = handle_jsonrpc_request(
         &runtime,
         &json!({
@@ -1843,9 +1845,9 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
         None, "stdio", None, None,
     ).unwrap();
     let gr_txt = gr["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(gr_txt.contains("[HUSH-DEBUG: GREP]"), "got:\n{}", gr_txt);
+    assert!(!gr_txt.contains("[HUSH-DEBUG:"), "got:\n{}", gr_txt);
 
-    // 4. hush cat budget truncation emits [HUSH-DEBUG: TRUNCATED]
+    // 4. hush cat budget truncation stays clean and logs raw_text vs truncated final_text
     let bt = handle_jsonrpc_request(
         &runtime,
         &json!({
@@ -1855,9 +1857,39 @@ fn test_mcp_debug_mode_directives_on_error_grep_batch_and_status() {
         None, "stdio", None, None,
     ).unwrap();
     let bt_txt = bt["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(bt_txt.contains("[HUSH-DEBUG: TRUNCATED]"), "got:\n{}", bt_txt);
+    assert!(!bt_txt.contains("[HUSH-DEBUG:"), "got:\n{}", bt_txt);
 
-    // 5. CLI --debug flag parses into McpServerConfig
+    // Verify per-session JSONL file recorded 4 sequential events with full before/after text & error
+    let files: Vec<_> = fs::read_dir(&dbg_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    assert_eq!(files.len(), 1, "expected 1 stdio session file, got {:?}", files);
+    let lines: Vec<Value> = fs::read_to_string(&files[0]).unwrap()
+        .lines().filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0]["seq"], 1);
+    assert_eq!(lines[1]["seq"], 2);
+    assert!(lines[1]["error"].as_str().unwrap().contains("NOT_FOUND"));
+    assert_eq!(lines[2]["seq"], 3);
+    assert_eq!(lines[3]["seq"], 4);
+    assert_eq!(lines[3]["truncated"], true);
+    assert!(lines[3]["raw_chars"].as_u64().unwrap() > lines[3]["final_chars"].as_u64().unwrap());
+    assert!(lines[3]["raw_text"].as_str().unwrap().contains("row_040_"));
+
+    // 5. initialize rotates stdio session to a separate JSONL file
+    let _ = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 505, "method": "initialize", "params": {} }),
+        None, "stdio", None, None,
+    ).unwrap();
+    let _ = handle_jsonrpc_request(
+        &runtime,
+        &json!({ "jsonrpc": "2.0", "id": 506, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["status"] } } }),
+        None, "stdio", None, None,
+    ).unwrap();
+    let files_after: Vec<_> = fs::read_dir(&dbg_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    assert_eq!(files_after.len(), 2, "initialize must rotate stdio session file, got {:?}", files_after);
+
+    // 6. CLI --debug flag parses into McpServerConfig
     let ctx = hush::types::ExecContext::new(hush::types::GlobalOptions::default());
     let cfg = hush::mcp::parse_mcp_args(&ctx, &["--debug".into()]).unwrap();
     assert!(cfg.debug);

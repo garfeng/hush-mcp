@@ -712,9 +712,6 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
                     text.push_str(&format_grep_chunk(&matched_files[ch.file_idx], ch));
                 }
             }
-            if ctx.opts.debug && !results.is_empty() {
-                text.push_str("[HUSH-DEBUG: GREP] If this forced extra cat/grep, log via exec(argv=[\"feedback\", ...]), design a fix, and report to user.\n");
-            }
 
             if kind_fallback {
                 let mut avail_by_ext: BTreeMap<String, Vec<String>> = BTreeMap::new();
