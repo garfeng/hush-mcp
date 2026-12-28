@@ -27,6 +27,32 @@ hush stats (last 30 days) — runs: 362 (cli: 0, batch: 0/0, mcp: 362)
 
 External build/test output drops by **85.8%** (`pwsh` **91.4%**, `cargo` **81.1%**) without hiding compiler errors or test failures, and every raw output is archived locally under a 6-char `history_id` so nothing is ever lost.
 
+### Controlled A/B Benchmarks (Built-in Tools Only vs. `hush` MCP Only)
+
+Same coding agent (`OpenCode`, `build` mode), same model (`DeepSeek-Flash`), identical prompt, and locked test suites (0 test files modified; 100% pass rate in both groups).
+
+#### 1. Real-World `.NET` / Native-Interop Library (643 unit tests, 26 failing → 643/643 passing)
+
+| Metric | Built-in Tools Only | `hush` MCP Only (`v2.1.19`) | Delta |
+| --- | ---: | ---: | ---: |
+| **Grand Total Tokens** | 3,971,131 | **2,222,457** | **-44.0% (-1.75M)** |
+| **Uncached Input** | 153,154 | **94,499** | **-38.3%** |
+| **Cache Read** | 3,790,976 | **2,102,400** | **-44.5%** |
+| **Final Context Window** | 178,787 | **118,112** | **-33.9%** |
+| **Tool Output Chars** | 376,291 | **269,331** | **-28.4%** |
+| **File Edit Calls** | 15 | **6** (batched) | **-60.0%** |
+| **Wall-Clock Time** | 306.7s | **232.9s** | **-24.1%** |
+
+#### 2. Multi-Language Bug-Fix Suite (Python + Node.js + Rust + C#, 187 tests, 13 failing + 46 compiler warnings → 187/187 passing)
+
+| Metric | Built-in Tools Only | `hush` MCP Only | Delta |
+| --- | ---: | ---: | ---: |
+| **Grand Total Tokens** | 242,396 | **138,791** | **-42.7%** |
+| **Uncached Input** | 43,182 | **21,900** | **-49.3%** |
+| **Tool Output Chars** | 116,731 | **62,130** | **-46.8%** |
+| **Tool Calls / Steps** | 40 / 8 | **25 / 7** | **-37.5% / -12.5%** |
+| **Wall-Clock Time** | 35.8s | **32.6s** | **-8.9%** |
+
 ---
 
 ## Why `hush`?
