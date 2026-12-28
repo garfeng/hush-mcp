@@ -14,7 +14,6 @@ mkdir -p "$OUT_DIR"
 
 TARGETS=(
   "windows amd64 x86_64-pc-windows-gnu x86_64-pc-windows-gnu .exe"
-  "windows arm64 aarch64-pc-windows-gnullvm aarch64-pc-windows-gnullvm .exe"
   "linux amd64 x86_64-unknown-linux-gnu x86_64-unknown-linux-gnu.2.28"
   "linux arm64 aarch64-unknown-linux-gnu aarch64-unknown-linux-gnu.2.28"
   "darwin amd64 x86_64-apple-darwin x86_64-apple-darwin"

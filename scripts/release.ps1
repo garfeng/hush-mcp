@@ -39,7 +39,6 @@ try {
 
     $targets = @(
         @{ OS = "windows"; Arch = "amd64"; RustTarget = "x86_64-pc-windows-gnu";       ZigTarget = "x86_64-pc-windows-gnu";          Ext = ".exe" },
-        @{ OS = "windows"; Arch = "arm64"; RustTarget = "aarch64-pc-windows-gnullvm";  ZigTarget = "aarch64-pc-windows-gnullvm";     Ext = ".exe" },
         @{ OS = "linux";   Arch = "amd64"; RustTarget = "x86_64-unknown-linux-gnu";    ZigTarget = "x86_64-unknown-linux-gnu.2.28";  Ext = "" },
         @{ OS = "linux";   Arch = "arm64"; RustTarget = "aarch64-unknown-linux-gnu";   ZigTarget = "aarch64-unknown-linux-gnu.2.28"; Ext = "" },
         @{ OS = "darwin";  Arch = "amd64"; RustTarget = "x86_64-apple-darwin";         ZigTarget = "x86_64-apple-darwin";            Ext = "" },
