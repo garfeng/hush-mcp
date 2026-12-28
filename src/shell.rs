@@ -285,7 +285,7 @@ pub fn is_readonly_builtin(prog: &str) -> bool {
     matches!(
         prog.to_ascii_lowercase().as_str(),
         "ls" | "cat" | "head" | "tail" | "grep" | "find" | "tree" | "stat" | "which" | "echo"
-            | "pwd" | "wc" | "sort" | "uniq" | "map" | "ctx" | "help" | "cd" | "status"
+            | "pwd" | "wc" | "sort" | "uniq" | "map" | "ctx" | "help" | "--help" | "-h" | "cd" | "status"
             | "health" | "sysinfo" | "history" | "stats" | "feedback"
     )
 }
@@ -496,7 +496,7 @@ pub fn exec_builtin_command(
     if !is_posix_builtin(&lower) || lower == "cd" {
         return None;
     }
-    if lower != "help" {
+    if !matches!(lower.as_str(), "help" | "--help" | "-h") {
         if let Some(spec) = find_command(&lower) {
             if spec.wants_help(args) {
                 let h = format_command_help(spec);
@@ -508,7 +508,7 @@ pub fn exec_builtin_command(
         if ctx.opts.mcp_mode { Ok(()) } else { check_misplaced_global(pre, name) }
     };
     let res: Result<(String, Value), ApiError> = match lower.as_str() {
-        "help" => {
+        "help" | "--help" | "-h" => {
             if let Some(target) = args.iter().find(|a| !a.starts_with('-')) {
                 if let Some(spec) = find_command(target) {
                     let h = format_command_help(spec);

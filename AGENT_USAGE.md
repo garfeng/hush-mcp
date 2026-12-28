@@ -8,7 +8,7 @@
 CLI one-liners: `claude mcp add hush -- hush mcp` | `codex mcp add hush -- hush mcp`
 
 2. Add these rules to your Agent:
-- Use `hush` MCP `exec(argv=[...])` (zero-escape array) for workspace exploration, file management, and external commands; run `exec(argv=["<cmd>", "--help"])` for flags, and issue parallel calls for independent multi-file reads.
+- Use `hush` MCP `exec(argv=[...])` (zero-escape array) for workspace exploration, file management, and external commands; run `exec(argv=["help"])` to list all builtins, `exec(argv=["<cmd>", "--help"])` for flags, and issue parallel calls for independent multi-file reads.
 - Use `hush` MCP `edit` for targeted edits and `write` for creating, overwriting, or appending files.
 - Output is filtered and bounded; follow the footer `history` hint or pass `full: true` when needed, and log tool friction via `exec(argv=["feedback", "<note>"])`.
 

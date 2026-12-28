@@ -3091,6 +3091,11 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
         &gctx, "ls", &["-laR".into(), "d1".into(), "d2".into()], &[], false
     ).unwrap().unwrap();
     assert!(ls_out.contains("=== d1 ==="), "ls multi-dir missing d1:\n{}", ls_out);
+
+    // Implicit fallback: --help and -h alias to help
+    let (h1, _) = hush::shell::exec_builtin_command(&gctx, "--help", &[], &[], false).unwrap().unwrap();
+    let (h2, _) = hush::shell::exec_builtin_command(&gctx, "-h", &[], &[], false).unwrap().unwrap();
+    assert!(h1.contains("hush") && h2.contains("hush"), "implicit --help/-h fallback failed");
     assert!(ls_out.contains("=== d2 ==="), "ls multi-dir missing d2:\n{}", ls_out);
     assert!(ls_out.contains("a.rs"), "ls -R missing nested a.rs:\n{}", ls_out);
 
