@@ -1790,6 +1790,17 @@ fn test_mcp_no_arg_help_and_builtin_help_flags() {
     ).unwrap();
     assert!(shelp["result"]["content"][0]["text"].as_str().unwrap().contains("Reverse sort order"));
 
+    for cmd in ["jobs", "cd"] {
+        let h = handle_jsonrpc_request(
+            &runtime,
+            &json!({ "jsonrpc": "2.0", "id": 404, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["help", cmd] } } }),
+            None, "stdio", None, None,
+        ).unwrap();
+        assert_eq!(h["result"]["isError"], json!(false), "help {} failed: {:?}", cmd, h);
+        let txt = h["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(txt.contains("Usage:") && txt.contains("Examples:"), "help {} missing sections:\n{}", cmd, txt);
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }
 

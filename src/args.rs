@@ -379,11 +379,13 @@ const HEAD_TAIL_FLAGS: &[FlagDef] = &[
 
 cmd!(CMD_CTX, "ctx", "Read", "Workspace snapshot (directory tree and optional symbol map)", "hush ctx [options] [path]",
     flags: &[vl!(&["-d", "--depth"], "<N>", Some("2"), "Directory tree depth", &["--max-depth"]), vl!(&["-n", "--max-entries"], "<N>", Some("120"), "Max tree entries"), sw!(&["--no-map"], "Omit code symbol skeleton map")],
-    examples: &["hush ctx", "hush ctx -d 3 src", "hush ctx --no-map ."]);
+    examples: &["hush ctx", "hush ctx -d 3 src", "hush ctx --no-map ."],
+    notes: "1-call workspace overview (directory tree + multi-language symbol map); start here before running multiple ls/find calls.");
 
 cmd!(CMD_MAP, "map", "Read", "Multi-language code symbol skeleton with line ranges", "hush map [options] [path]",
     flags: &[vl!(&["--max-files"], "<N>", Some("80"), "Max source files to scan"), vl!(&["--max-symbols"], "<N>", Some("40"), "Max symbols per file")],
-    examples: &["hush map", "hush map src --max-files 40"]);
+    examples: &["hush map", "hush map src --max-files 40"],
+    notes: "Lists functions, classes, structs, and namespaces with exact line ranges; pair with `cat path:start-end` to read only target code.");
 
 cmd!(CMD_TREE, "tree", "Read", "Compact indented directory tree with file sizes", "hush tree [options] [path...]",
     flags: &[
@@ -448,8 +450,8 @@ cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers
     examples: &["hush cat src/main.rs:1-80", "hush cat -n src/cli.rs:100-140", "hush cat Cargo.toml src/lib.rs"],
     notes: "Supports inline `:start-end` slices (e.g. cat -n app.rs:40-90) and multiple files in a single call; prefer `map` or `grep` before reading large files.");
 
-cmd!(CMD_HEAD, "head", "Read", "Show the first N lines of file(s)", "hush head [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush head -n 40 Cargo.toml", "hush head -40 a.rs b.rs"]);
-cmd!(CMD_TAIL, "tail", "Read", "Show the last N lines of file(s)", "hush tail [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush tail -n 50 app.log", "hush tail -40 a.rs b.rs"]);
+cmd!(CMD_HEAD, "head", "Read", "Show the first N lines of file(s)", "hush head [options] [file...]", flags: HEAD_TAIL_FLAGS, examples: &["hush head -n 40 Cargo.toml", "hush head -40 a.rs b.rs", "cat app.log | head -n 20"], notes: "Defaults to 20 lines; reads stdin when no file is given; supports -N shorthand and raw pipe/redirect output.");
+cmd!(CMD_TAIL, "tail", "Read", "Show the last N lines of file(s)", "hush tail [options] [file...]", flags: HEAD_TAIL_FLAGS, examples: &["hush tail -n 50 app.log", "hush tail -40 a.rs b.rs", "cat app.log | tail -n 30"], notes: "Defaults to 20 lines; reads stdin when no file is given; supports -N shorthand and raw pipe/redirect output.");
 cmd!(CMD_STAT, "stat", "Read", "Show file/directory metadata (type, size, mtime)", "hush stat [--sha256] <path>",
     flags: &[sw!(&["--sha256"], "Compute and print file SHA-256 hash")],
     examples: &["hush stat Cargo.toml", "hush stat --sha256 Cargo.toml"]);
@@ -489,10 +491,10 @@ cmd!(CMD_EDIT, "edit", "Edit", "Edit a UTF-8 file by string replace or line rang
     examples: &["hush edit --old-text \"foo\" --new-text \"bar\" src/main.rs", "hush edit --mode lines --start-line 10 --end-line 12 --content \"let x = 1;\" src/main.rs", "hush --unescape edit --old-text '\\u201cold\\u201d' --new-text '\\u201cnew\\u201d' doc.md"],
     notes: "Supports UTF-8 text files; use --unescape or `hush --from-json` for Unicode escapes & multi-line edits.");
 
-cmd!(CMD_RM, "rm", "Edit", "Delete files, directories, or symlinks safely", "hush rm <path> [path...]", flags: &[], examples: &["hush rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "hush cp <src> <dst>", flags: &[], examples: &["hush cp config.example.toml config.toml"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "hush mv <src> <dst>", flags: &[], examples: &["hush mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore);
-cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "hush mkdir <path> [path...]", flags: &[], examples: &["hush mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore);
+cmd!(CMD_RM, "rm", "Edit", "Delete files, directories, or symlinks safely", "hush rm <path> [path...]", flags: &[], examples: &["hush rm temp.txt build_tmp/"], unknown: UnknownFlagMode::Ignore, notes: "Deletes directories recursively by default; POSIX flags like -r/-f are accepted and ignored.");
+cmd!(CMD_CP, "cp", "Edit", "Copy a file or directory recursively", "hush cp <src> <dst>", flags: &[], examples: &["hush cp config.example.toml config.toml"], unknown: UnknownFlagMode::Ignore, notes: "Copies directories recursively by default; POSIX flags like -r/-a are accepted and ignored.");
+cmd!(CMD_MV, "mv", "Edit", "Move or rename a file or directory", "hush mv <src> <dst>", flags: &[], examples: &["hush mv old_name.rs new_name.rs"], unknown: UnknownFlagMode::Ignore, notes: "POSIX flags like -f/-n are accepted and ignored.");
+cmd!(CMD_MKDIR, "mkdir", "Edit", "Create one or more directories (including parents)", "hush mkdir <path> [path...]", flags: &[], examples: &["hush mkdir src/utils tests/fixtures"], unknown: UnknownFlagMode::Ignore, notes: "Creates parent directories automatically (like `mkdir -p`); POSIX flags like -p are accepted and ignored.");
 
 cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS filters & history archive", "hush [global-options] run <command...>\n  hush [global-options] <any-shell-command...>",
     flags: &[
@@ -519,8 +521,10 @@ cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over rece
 
 cmd!(CMD_FEEDBACK, "feedback", "Meta", "Append an issue/suggestion note to ~/.hush/feedback.jsonl", "hush feedback \"<message>\"  (or pipe via stdin)", flags: &[], examples: &["hush feedback \"cargo.js hid panic backtrace\""], unknown: UnknownFlagMode::Positional);
 
-cmd!(CMD_CD, "cd", "Meta", "Set session working directory", "hush cd <dir>",
-    flags: &[], examples: &[], surface: SurfaceMode::Mcp);
+cmd!(CMD_CD, "cd", "Meta", "Set session working directory", "cd <dir>",
+    flags: &[], examples: &["cd src", "cd ..", "cd /abs/path/inside/root"],
+    notes: "Updates the default working directory for subsequent commands in this MCP session (validated against sandbox policy).",
+    surface: SurfaceMode::Mcp);
 
 cmd!(CMD_JOBS, "jobs", "Meta", "Manage MCP background jobs", "jobs list\n  jobs status <job_id> [--wait-sec <0-30>]\n  jobs kill <job_id>",
     flags: &[
@@ -580,20 +584,23 @@ cmd!(CMD_WC, "wc", "Read", "Count lines, words, and bytes from files or stdin", 
         sw!(&["-w"], "Count words"),
         sw!(&["-c"], "Count bytes"),
     ],
-    examples: &["hush wc -l src/shell.rs", "cat list.txt | wc -l"]);
+    examples: &["hush wc -l src/shell.rs", "cat list.txt | wc -l"],
+    notes: "Only -l, -w, -c are supported (other GNU wc flags are ignored).");
 cmd!(CMD_SORT, "sort", "Read", "Sort lines from files or stdin", "hush sort [-r] [-u] [-f] [file...]",
     flags: &[
         sw!(&["-r"], "Reverse sort order"),
         sw!(&["-u"], "Output unique lines only"),
         sw!(&["-f"], "Case-insensitive sort"),
     ],
-    examples: &["hush sort -u list.txt", "cat list.txt | sort -r"]);
+    examples: &["hush sort -u list.txt", "cat list.txt | sort -r"],
+    notes: "Only -r, -u, -f are supported (GNU flags like -n/-k/-t are not supported and ignored).");
 cmd!(CMD_UNIQ, "uniq", "Read", "Collapse adjacent duplicate lines from file or stdin", "hush uniq [-c] [-i] [file]",
     flags: &[
         sw!(&["-c"], "Prefix lines by the number of occurrences"),
         sw!(&["-i"], "Ignore case when comparing"),
     ],
-    examples: &["cat list.txt | sort | uniq -c"]);
+    examples: &["cat list.txt | sort | uniq -c"],
+    notes: "Only -c, -i are supported and at most one file (or stdin) is read (GNU flags like -d/-u are ignored).");
 cmd!(CMD_ECHO, "echo", "Read", "Write arguments to stdout", "hush echo [-n] [text...]",
     flags: &[sw!(&["-n"], "Do not output trailing newline")],
     examples: &["hush echo hello world", "hush echo -n ok"]);
@@ -615,8 +622,12 @@ pub const COMMANDS: &[&CommandSpec] = &[
 ];
 
 pub fn find_command(name: &str) -> Option<&'static CommandSpec> {
+    find_command_for(name, false)
+}
+
+pub fn find_command_for(name: &str, include_mcp: bool) -> Option<&'static CommandSpec> {
     COMMANDS.iter().copied().find(|s| {
-        s.surface.supports_shell()
+        (s.surface.supports_shell() || (include_mcp && s.surface.supports_mcp()))
             && (s.name.eq_ignore_ascii_case(name) || s.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
     })
 }

@@ -1,5 +1,5 @@
 use crate::args::{
-    check_misplaced_global, find_command, format_command_help, format_global_help,
+    check_misplaced_global, find_command, find_command_for, format_command_help, format_global_help,
     format_mcp_help, unescape_unicode, CMD_CAT, CMD_CD, CMD_CP, CMD_CTX, CMD_FIND, CMD_GREP,
     CMD_HEAD, CMD_LS, CMD_MAP, CMD_MKDIR, CMD_MV, CMD_RM, CMD_STAT, CMD_STATS, CMD_TAIL,
     CMD_TOUCH, CMD_TREE,
@@ -549,7 +549,7 @@ pub fn exec_builtin_command(
     let res: Result<(String, Value), ApiError> = match lower.as_str() {
         "help" | "--help" | "-h" => {
             if let Some(target) = args.iter().find(|a| !a.starts_with('-')) {
-                if let Some(spec) = find_command(target) {
+                if let Some(spec) = find_command_for(target, ctx.opts.mcp_mode) {
                     let h = format_command_help(spec);
                     Ok((h.clone(), json!({ "help": h })))
                 } else {
