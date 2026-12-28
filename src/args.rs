@@ -414,7 +414,8 @@ cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy que
         vl!(&["-n", "--limit"], "<N>", Some("200"), "Max matches"),
         sw!(&["-print"], "GNU find compatibility switch", &["-print0"]).surface(SurfaceMode::Shell),
     ],
-    examples: &["hush find \"*.rs\" src", "hush find src tests -type f", "hush find -t d -d 2 ."]);
+    examples: &["hush find \"*.rs\" src", "hush find src tests -type f", "hush find -t d -d 2 ."],
+    notes: "Supports positional glob/substring (hush find \"*.rs\" src) and fuzzy matching (-q/--fuzzy).");
 
 cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chunks", "hush grep [flags] <pattern> [path...]",
     flags: &[
@@ -436,7 +437,7 @@ cmd!(CMD_GREP, "grep", "Read", "Search file contents with symbol-aware pure chun
         sw!(&["--unescape"], "Decode \\uXXXX / \\u{X..X} escapes in pattern").surface(SurfaceMode::Shell),
     ],
     examples: &["hush grep \"fn main\" src tests", "hush grep -rn \"foo\" src", "hush grep -k fn compute src", "hush grep -g \"*.rs\" -A 3 \"pub struct\" src"],
-    notes: "Use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX Unicode escapes.");
+    notes: "Auto-expands enclosing function/class chunks; use -k def|ref|fn|struct|class|ns to filter by symbol kind; ERE regex (use '|' not '\\|'); use `--` before patterns starting with `-`; use `--unescape` for \\uXXXX.");
 
 cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers", "hush cat [options] <file[:start-end]> [...]",
     flags: &[
@@ -445,7 +446,7 @@ cmd!(CMD_CAT, "cat", "Read", "Read file(s) or line slices with git-chunk headers
         sw!(&["--plain"], "Omit per-line numbers (default)", &["--no-line-numbers"]).surface(SurfaceMode::Shell),
     ],
     examples: &["hush cat src/main.rs:1-80", "hush cat -n src/cli.rs:100-140", "hush cat Cargo.toml src/lib.rs"],
-    notes: "Supports multiple files and inline `:start-end` slices in a single call.");
+    notes: "Supports inline `:start-end` slices (e.g. cat -n app.rs:40-90) and multiple files in a single call; prefer `map` or `grep` before reading large files.");
 
 cmd!(CMD_HEAD, "head", "Read", "Show the first N lines of file(s)", "hush head [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush head -n 40 Cargo.toml", "hush head -40 a.rs b.rs"]);
 cmd!(CMD_TAIL, "tail", "Read", "Show the last N lines of file(s)", "hush tail [options] <file> [...]", flags: HEAD_TAIL_FLAGS, examples: &["hush tail -n 50 app.log", "hush tail -40 a.rs b.rs"]);
@@ -644,6 +645,14 @@ pub fn format_global_help() -> String {
         "hush {} — Cross-Language Agent-Native Local Shell\n\nUsage:\n  hush [global-options] <command> [args...]\n  hush [global-options] <any-shell-command...>\n  hush help <command> | hush <command> --help\n\nGlobal Options:\n{}",
         CLI_VERSION, format_flag_table(GLOBAL_FLAGS)
     );
+    out.push_str(
+        "\nHush Shortcuts (prefer these first — save turns & tokens):\n\
+         \x20 ctx                   1-call workspace snapshot (directory tree + symbol map)\n\
+         \x20 map <path>            symbol outline with exact line ranges (fn/struct/class/ns)\n\
+         \x20 grep -k def|ref       symbol-aware search (auto-expands matching code blocks)\n\
+         \x20 cat <path>:<s-e>      inline line-range slice (e.g. cat -n src/a.rs:10-60)\n\
+         \x20 history               inspect archived full output of filtered/truncated runs\n"
+    );
     out.push_str("\nBuilt-in Commands (flags differ from GNU/Linux — you MUST run `hush <command> --help` before first use of each builtin):\n");
     for cat in ["Read", "Edit", "Exec", "Meta"] {
         out.push_str(&format!("\n  [{}]\n", cat));
@@ -661,7 +670,14 @@ pub fn format_mcp_help() -> String {
         "hush {} — Built-in Commands\n\
          Note: builtin flags differ from GNU/Linux — you MUST run [\"<cmd>\", \"--help\"] before first use of each builtin.\n\
          \n\
-         Explore:  ctx, map, tree, ls, find, grep, cat, head, tail, stat\n\
+         Hush Shortcuts (prefer these first — save turns & tokens):\n\
+         \x20 ctx              1-call workspace snapshot (tree + symbol map)\n\
+         \x20 map <path>       symbol outline with line ranges (fn/struct/class/ns)\n\
+         \x20 grep -k def|ref  symbol-aware search (auto-expands matching code blocks)\n\
+         \x20 cat <p>:<s-e>    inline line-range slice (e.g. cat -n src/a.rs:10-60)\n\
+         \x20 history          inspect archived full output of filtered/truncated runs\n\
+         \n\
+         Explore:  tree, ls, find, grep, cat, head, tail, stat\n\
          Text:     wc, sort, uniq, echo, pwd, which\n\
          Files:    rm, cp, mv, mkdir, touch  (use edit / write for code edits)\n\
          Meta:     cd, status, history, stats, jobs, feedback, help\n\
@@ -676,10 +692,10 @@ pub fn format_command_help(spec: &CommandSpec) -> String {
     let mut out = format!("hush {} — {}\n", spec.name, spec.summary);
     if !spec.aliases.is_empty() { out.push_str(&format!("Aliases: {}\n", spec.aliases.join(", "))); }
     out.push_str(&format!("\nUsage:\n  {}\n", spec.usage));
+    if !spec.notes.is_empty() { out.push_str(&format!("\nHush Extras:\n  {}\n", spec.notes)); }
     if spec.flags.iter().any(|f| f.surface.supports_shell()) {
         out.push_str(&format!("\nOptions:\n{}", format_flag_table(spec.flags)));
     }
-    if !spec.notes.is_empty() { out.push_str(&format!("\nNotes:\n{}\n", spec.notes)); }
     if !spec.examples.is_empty() {
         out.push_str("\nExamples:\n");
         for ex in spec.examples { out.push_str(&format!("  {}\n", ex)); }

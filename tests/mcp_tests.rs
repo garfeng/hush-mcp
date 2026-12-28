@@ -1760,7 +1760,7 @@ fn test_mcp_no_arg_help_and_builtin_help_flags() {
     let list = tools["tools"].as_array().unwrap();
     assert_eq!(list.len(), 3);
     let hush_desc = list.iter().find(|t| t["name"] == "exec").unwrap()["description"].as_str().unwrap();
-    assert!(hush_desc.contains("ctx, map") && hush_desc.contains("--help"), "hush desc: {}", hush_desc);
+    assert!(hush_desc.contains("ctx (") && hush_desc.contains("map <path>") && hush_desc.contains("--help"), "hush desc: {}", hush_desc);
 
     // 2. Empty argv and ["help"] return compact MCP builtin overview
     for args in [json!({}), json!({"argv": []}), json!({"argv": ["help"]})] {
@@ -1771,7 +1771,7 @@ fn test_mcp_no_arg_help_and_builtin_help_flags() {
         ).unwrap();
         assert_eq!(r["result"]["isError"], json!(false));
         let t = r["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(t.contains("Explore:") && t.contains("Files:") && t.contains("Meta:"), "got:\n{}", t);
+        assert!(t.contains("Hush Shortcuts") && t.contains("Explore:") && t.contains("Files:") && t.contains("Meta:"), "got:\n{}", t);
     }
 
     // 3. ["help", "grep"] and ["sort", "--help"] return detailed command help
@@ -1780,7 +1780,8 @@ fn test_mcp_no_arg_help_and_builtin_help_flags() {
         &json!({ "jsonrpc": "2.0", "id": 402, "method": "tools/call", "params": { "name": "exec", "arguments": { "argv": ["help", "grep"] } } }),
         None, "stdio", None, None,
     ).unwrap();
-    assert!(ghelp["result"]["content"][0]["text"].as_str().unwrap().contains("Usage:"));
+    let ghelp_txt = ghelp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(ghelp_txt.contains("Usage:") && ghelp_txt.contains("Hush Extras:"), "got:\n{}", ghelp_txt);
 
     let shelp = handle_jsonrpc_request(
         &runtime,

@@ -336,7 +336,7 @@ impl McpToolRuntime {
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
         let cwd_desc = "Working dir (relative to root or absolute)";
 
-        let hush_desc = "Run POSIX builtins, hush builtins (ctx, map, tree, history, stats, jobs, feedback, help), or external commands via argv (preferred) or command. Builtin flags differ from GNU/Linux; you MUST run [\"<cmd>\", \"--help\"] before first use of each builtin, or [\"help\"] to list all builtins.";
+        let hush_desc = "Run hush shortcuts, POSIX builtins, or external commands via argv (preferred) or command. Prefer hush shortcuts first: ctx (repo tree + symbol map), map <path> (symbol line index), grep -k def|ref (symbol-aware chunks), cat <path>:<start-end> (line slice), history (archived full output). Builtin flags differ from GNU/Linux; you MUST run [\"<cmd>\", \"--help\"] before first use of each builtin, or [\"help\"] to list all commands.";
 
         let mut tools = vec![
             tool_def("exec", hush_desc, json!({
