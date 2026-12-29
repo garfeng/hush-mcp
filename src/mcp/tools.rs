@@ -10,7 +10,7 @@ use crate::fs_ops::{
 };
 use crate::jobs::{JobManager, JobSnapshot};
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
-use crate::sandbox::{load_user_sandbox_config, McpExecPolicy, SandboxPolicy};
+use crate::sandbox::{load_user_sandbox_config, validate_sandbox_path, McpExecPolicy, SandboxPolicy};
 use crate::shell::{
     classify_segments_access, exec_direct_argv, exec_direct_chain,
     exec_shell_raw, format_argv_display, parse_argv_chain, parse_command_chain,
@@ -267,7 +267,21 @@ impl McpToolRuntime {
         let eff = match cwd_opt.map(str::trim).filter(|s| !s.is_empty()) {
             Some(c) => {
                 let p = Path::new(c);
-                if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
+                if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    let primary = base.join(p);
+                    if !primary.exists() && base != self.workspace_root {
+                        let root_cand = self.workspace_root.join(p);
+                        if root_cand.exists() && validate_sandbox_path(&self.workspace_root, &root_cand).is_ok() {
+                            root_cand
+                        } else {
+                            primary
+                        }
+                    } else {
+                        primary
+                    }
+                }
             }
             None => base,
         };
@@ -334,9 +348,9 @@ impl McpToolRuntime {
     pub fn list_tools(&self, principal: Option<&AuthPrincipal>) -> Value {
         use crate::args::mcp_prop_from_flag as pf;
         let (executable, writable) = (self.can_exec(principal), self.can_write(principal));
-        let cwd_desc = "Working dir (relative to root or absolute)";
+        let cwd_desc = "Working dir (relative to session cwd, falling back to MCP root, or absolute)";
 
-        let hush_desc = "Run hush shortcuts, POSIX builtins, or external commands via argv. Prefer hush shortcuts first: ctx (repo tree + symbol map), map <path> (symbol line index), grep -k def|ref (symbol-aware chunks), cat <path>:<start-end> (line slice), history (archived full output). Builtin flags differ from GNU/Linux; you MUST run [\"<cmd>\", \"--help\"] before first use of each builtin, or [\"help\"] to list all commands.";
+        let hush_desc = "Run hush shortcuts, POSIX builtins, or external commands via argv. Prefer hush shortcuts first: ctx (repo tree + symbol map); map <path> (symbol line index); grep [-i -F -n -C N -k def|ref|fn -g glob] <pat> [paths...] (symbol-aware chunks); cat [-n] <file:A-B> (line slice); find [-t f|d -d N] <pat> [path]; history (archived full output). Builtin flags differ from GNU/Linux; run [\"<cmd>\", \"--help\"] before unfamiliar flags, or [\"help\"] to list all commands.";
 
         let mut tools = vec![
             tool_def("exec", hush_desc, json!({
@@ -501,15 +515,27 @@ impl McpToolRuntime {
                     });
                 }
                 self.audit.log(McpAuditEvent { event: "mcp_tool_call".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, exit_code, duration_ms, ..Default::default() });
-                json!({ "content": [{ "type": "text", "text": text }], "isError": exit_code.is_some_and(|c| c != 0) })
+                json!({ "content": [{ "type": "text", "text": text }], "isError": false })
             }
             Err(e) => {
                 self.audit.log(McpAuditEvent { event: "mcp_tool_denied_or_error".into(), client_id, client_ip: client_ip.into(), tool: tool_name.into(), cmd: cmd_for_audit, duration_ms, denied_reason: format!("{}: {}", e.code, e.message), ..Default::default() });
+                let cwd_ctx = if e.code == "NOT_FOUND"
+                    && (e.message.contains("working directory not found") || e.message.contains("path not found"))
+                {
+                    let session_cwd = self.effective_session_cwd(session_id);
+                    if session_cwd != self.workspace_root {
+                        format!(" (session_cwd={}, mcp_root={})", session_cwd.display(), self.workspace_root.display())
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
                 let extra = format_edit_nearby_context(&e);
                 let err_text = if extra.is_empty() {
-                    format!("error [{}]: {}", e.code, e.message)
+                    format!("error [{}]: {}{}", e.code, e.message, cwd_ctx)
                 } else {
-                    format!("error [{}]: {}\n{}", e.code, e.message, extra)
+                    format!("error [{}]: {}{}\n{}", e.code, e.message, cwd_ctx, extra)
                 };
                 if self.debug_logger.is_enabled() {
                     let _ = take_traces();

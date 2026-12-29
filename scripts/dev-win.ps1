@@ -117,8 +117,9 @@ try {
         $dstDir = Join-Path $env:USERPROFILE ".local\bin"
         New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
         $dstBin = Join-Path $dstDir "hush.exe"
-        $oldBin = "$dstBin.old"
-        if (Test-Path $oldBin) { Remove-Item -Force $oldBin -ErrorAction SilentlyContinue }
+        Get-ChildItem -Path $dstDir -Filter "hush.exe.old*" -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        $oldBin = "$dstBin.old.$PID"
         if (Test-Path $dstBin) {
             try { Copy-Item -Force $binPath $dstBin -ErrorAction Stop } catch {
                 Move-Item -Force $dstBin $oldBin

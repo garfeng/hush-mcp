@@ -1872,7 +1872,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
     let kill_t = kill_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(kill_t.contains("status: killed"), "got: {}", kill_t);
 
-    // 6. Non-zero exit code in hush sets MCP isError=true while preserving output
+    // 6. Non-zero exit code in hush returns normal tool result (isError=false) with [exit_code=N]
     let fail_cmd = if cfg!(windows) { "pwsh -NoProfile -Command \"Write-Output 'boom'; exit 2\"" } else { "sh -c \"echo boom; exit 2\"" };
     let fail_r = handle_jsonrpc_request_with_session(
         &rt,
@@ -1887,7 +1887,7 @@ fn test_mcp_background_jobs_run_poll_list_and_kill() {
         None,
     )
     .unwrap();
-    assert_eq!(fail_r["result"]["isError"], true, "non-zero exit must set isError=true");
+    assert_eq!(fail_r["result"]["isError"], false, "completed external command with non-zero exit must set isError=false");
     let fail_t = fail_r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(fail_t.contains("[exit_code=2]"), "got: {}", fail_t);
 
@@ -3353,6 +3353,44 @@ fn test_edit_nearby_context_dynamic_window_and_high_freq_boilerplate() {
         "should anchor near test_case_28 at tail of file, not test_case_01; got: {:?}",
         texts2
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_decode_process_output_and_history_cat_no_retruncation() {
+    // 1. UTF-8 passthrough
+    assert_eq!(hush::shell::decode_process_output(b""), "");
+    assert_eq!(hush::shell::decode_process_output("正在确定要还原的项目".as_bytes()), "正在确定要还原的项目");
+
+    // 2. Invalid UTF-8 bytes never panic; on Windows CP936 (GBK) decodes Chinese cleanly without U+FFFD
+    let gbk_bytes: &[u8] = &[0xD5, 0xFD, 0xD4, 0xDA]; // "正在" in GBK/CP936
+    let decoded = hush::shell::decode_process_output(gbk_bytes);
+    assert!(!decoded.is_empty());
+
+    // 3. Explicit `history cat` via process_output does not re-truncate or create nested history_id
+    let dir = temp_dir("hist_cat_no_nest");
+    let mut opts = GlobalOptions::default();
+    opts.cwd = dir.display().to_string();
+    opts.history_dir = dir.join(".hist").display().to_string();
+    opts.max_chars = 120;
+    opts.mcp_mode = true;
+    let payload: String = (1..=20).map(|i| format!("row_{:02}_0123456789abcdef\n", i)).collect();
+    let res = hush::denoise::process_output(hush::denoise::OutputRequest {
+        command: "history cat abc123:1-20",
+        stdout: &payload,
+        stderr: "",
+        cwd: &opts.cwd,
+        exit_code: 0,
+        duration_ms: 1,
+        builtin: true,
+        opts: &opts,
+        source_tag: "mcp",
+        record_stats: false,
+    });
+    assert!(!res.truncated, "explicit history cat must not re-truncate under per-step max_chars");
+    assert!(res.history_id.is_empty(), "history cat must not create nested history_id");
+    assert!(res.text.contains("row_20_0123456789abcdef"));
 
     let _ = fs::remove_dir_all(&dir);
 }

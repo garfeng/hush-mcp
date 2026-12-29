@@ -104,12 +104,17 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
     let max_inline = if req.opts.max_chars > 0 { req.opts.max_chars } else { CLIENT_INLINE_CHARS };
     let default_sum = format!("exit={} ({})", req.exit_code, format_duration_ms(req.duration_ms));
 
-    if !req.opts.view.active() && req.opts.full_output {
-        if req.record_stats { record_stat_ext(req.command, raw_bytes, raw_combined.len(), "raw", req.exit_code, req.source_tag, 0); }
+    let mut cmd_words = req.command.split_whitespace();
+    let is_history_cmd = req.builtin && cmd_words.next().is_some_and(|w| w.trim_matches(&['"', '\''][..]).eq_ignore_ascii_case("history"));
+    let is_history_cat = is_history_cmd && cmd_words.next().is_some_and(|w| w.trim_matches(&['"', '\''][..]).eq_ignore_ascii_case("cat"));
+
+    if !req.opts.view.active() && (req.opts.full_output || is_history_cat) {
+        let fname = if req.opts.full_output { "raw" } else { "builtin" };
+        if req.record_stats { record_stat_ext(req.command, raw_bytes, raw_combined.len(), fname, req.exit_code, req.source_tag, 0); }
         if req.opts.debug {
             crate::debug_log::push_trace(crate::debug_log::DenoiseTrace {
                 cmd: req.command.into(),
-                filter_name: "raw".into(),
+                filter_name: fname.into(),
                 history_id: String::new(),
                 truncated: false,
                 raw_text: raw_combined.clone(),
@@ -117,7 +122,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
                 final_text: raw_combined.clone(),
             });
         }
-        return DenoiseResult { text: raw_combined, summary: default_sum, filter_name: "raw".into(), truncated: false, compressed: false, custom_rule_matched: false, raw_lines: raw_line_count, emitted_lines: raw_line_count, history_id: String::new(), raw_bytes };
+        return DenoiseResult { text: raw_combined, summary: default_sum, filter_name: fname.into(), truncated: false, compressed: false, custom_rule_matched: false, raw_lines: raw_line_count, emitted_lines: raw_line_count, history_id: String::new(), raw_bytes };
     }
 
     let cwd_path = if req.cwd.trim().is_empty() { std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")) } else { PathBuf::from(req.cwd) };
@@ -152,7 +157,7 @@ pub fn process_output(req: OutputRequest<'_>) -> DenoiseResult {
     }
     let emitted_lines = text.lines().count();
     let compressed = truncated || emitted_lines < raw_line_count || text.trim_end() != compare_base.trim_end();
-    let should_archive = compressed || truncated || (max_inline > 0 && raw_combined.len() > max_inline && raw_combined.chars().count() > max_inline);
+    let should_archive = !is_history_cmd && (compressed || truncated || (max_inline > 0 && raw_combined.len() > max_inline && raw_combined.chars().count() > max_inline));
     let history_id = if should_archive && !raw_combined.is_empty() {
         resolve_history_dir(req.opts).ok().and_then(|d| save_history_full(&d, &raw_combined, req.command, req.source_tag).ok()).map(|(id, _)| id).unwrap_or_default()
     } else { String::new() };

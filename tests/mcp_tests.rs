@@ -1976,3 +1976,60 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_mcp_cwd_root_fallback_error_context_and_exec_schema_flags() {
+    let dir = temp_dir("mcp_cwd_fallback");
+    fs::create_dir_all(dir.join("repo_a")).unwrap();
+    fs::create_dir_all(dir.join("repo_b")).unwrap();
+    fs::write(dir.join("repo_a/a.txt"), "from_a\n").unwrap();
+    fs::write(dir.join("repo_b/b.txt"), "from_b\n").unwrap();
+
+    let runtime = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
+    );
+
+    // 1. tools/list exec schema includes concise grep/cat/find flags & updated cwd description
+    let tools = runtime.list_tools(None);
+    let exec_tool = tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == "exec").unwrap();
+    let desc = exec_tool["description"].as_str().unwrap();
+    assert!(desc.contains("grep [-i -F -n -C N -k def|ref|fn -g glob]"), "got: {}", desc);
+    assert!(desc.contains("cat [-n] <file:A-B>"), "got: {}", desc);
+    assert!(desc.contains("find [-t f|d -d N]"), "got: {}", desc);
+    let cwd_desc = exec_tool["inputSchema"]["properties"]["cwd"]["description"].as_str().unwrap();
+    assert!(cwd_desc.contains("session cwd") && cwd_desc.contains("MCP root"), "got: {}", cwd_desc);
+
+    // 2. cd repo_a, then pass relative cwd="repo_b" -> falls back to MCP root/repo_b seamlessly
+    let cd_res = lsh_mcp_call_with_session(&runtime, "sess-fb", 701, "exec", json!({ "argv": ["cd", "repo_a"] }));
+    assert_eq!(cd_res["result"]["isError"], json!(false));
+
+    let fb_res = lsh_mcp_call_with_session(&runtime, "sess-fb", 702, "exec", json!({ "argv": ["cat", "b.txt"], "cwd": "repo_b" }));
+    assert_eq!(fb_res["result"]["isError"], json!(false));
+    assert!(fb_res["result"]["content"][0]["text"].as_str().unwrap().contains("from_b"));
+
+    // 3. Missing relative cwd includes session_cwd and mcp_root in error message
+    let miss_res = lsh_mcp_call_with_session(&runtime, "sess-fb", 703, "exec", json!({ "argv": ["ls"], "cwd": "no_such_dir" }));
+    assert_eq!(miss_res["result"]["isError"], json!(true));
+    let miss_txt = miss_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(miss_txt.contains("session_cwd=") && miss_txt.contains("mcp_root="), "got: {}", miss_txt);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn lsh_mcp_call_with_session(rt: &McpToolRuntime, sid: &str, id: i64, name: &str, arguments: Value) -> Value {
+    hush::mcp::handle_jsonrpc_request_with_session(
+        rt,
+        &json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } }),
+        None,
+        "stdio",
+        Some(sid),
+        None,
+        None,
+    )
+    .unwrap()
+}

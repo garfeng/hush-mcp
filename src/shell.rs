@@ -1175,6 +1175,73 @@ fn wait_child_with_limits(
     (stdout_bytes, stderr_bytes, exit_code, timed_out, canceled)
 }
 
+/// Decode raw stdout/stderr bytes from an external subprocess.
+/// Fast-paths valid UTF-8; on Windows, falls back to Win32 OEM/ACP code pages
+/// before falling back to lossy UTF-8.
+pub fn decode_process_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    {
+        const CP_ACP: u32 = 0;
+        const CP_OEMCP: u32 = 1;
+        const MB_ERR_INVALID_CHARS: u32 = 0x0000_0008;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MultiByteToWideChar(
+                code_page: u32,
+                flags: u32,
+                multi_byte_str: *const u8,
+                cb_multi_byte: i32,
+                wide_char_str: *mut u16,
+                cch_wide_char: i32,
+            ) -> i32;
+        }
+
+        fn decode_with_code_page(bytes: &[u8], code_page: u32, flags: u32) -> Option<String> {
+            let cb_len = i32::try_from(bytes.len()).ok()?;
+            if cb_len == 0 {
+                return Some(String::new());
+            }
+            let needed = unsafe {
+                MultiByteToWideChar(code_page, flags, bytes.as_ptr(), cb_len, std::ptr::null_mut(), 0)
+            };
+            if needed <= 0 {
+                return None;
+            }
+            let mut wide = vec![0u16; needed as usize];
+            let written = unsafe {
+                MultiByteToWideChar(code_page, flags, bytes.as_ptr(), cb_len, wide.as_mut_ptr(), needed)
+            };
+            if written <= 0 {
+                return None;
+            }
+            wide.truncate(written as usize);
+            Some(String::from_utf16_lossy(&wide))
+        }
+
+        if let Some(s) = decode_with_code_page(bytes, CP_OEMCP, MB_ERR_INVALID_CHARS) {
+            return s;
+        }
+        if let Some(s) = decode_with_code_page(bytes, CP_ACP, MB_ERR_INVALID_CHARS) {
+            return s;
+        }
+        if let Some(s) = decode_with_code_page(bytes, CP_ACP, 0) {
+            return s;
+        }
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DirectStepOutput {
     pub index: usize,
@@ -1353,8 +1420,8 @@ pub fn exec_direct_segments(
             index: idx + 1,
             raw: seg.raw.clone(),
             exit_code: seg_exit,
-            stdout: String::from_utf8_lossy(&cur_stdin).into_owned(),
-            stderr: String::from_utf8_lossy(&combined_err).into_owned(),
+            stdout: decode_process_output(&cur_stdin),
+            stderr: decode_process_output(&combined_err),
             duration_ms: seg_start.elapsed().as_millis() as i64,
             is_builtin: all_builtin,
             timed_out: seg_timed_out,
@@ -1499,8 +1566,8 @@ pub fn exec_shell_raw(
     let mut map = Map::new();
     map.insert("state".into(), json!("exited"));
     map.insert("exit_code".into(), json!(exit_code));
-    map.insert("stdout".into(), json!(String::from_utf8_lossy(&stdout_bytes).into_owned()));
-    map.insert("stderr".into(), json!(String::from_utf8_lossy(&stderr_bytes).into_owned()));
+    map.insert("stdout".into(), json!(decode_process_output(&stdout_bytes)));
+    map.insert("stderr".into(), json!(decode_process_output(&stderr_bytes)));
     map.insert("timed_out".into(), json!(timed_out));
     map.insert("canceled".into(), json!(canceled));
     map.insert("duration_ms".into(), json!(duration_ms));
