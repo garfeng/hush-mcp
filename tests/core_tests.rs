@@ -2262,8 +2262,8 @@ fn test_batch_step_headers_and_write_summary_format() {
         false, None, &HashMap::new(), None, None,
     ).unwrap();
     let chain_out = hush::shell::format_direct_chain_output(&ctx, &chain, "cli", false);
-    assert!(chain_out.starts_with("@@ [1] cat sample.txt @@\n"), "got:\n{}", chain_out);
-    assert!(chain_out.contains("\n@@ [2] ls . @@\n"), "expected @@ step header, got:\n{}", chain_out);
+    assert!(chain_out.starts_with("[1] cat sample.txt\n"), "got:\n{}", chain_out);
+    assert!(chain_out.contains("\n[2] ls .\n"), "expected [2] step header, got:\n{}", chain_out);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2821,11 +2821,11 @@ fn test_direct_exec_posix_builtins_pipeline_and_chain_headers() {
     assert_eq!(chain.exit_code, 0);
     assert_eq!(chain.steps.len(), 4);
     let formatted = format_direct_chain_output(&ctx, &chain, "cli", false);
-    assert!(formatted.contains("@@ [1] mkdir -p sub/a @@"), "got:\n{}", formatted);
-    assert!(formatted.contains("@@ [2] echo \"hello $literal\" @@"), "got:\n{}", formatted);
+    assert!(formatted.contains("[1] mkdir -p sub/a"), "got:\n{}", formatted);
+    assert!(formatted.contains("[2] echo \"hello $literal\""), "got:\n{}", formatted);
     assert!(formatted.contains("hello $literal"), "must not expand $literal in direct mode:\n{}", formatted);
-    assert!(formatted.contains("@@ [3] ls sub @@"), "got:\n{}", formatted);
-    assert!(formatted.contains("@@ [4] rm -rf sub @@"), "got:\n{}", formatted);
+    assert!(formatted.contains("[3] ls sub"), "got:\n{}", formatted);
+    assert!(formatted.contains("[4] rm -rf sub"), "got:\n{}", formatted);
     assert!(!dir.join("sub").exists(), "rm -rf sub should remove directory");
 
     // 2. Pipeline: builtin echo -> builtin grep
@@ -2884,6 +2884,7 @@ fn test_direct_exec_posix_builtins_pipeline_and_chain_headers() {
     // 5. Redirection respects sandbox root
     let mut sb_ctx = ctx.clone();
     sb_ctx.sandbox_root = Some(dir.clone());
+    sb_ctx.sandbox_policy = Some(hush::sandbox::SandboxPolicy::from_root(dir.clone(), &hush::sandbox::UserSandboxConfig::default()));
     let esc_req = ShellExecRequest {
         command: "echo x > ../escape.txt".into(),
         shell: Some("direct".into()),
@@ -3121,6 +3122,7 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
 
     // Default config allows workspace + $TEMP (for non-temp workspaces), blocks sibling outside root
     let def_cfg = hush::sandbox::parse_user_sandbox_config(hush::sandbox::DEFAULT_USER_CONFIG_JSON).unwrap();
+    assert!(!def_cfg.deny_dirs.is_empty(), "default config must include system/sensitive deny_dirs");
     let def_pol = hush::sandbox::SandboxPolicy::from_root(ws.clone(), &def_cfg);
     assert!(def_pol.validate(&ws.join("a.txt")).is_ok(), "workspace path must be allowed");
     assert!(def_pol.validate(&sibling.join("b.txt")).is_err(), "sibling should be blocked under default config");

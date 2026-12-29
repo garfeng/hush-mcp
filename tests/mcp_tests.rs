@@ -1921,7 +1921,7 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
         Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
     );
 
-    // 1. Multi-step && uses batch-style @@ [1] ... @@ / @@ [2] ... @@ headers
+    // 1. Multi-step && uses clean [1] ... / [2] ... step headers (no @@ command headers)
     let multi = handle_jsonrpc_request(
         &runtime,
         &json!({
@@ -1932,11 +1932,12 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
     ).unwrap();
     assert_eq!(multi["result"]["isError"], json!(false));
     let mtxt = multi["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(mtxt.contains("@@ [1] echo first_step @@"), "got:\n{}", mtxt);
-    assert!(mtxt.contains("@@ [2] echo second_step @@"), "got:\n{}", mtxt);
+    assert!(mtxt.starts_with("[1] echo first_step\n"), "got:\n{}", mtxt);
+    assert!(mtxt.contains("\n[2] echo second_step\n"), "got:\n{}", mtxt);
+    assert!(!mtxt.contains("@@ $"), "must not emit @@ $ command header, got:\n{}", mtxt);
     assert!(mtxt.contains("first_step") && mtxt.contains("second_step"), "got:\n{}", mtxt);
 
-    // 2. Very long command header is truncated to <= 80 chars (no double token echo)
+    // 2. Single command omits @@ $ command header completely (returns direct output)
     let long_arg = "a".repeat(140);
     let lres = handle_jsonrpc_request(
         &runtime,
@@ -1948,9 +1949,8 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
     ).unwrap();
     assert_eq!(lres["result"]["isError"], json!(false));
     let ltxt = lres["result"]["content"][0]["text"].as_str().unwrap();
-    let first_line = ltxt.lines().next().unwrap_or("");
-    assert!(first_line.contains("... @@"), "header should be truncated, got: {}", first_line);
-    assert!(first_line.chars().count() < 100, "header too long ({}): {}", first_line.chars().count(), first_line);
+    assert!(!ltxt.contains("@@ $"), "single command must not emit @@ $ header, got:\n{}", ltxt);
+    assert_eq!(ltxt.trim(), "a".repeat(140));
 
     let _ = fs::remove_dir_all(&dir);
 }

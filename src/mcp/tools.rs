@@ -12,7 +12,7 @@ use crate::jobs::{JobManager, JobSnapshot};
 use crate::mcp::audit::{McpAuditEvent, McpAuditLogger};
 use crate::sandbox::{load_user_sandbox_config, McpExecPolicy, SandboxPolicy};
 use crate::shell::{
-    classify_segments_access, compact_cmd_label, compact_cmd_label_argv, exec_direct_argv, exec_direct_chain,
+    classify_segments_access, exec_direct_argv, exec_direct_chain,
     exec_shell_raw, format_argv_display, parse_argv_chain, parse_command_chain,
     render_direct_chain_output, resolve_shell, SegmentAccess, ShellExecRequest,
 };
@@ -565,7 +565,6 @@ impl McpToolRuntime {
             }
         }
         let eff_cwd = ctx.resolve_cwd()?;
-        let cwd_label = a.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
 
         let display_cmd = if let Some(ref argv) = a.argv {
             format_argv_display(argv)
@@ -601,11 +600,6 @@ impl McpToolRuntime {
             return Ok((format_job_snapshot(&snap), snap.exit_code.or(Some(0))));
         }
 
-        let cmd_header = if let Some(ref argv) = a.argv {
-            compact_cmd_label_argv(argv, 40)
-        } else {
-            compact_cmd_label(&display_cmd, 40)
-        };
         let (mut out, exit_code) = if shell == "direct" {
             let chain = if let Some(ref argv) = a.argv {
                 exec_direct_argv(&ctx, argv, a.raw, None, &a.env, a.timeout_sec, cancel)?
@@ -625,7 +619,7 @@ impl McpToolRuntime {
                 map.insert(sid.to_string(), new_cwd.clone());
             }
             let (body, _) = render_direct_chain_output(&ctx, &chain, "mcp", true);
-            (format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, body), chain.exit_code)
+            (body, chain.exit_code)
         } else {
             let req = ShellExecRequest {
                 command: display_cmd.clone(),
@@ -651,7 +645,7 @@ impl McpToolRuntime {
                 source_tag: "mcp",
                 record_stats: true,
             });
-            let mut o = format!("@@ $ ({}) {} @@\n{}", cwd_label, cmd_header, processed.text);
+            let mut o = processed.text;
             if exit_code != 0 {
                 if !o.ends_with('\n') && !o.is_empty() { o.push('\n'); }
                 o.push_str(&format!("[exit_code={}]\n", exit_code));

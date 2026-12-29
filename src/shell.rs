@@ -1396,7 +1396,7 @@ pub fn format_direct_chain_output(
             source_tag,
             record_stats: record_stats && !is_stats,
         });
-        out.push_str(&format!("@@ [{}] {} @@\n", st.index, compact_cmd_label(&st.raw, 40)));
+        out.push_str(&format!("[{}] {}\n", st.index, compact_cmd_label(&st.raw, 40)));
         if !processed.text.is_empty() {
             out.push_str(&processed.text);
             if !processed.text.ends_with('\n') {

@@ -1,6 +1,6 @@
 [package]
 name = "hush-mcp"
-version = "2.1.32"
+version = "2.1.33"
 edition = "2021"
 description = "Cross-Language Agent-Native Local Shell with MCP Server"
 

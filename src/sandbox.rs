@@ -67,7 +67,11 @@ pub fn validate_sandbox_path(root: &Path, target: &Path) -> Result<PathBuf, ApiE
     Ok(resolved)
 }
 
-pub const DEFAULT_USER_CONFIG_JSON: &str = "{\n  \"sandbox\": {\n    \"allow_all\": false,\n    \"allow_dirs\": [\n      \"$TEMP\"\n    ],\n    \"deny_dirs\": []\n  }\n}\n";
+#[cfg(windows)]
+pub const DEFAULT_USER_CONFIG_JSON: &str = "{\n  \"sandbox\": {\n    \"allow_all\": false,\n    \"allow_dirs\": [\n      \"$TEMP\"\n    ],\n    \"deny_dirs\": [\n      \"C:/Windows\",\n      \"C:/Program Files\",\n      \"C:/Program Files (x86)\",\n      \"$HOME/.ssh\"\n    ]\n  }\n}\n";
+
+#[cfg(not(windows))]
+pub const DEFAULT_USER_CONFIG_JSON: &str = "{\n  \"sandbox\": {\n    \"allow_all\": false,\n    \"allow_dirs\": [\n      \"$TEMP\"\n    ],\n    \"deny_dirs\": [\n      \"/etc\",\n      \"/usr\",\n      \"/bin\",\n      \"/sbin\",\n      \"/System\",\n      \"$HOME/.ssh\"\n    ]\n  }\n}\n";
 
 fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
