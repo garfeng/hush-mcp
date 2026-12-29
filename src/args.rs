@@ -503,7 +503,7 @@ cmd!(CMD_RUN, "run", "Exec", "Run any shell command with 3-layer denoising, JS f
     ],
     examples: &["hush cargo test", "hush --grep error cargo build", "hush --full run git log -n 5"], aliases: &["exec"], unknown: UnknownFlagMode::Positional, notes: "Global options must appear BEFORE the command name.");
 
-cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by history_id", "hush history <list|tail|head|grep|cat|full> [options] [history_id]",
+cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by history_id", "hush history <list|tail|head|grep|cat|full> [options] [history_id[:start-end]]",
     flags: &[
         vl!(&["-n", "--lines"], "<N>", None, "Line count (tail/head default 80)"),
         vl!(&["-s", "--start-line"], "<N>", Some("1"), "1-based start line (cat)", &["--start"]), vl!(&["-e", "--end-line"], "<N>", None, "1-based inclusive end line (cat)", &["--end"]),
@@ -512,8 +512,8 @@ cmd!(CMD_HISTORY, "history", "Meta", "Query archived full command outputs by his
         sw!(&["--line-numbers"], "Prefix each line with line numbers (tail/head/cat/full)").surface(SurfaceMode::Shell),
         sw!(&["--full"], "Verbatim output without chunk headers (full)").surface(SurfaceMode::Shell),
     ],
-    examples: &["hush history list -n 10", "hush history grep -i error <history_id>", "hush history cat -s 100 -e 160 <history_id>"],
-    notes: "Passing a bare `<history_id>` defaults to `tail 80`.");
+    examples: &["hush history list -n 10", "hush history grep -i error <history_id>", "hush history cat <history_id>:100-160"],
+    notes: "Use `history cat <id>:100-160` (same `:start-end` slice syntax as `cat`); bare `<history_id>` defaults to `tail 80`.");
 
 cmd!(CMD_STATS, "stats", "Meta", "Show bytes/calls/token savings table over recent days", "hush stats [options]",
     flags: &[vl!(&["-d", "--days"], "<N>", Some("7"), "Lookback window in days"), sw!(&["--json"], "Emit JSON statistics").surface(SurfaceMode::Shell)],

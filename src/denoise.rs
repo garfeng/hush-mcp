@@ -81,18 +81,18 @@ pub fn format_single_footer_for(cmd: &str, filter: &str, hid: &str, raw_lines: u
     let suf = if generic { format!("; write .hush/filters/{}.js for tailored filtering", suggest_filter_name(cmd)) } else { String::new() };
     if mcp_mode {
         if truncated {
-            if !hid.is_empty() { format!("[truncated -> ({}L) exec(argv=[\"history\", \"cat\"|\"grep\"|\"full\", \"{}\"]) or full=true{}]", raw_lines, hid, suf) }
+            if !hid.is_empty() { format!("[truncated -> ({}L) exec(argv=[\"history\", \"cat\", \"{}:A-B\"]) | [\"history\", \"grep\", \"<pat>\", \"{}\"] or full=true{}]", raw_lines, hid, hid, suf) }
             else { format!("[pass full=true or max_chars=N for complete output{}]", suf) }
         } else if !hid.is_empty() {
-            format!("[filtered by {} -> ({}L) exec(argv=[\"history\", \"cat\"|\"full\", \"{}\"]) or full=true{}]", filter, raw_lines, hid, suf)
+            format!("[filtered by {} -> ({}L) exec(argv=[\"history\", \"cat\", \"{}:A-B\"]) | [\"history\", \"full\", \"{}\"] or full=true{}]", filter, raw_lines, hid, hid, suf)
         } else {
             format!("[filtered by {} -> ({}L) pass full=true for raw output{}]", filter, raw_lines, suf)
         }
     } else if truncated {
-        if !hid.is_empty() { format!("[truncated -> ({}L) hush history cat -s A -e B {} | hush history grep <pat> {} | hush history full {} (or --full){}]", raw_lines, hid, hid, hid, suf) }
+        if !hid.is_empty() { format!("[truncated -> ({}L) hush history cat {}:A-B | hush history grep <pat> {} | hush history full {} (or --full){}]", raw_lines, hid, hid, hid, suf) }
         else { format!("[{}{}]", format_truncation_hint(""), suf) }
     } else if !hid.is_empty() {
-        format!("[filtered by {} -> ({}L) hush history cat -s A -e B {} | hush history full {} (or --full){}]", filter, raw_lines, hid, hid, suf)
+        format!("[filtered by {} -> ({}L) hush history cat {}:A-B | hush history full {} (or --full){}]", filter, raw_lines, hid, hid, suf)
     } else {
         format!("[filtered by {} -> ({}L) pass --full for raw output{}]", filter, raw_lines, suf)
     }

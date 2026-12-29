@@ -902,7 +902,7 @@ fn test_git_chunks_grep_context_and_history_line_numbers() {
     });
     assert_eq!(cargo_res.filter_name, "cargo.js");
     assert!(cargo_res.text.contains("@@ lines 21-24 / 24 @@"), "got: {}", cargo_res.text);
-    assert!(cargo_res.text.contains("hush history cat -s A -e B"));
+    assert!(cargo_res.text.contains("hush history cat ") && cargo_res.text.contains(":A-B"));
 
     // 5. Truncation emits @@ lines 1-H / N @@ and @@ lines T-N / N @@ matching raw history
     let huge: String = (1..=600).map(|i| format!("row_{:04}: payload_abcdefghijklmnopqrstuvwxyz\n", i)).collect();

@@ -267,7 +267,7 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                     s => { pos.push(s.to_string()); i += 1; }
                 }
             }
-            let raw_id = pos.first().ok_or_else(|| history_missing_arg_err("usage: history cat [-s N] [-e N] [-n] <history_id[:start-end]>"))?;
+            let raw_id = pos.first().ok_or_else(|| history_missing_arg_err("usage: history cat [-n] <history_id[:start-end]> [-s N] [-e N]"))?;
             // Support inline `<id>:<start>-<end>` and positional `<id> <start>-<end>`
             let parse_range = |spec: &str| -> Option<(usize, usize)> {
                 let (a, b) = spec.split_once('-')?;
