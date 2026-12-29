@@ -1141,10 +1141,12 @@ fn find_nearby_context(orig: &str, needle: &str) -> Vec<Value> {
         score
     };
 
-    let pick_best_hit = |hits: &[usize], offset: usize| -> Option<usize> {
-        hits.iter().take(20)
+    let pick_best_hit = |hits: &[usize], offset: usize| -> Option<(usize, usize, usize)> {
+        hits.iter()
+            .take(1000)
             .copied()
-            .max_by(|&a, &b| score_window(a, offset).cmp(&score_window(b, offset)).then_with(|| b.cmp(&a)))
+            .map(|line| (line, offset, score_window(line, offset)))
+            .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.0.cmp(&a.0)))
     };
 
     // Tier 1: exact trimmed match on non-low-signal lines (rarest first, tie-break longest)
@@ -1152,10 +1154,13 @@ fn find_nearby_context(orig: &str, needle: &str) -> Vec<Value> {
         .filter(|c| !c.low_signal && !c.hits.is_empty())
         .min_by(|a, b| a.hits.len().cmp(&b.hits.len()).then_with(|| b.key.len().cmp(&a.key.len())));
 
-    let best_center = if let Some(anchor) = best_strong_exact {
-        pick_best_hit(&anchor.hits, anchor.offset)
-    } else {
-        // Tier 2: substring (first 24 chars) match on non-low-signal lines (rarest first, tie-break longest)
+    let exact_pick = best_strong_exact.and_then(|anchor| {
+        pick_best_hit(&anchor.hits, anchor.offset).map(|(line, off, score)| (line, off, score, anchor.hits.len()))
+    });
+
+    // Tier 2: substring (first 24 chars) match on non-low-signal lines.
+    // Run when Tier 1 missed OR when Tier 1's rarest anchor is high-frequency boilerplate (>10 hits).
+    let sub_pick = if exact_pick.is_none_or(|(_, _, _, freq)| freq > 10) {
         let strong_sub = cands.iter()
             .filter(|c| !c.low_signal && !c.probe.is_empty())
             .filter_map(|c| {
@@ -1165,20 +1170,52 @@ fn find_nearby_context(orig: &str, needle: &str) -> Vec<Value> {
                 (!sub_hits.is_empty()).then_some((c, sub_hits))
             })
             .min_by(|(a, ha), (b, hb)| ha.len().cmp(&hb.len()).then_with(|| b.key.len().cmp(&a.key.len())));
+        strong_sub.and_then(|(anchor, sub_hits)| {
+            pick_best_hit(&sub_hits, anchor.offset).map(|(line, off, score)| (line, off, score, sub_hits.len()))
+        })
+    } else {
+        None
+    };
 
-        if let Some((anchor, sub_hits)) = strong_sub {
-            pick_best_hit(&sub_hits, anchor.offset)
-        } else {
+    let best_anchor = match (exact_pick, sub_pick) {
+        (Some(e), Some(s)) => {
+            if s.2 > e.2 || (s.2 == e.2 && s.3 < e.3) {
+                Some((s.0, s.1))
+            } else {
+                Some((e.0, e.1))
+            }
+        }
+        (Some(e), None) => Some((e.0, e.1)),
+        (None, Some(s)) => Some((s.0, s.1)),
+        (None, None) => {
             // Tier 3: fallback to low-signal exact matches (e.g. needle only has boilerplate lines)
             let best_low = cands.iter()
                 .filter(|c| !c.hits.is_empty())
                 .min_by(|a, b| a.hits.len().cmp(&b.hits.len()).then_with(|| b.key.len().cmp(&a.key.len())));
-            best_low.and_then(|anchor| pick_best_hit(&anchor.hits, anchor.offset))
+            best_low
+                .and_then(|anchor| pick_best_hit(&anchor.hits, anchor.offset))
+                .map(|(line, off, _)| (line, off))
         }
     };
 
-    let Some(c) = best_center else { return Vec::new() };
-    (c.saturating_sub(4)..(c + 6).min(orig_lines.len()))
+    let Some((best_line, best_offset)) = best_anchor else { return Vec::new() };
+    const MAX_NEARBY_LINES: usize = 24;
+    let needle_lines = needle.lines().count().max(1);
+    let (mut win_start, mut win_end) = if needle_lines <= 2 {
+        (best_line.saturating_sub(4), (best_line + 6).min(orig_lines.len()))
+    } else {
+        let est_start = best_line.saturating_sub(best_offset);
+        let est_end = (est_start + needle_lines).min(orig_lines.len());
+        (est_start.saturating_sub(3), (est_end + 3).min(orig_lines.len()))
+    };
+    if win_end.saturating_sub(win_start) > MAX_NEARBY_LINES {
+        win_start = best_line.saturating_sub(8);
+        win_end = (win_start + MAX_NEARBY_LINES).min(orig_lines.len());
+        if win_end - win_start < MAX_NEARBY_LINES {
+            win_start = win_end.saturating_sub(MAX_NEARBY_LINES);
+        }
+    }
+    (win_start..win_end)
         .map(|i| json!({ "line_number": i + 1, "text": orig_lines[i] }))
         .collect()
 }

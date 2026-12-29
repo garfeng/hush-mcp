@@ -3314,3 +3314,45 @@ Fatal error. System.AccessViolationException: Attempted to read or write protect
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_edit_nearby_context_dynamic_window_and_high_freq_boilerplate() {
+    let dir = temp_dir("edit_nearby_dyn");
+    let ctx = ctx_for(&dir);
+
+    // 1. Multi-line old_text (13 lines) mismatch: dynamic window covers full span (not truncated to 10 lines)
+    let mut multi = String::new();
+    for i in 1..=30 {
+        multi.push_str(&format!("fn line_{:02}() {{ let val = {}; }}\n", i, i));
+    }
+    fs::write(dir.join("multi.rs"), &multi).unwrap();
+    let mut bad_multi = String::new();
+    for i in 10..=21 {
+        bad_multi.push_str(&format!("fn line_{:02}() {{ let val = {}; }}\n", i, i));
+    }
+    bad_multi.push_str("fn line_22() { let val = WRONG; }\n");
+    let err = edit_file_replace(&ctx, "multi.rs", &bad_multi, "replaced", false, None, false, false).unwrap_err();
+    let nearby = err.details.as_ref().unwrap()["nearby_context"].as_array().unwrap();
+    let lns: Vec<i64> = nearby.iter().map(|v| v["line_number"].as_i64().unwrap()).collect();
+    assert!(lns.contains(&10) && lns.contains(&22), "dynamic window should cover full 13-line span L10..L22, got: {:?}", lns);
+    assert!(lns.len() <= 24, "dynamic window must respect 24-line cap, got {}", lns.len());
+
+    // 2. High-frequency boilerplate (>25 occurrences) does not hijack anchor away from tail of file
+    let mut big = String::new();
+    for i in 1..=30 {
+        big.push_str(&format!("#[test]\nfn test_case_{:02}() {{\n    let x = {};\n    let _ = fs::remove_dir_all(&dir);\n}}\n\n", i, i));
+    }
+    fs::write(dir.join("big.rs"), &big).unwrap();
+    // Needle near test_case_28 (around line 163), where the unique line has a trailing typo so only boilerplate matches Tier 1
+    let tail_needle = "fn test_case_28() { // typo\n    let x = 28;\n    let _ = fs::remove_dir_all(&dir);\n}";
+    let err2 = edit_file_replace(&ctx, "big.rs", tail_needle, "replaced", false, None, false, false).unwrap_err();
+    let nearby2 = err2.details.as_ref().unwrap()["nearby_context"].as_array().unwrap();
+    let texts2: Vec<&str> = nearby2.iter().map(|v| v["text"].as_str().unwrap()).collect();
+    assert!(
+        texts2.iter().any(|t| t.contains("test_case_28")),
+        "should anchor near test_case_28 at tail of file, not test_case_01; got: {:?}",
+        texts2
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
