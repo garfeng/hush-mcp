@@ -26,22 +26,39 @@ pub fn chunk_header(first: usize, last: usize, total: usize) -> String {
     if first == last { format!("@@ line {} / {} @@", first, total) } else { format!("@@ lines {}-{} / {} @@", first, last, total) }
 }
 
-pub fn clamp_chars_head_tail(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 || text.len() <= max_chars { return text.into(); }
-    let total = text.chars().count();
-    if total <= max_chars { return text.into(); }
-    if max_chars <= 24 { return text.chars().take(max_chars).collect(); }
-    let body = max_chars.saturating_sub(96).max(16);
-    let (h, t) = ((body * 2 / 5).max(1), body.saturating_sub((body * 2 / 5).max(1)).max(1));
-    if h + t >= total { return text.chars().take(max_chars).collect(); }
-    let head: String = text.chars().take(h).collect();
-    let tail_i = text.char_indices().nth(total - t).map(|(i, _)| i).unwrap_or(text.len());
-    let out = format!("{}\n... [truncated: kept {}+{} chars, omitted {} of {} chars] ...\n{}", head, h, t, total - h - t, total, &text[tail_i..]);
-    if out.chars().count() <= max_chars { return out; }
-    let avail = max_chars.saturating_sub(5);
-    let (hh, tt) = (avail / 2, avail - avail / 2);
-    let ti = text.char_indices().nth(total - tt).map(|(i, _)| i).unwrap_or(text.len());
-    format!("{} ... {}", text.chars().take(hh).collect::<String>(), &text[ti..])
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() { return s.len(); }
+    while idx > 0 && !s.is_char_boundary(idx) { idx -= 1; }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    if idx >= s.len() { return s.len(); }
+    while idx < s.len() && !s.is_char_boundary(idx) { idx += 1; }
+    idx
+}
+
+pub fn clamp_chars_head_tail(text: &str, max_bytes: usize) -> String {
+    if max_bytes == 0 || text.len() <= max_bytes { return text.into(); }
+    let total_bytes = text.len();
+    if max_bytes <= 24 { return text[..floor_char_boundary(text, max_bytes)].to_string(); }
+    let body = max_bytes.saturating_sub(96).max(16);
+    let hb = (body * 2 / 5).max(1);
+    let tb = body.saturating_sub(hb).max(1);
+    let head_end = floor_char_boundary(text, hb);
+    let tail_start = ceil_char_boundary(text, total_bytes.saturating_sub(tb));
+    if head_end >= tail_start {
+        return text[..floor_char_boundary(text, max_bytes)].to_string();
+    }
+    let head = &text[..head_end];
+    let tail = &text[tail_start..];
+    let omitted = tail_start.saturating_sub(head_end);
+    let out = format!("{}\n... [truncated: kept {}+{}B, omitted {} of {}B] ...\n{}", head, head.len(), tail.len(), omitted, total_bytes, tail);
+    if out.len() <= max_bytes { return out; }
+    let avail = max_bytes.saturating_sub(5);
+    let (hh, tt) = (floor_char_boundary(text, avail / 2), ceil_char_boundary(text, total_bytes.saturating_sub(avail - avail / 2)));
+    if hh >= tt { return text[..floor_char_boundary(text, max_bytes)].to_string(); }
+    format!("{} ... {}", &text[..hh], &text[tt..])
 }
 
 pub fn select_head_tail_indices<F: FnMut(usize) -> usize>(len: usize, budget: usize, mut cost: F) -> (usize, usize) {
@@ -58,7 +75,7 @@ pub fn format_hunks(items: &[(usize, String)], total_raw_lines: usize, max_chars
     let total = total_raw_lines.max(items.iter().map(|(n, _)| *n).max().unwrap_or(0));
     if total > 0 && items.len() == total && items.iter().enumerate().all(|(i, (n, _))| *n == i + 1) {
         let plain = items.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
-        if max_chars == 0 || plain.len() <= max_chars || plain.chars().count() <= max_chars { return (plain, false); }
+        if max_chars == 0 || plain.len() <= max_chars { return (plain, false); }
         let (t, info) = crate::history::truncate_head_tail(&plain, max_chars);
         return (t, info.is_some());
     }
@@ -77,9 +94,9 @@ pub fn format_hunks(items: &[(usize, String)], total_raw_lines: usize, max_chars
         out
     };
     let full = render(items);
-    if max_chars == 0 || full.len() <= max_chars || full.chars().count() <= max_chars { return (full, false); }
+    if max_chars == 0 || full.len() <= max_chars { return (full, false); }
     let (he, ts) = select_head_tail_indices(items.len(), max_chars.saturating_sub(180), |idx| {
-        items[idx].1.chars().count() + 1 + if items[idx].0 > 0 && (idx == 0 || items[idx - 1].0 + 1 != items[idx].0) { 28 } else { 0 }
+        items[idx].1.len() + 1 + if items[idx].0 > 0 && (idx == 0 || items[idx - 1].0 + 1 != items[idx].0) { 28 } else { 0 }
     });
     let omitted = ts.saturating_sub(he);
     if omitted == 0 || (he == 0 && ts == items.len()) { return (clamp_chars_head_tail(&full, max_chars), true); }

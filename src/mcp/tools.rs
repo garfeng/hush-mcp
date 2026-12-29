@@ -460,7 +460,7 @@ impl McpToolRuntime {
             Ok((mut text, exit_code)) => {
                 let pre_clamp = if self.debug_logger.is_enabled() { Some(text.clone()) } else { None };
                 let mut budget_truncated = false;
-                if self.max_total_chars > 0 && !explicit_full && text.chars().count() > self.max_total_chars {
+                if self.max_total_chars > 0 && !explicit_full && text.len() > self.max_total_chars {
                     text = clamp_chars_head_tail(&text, self.max_total_chars);
                     budget_truncated = true;
                 }
@@ -652,9 +652,13 @@ impl McpToolRuntime {
             }
             (o, exit_code)
         };
-        if crate::jsfilter::extract_command_heads(&display_cmd).iter().any(|h| h.program == "hush") {
+        let heads = crate::jsfilter::extract_command_heads(&display_cmd);
+        if heads.iter().any(|h| h.program == "hush") {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
             out.push_str("[tip: run builtins directly via exec(argv=[\"<cmd>\", ...]) instead of shelling out to 'hush']\n");
+        } else if heads.iter().any(|h| matches!(h.program.as_str(), "pwsh" | "powershell")) {
+            if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
+            out.push_str("[tip: run commands directly via exec(argv=[\"<cmd>\", ...]) instead of wrapping in pwsh — zero string escaping and dedicated output filters apply]\n");
         }
         Ok((out, Some(exit_code)))
     }

@@ -143,12 +143,11 @@ pub fn format_truncation_hint(history_id: &str) -> String {
 pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value>) {
     if max_chars == 0 || text.len() <= max_chars { return (text.to_string(), None); }
     let total_chars = text.chars().count();
-    if total_chars <= max_chars { return (text.to_string(), None); }
 
     let norm = normalize_lines(text);
     let lines = split_normalized_lines(&norm);
     let total_lines = lines.len();
-    let (head_end, tail_start) = select_head_tail_indices(total_lines, max_chars.saturating_sub(190), |i| lines[i].chars().count() + 1);
+    let (head_end, tail_start) = select_head_tail_indices(total_lines, max_chars.saturating_sub(190), |i| lines[i].len() + 1);
     let (tail_count, omitted) = (total_lines.saturating_sub(tail_start), tail_start.saturating_sub(head_end));
 
     if omitted == 0 || (head_end == 0 && tail_count == 0) {
@@ -159,7 +158,7 @@ pub fn truncate_head_tail(text: &str, max_chars: usize) -> (String, Option<Value
     if head_end > 0 { out.push_str(&format_line_slice(&lines[..head_end], 1, total_lines, false)); }
     out.push_str(&format!("... [omitted lines {}-{} ({} lines) of {} total, {} chars] ...\n", head_end + 1, tail_start, omitted, total_lines, total_chars));
     if tail_count > 0 { out.push_str(&format_line_slice(&lines[tail_start..], tail_start + 1, total_lines, false)); }
-    if out.len() > max_chars && out.chars().count() > max_chars { out = clamp_chars_head_tail(&out, max_chars); }
+    if out.len() > max_chars { out = clamp_chars_head_tail(&out, max_chars); }
     (out, Some(json!({ "mode": "head_tail", "head_lines": head_end, "tail_lines": tail_count, "omitted_lines": omitted, "total_lines": total_lines, "total_chars": total_chars })))
 }
 

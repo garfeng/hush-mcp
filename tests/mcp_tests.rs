@@ -1952,5 +1952,27 @@ fn test_mcp_run_direct_chain_headers_and_long_command_truncation() {
     assert!(!ltxt.contains("@@ $"), "single command must not emit @@ $ header, got:\n{}", ltxt);
     assert_eq!(ltxt.trim(), "a".repeat(140));
 
+    // 3. UTF-8 byte budget hard cap prevents CJK output from exceeding byte limit (e.g. 10KB client cap)
+    let cjk_big: String = (1..=60).map(|i| format!("第{:03}行：中文测试输出内容防落盘检查\n", i)).collect();
+    fs::write(dir.join("cjk.txt"), &cjk_big).unwrap();
+    let capped_rt = McpToolRuntime::new(
+        dir.clone(),
+        None,
+        false,
+        Arc::new(McpExecPolicy::default()),
+        dir.join(".hist").display().to_string(),
+        Arc::new(McpAuditLogger::new(Box::new(std::io::sink()))),
+    ).with_budgets(800, 800);
+    let cjk_res = handle_jsonrpc_request(
+        &capped_rt,
+        &json!({
+            "jsonrpc": "2.0", "id": 603, "method": "tools/call",
+            "params": { "name": "exec", "arguments": { "argv": ["cat", "cjk.txt"] } }
+        }),
+        None, "stdio", None, None,
+    ).unwrap();
+    let cjk_txt = cjk_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(cjk_txt.len() <= 800, "CJK output must obey UTF-8 byte budget (<=800B), got {}B", cjk_txt.len());
+
     let _ = fs::remove_dir_all(&dir);
 }
