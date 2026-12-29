@@ -3237,3 +3237,80 @@ fn test_powershell_short_clean_passthrough_and_feedback_sandbox_exemption() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_dotnet_crash_summary_and_history_ergonomics() {
+    use hush::denoise::{process_output, OutputRequest};
+    let dir = temp_dir("dotnet_crash_hist");
+    let mut opts = GlobalOptions::default();
+    opts.cwd = dir.display().to_string();
+    opts.history_dir = dir.join(".hist").display().to_string();
+
+    // 1. dotnet test host crash preserves crash reason & stack trace (never collapses to "生成失败 0 个错误")
+    let crash_raw = "\
+NUnit Adapter 4.5.0.0: Test execution started\n\
+     1>_VSTestConsole:\n\
+         MSB4181: “VSTestTask”任务返回了 false，但未记录错误。\n\
+生成失败。\n\
+    0 个警告\n\
+    0 个错误\n\
+\n\
+已用时间 00:00:01.25\n\
+活动的测试运行已中止。原因: 测试主机进程崩溃\n\
+Fatal error. System.AccessViolationException: Attempted to read or write protected memory.\n\
+   at Vizra.AlgoPack.Tests.CvdMatchingTests.GetShapeModelContours_ReturnsPoints()\n\
+测试运行已中止。\n";
+    let res = process_output(OutputRequest {
+        command: "dotnet test Vizra.AlgoPack.Tests.csproj --no-build",
+        stdout: crash_raw,
+        stderr: "",
+        cwd: &opts.cwd,
+        exit_code: 1,
+        duration_ms: 1250,
+        builtin: false,
+        opts: &opts,
+        source_tag: "test",
+        record_stats: false,
+    });
+    assert!(res.text.contains("测试主机进程崩溃"), "must preserve crash reason:\n{}", res.text);
+    assert!(res.text.contains("AccessViolationException"), "must preserve crash exception:\n{}", res.text);
+    assert!(res.text.contains("GetShapeModelContours_ReturnsPoints"), "must preserve crashing test frame:\n{}", res.text);
+
+    // 2. dotnet test success (--verbosity normal) preserves Chinese test counts
+    let ok_raw = "\
+  已通过 TestA [< 1 ms]\n\
+  已通过 TestB [< 1 ms]\n\
+测试运行成功。\n\
+测试总数: 622\n\
+     通过数: 622\n\
+总时间: 13.1691 秒\n\
+已成功生成。\n\
+    0 个警告\n\
+    0 个错误\n\
+已用时间 00:00:16.26\n";
+    let ok_res = process_output(OutputRequest {
+        command: "dotnet test Vizra.AlgoPack.Tests.csproj --verbosity normal",
+        stdout: ok_raw,
+        stderr: "",
+        cwd: &opts.cwd,
+        exit_code: 0,
+        duration_ms: 16260,
+        builtin: false,
+        opts: &opts,
+        source_tag: "test",
+        record_stats: false,
+    });
+    assert!(ok_res.text.contains("测试总数: 622") && ok_res.text.contains("通过数: 622"), "must preserve test counts:\n{}", ok_res.text);
+
+    // 3. history cat supports `<id> <start>-<end>` and `<id>:<start>-<end>`; history grep supports `<id> <pattern>`
+    let hist_dir = dir.join(".hist");
+    let (hid, _) = hush::history::save_history_with_id(&hist_dir, "line1\nline2 error foo\nline3\nline4\nline5\n", "dotnet test").unwrap();
+    let (cat1, _) = hush::history::run_history_command(&opts, &["cat".into(), hid.clone(), "2-4".into()]).unwrap();
+    assert!(cat1.contains("line2 error foo") && cat1.contains("line4") && !cat1.contains("line5"), "positional range failed:\n{}", cat1);
+    let (cat2, _) = hush::history::run_history_command(&opts, &["cat".into(), format!("{}:2-3", hid)]).unwrap();
+    assert!(cat2.contains("line2 error foo") && cat2.contains("line3") && !cat2.contains("line4"), "inline range failed:\n{}", cat2);
+    let (gr_rev, _) = hush::history::run_history_command(&opts, &["grep".into(), hid.clone(), "error".into(), "foo".into()]).unwrap();
+    assert!(gr_rev.contains("line2 error foo"), "id-first history grep failed:\n{}", gr_rev);
+
+    let _ = fs::remove_dir_all(&dir);
+}

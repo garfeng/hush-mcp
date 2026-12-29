@@ -1178,7 +1178,7 @@ fn find_nearby_context(orig: &str, needle: &str) -> Vec<Value> {
     };
 
     let Some(c) = best_center else { return Vec::new() };
-    (c.saturating_sub(3)..(c + 4).min(orig_lines.len()))
+    (c.saturating_sub(4)..(c + 6).min(orig_lines.len()))
         .map(|i| json!({ "line_number": i + 1, "text": orig_lines[i] }))
         .collect()
 }

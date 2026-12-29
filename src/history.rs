@@ -234,12 +234,26 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
         }
         "grep" | "g" => {
             let p = CMD_HISTORY.parse(rest)?;
-            if p.pos().len() < 2 {
+            let pos = p.pos();
+            if pos.len() < 2 {
                 return Err(history_missing_arg_err("usage: history grep [-i] [-F] [-C N] <pattern> <history_id>"));
             }
-            let v = ViewOptions { mode: "grep".into(), pattern: p.pos()[0].clone(), ignore_case: p.has("-i"), fixed: p.has("-F"), is_regex: false, context: p.num_or("-C", 1)?, limit: p.num_or("-m", 100)?, ..Default::default() };
-            let (out, meta) = apply_view(&load_history(&dir, &p.pos()[1])?, &v)?;
-            Ok((out, json!({ "history_id": p.pos()[1], "view": meta })))
+            // Accept both `<pattern...> <history_id>` and `<history_id> <pattern...>` (prefer existing entry in dir)
+            let has_entry = |cand: &str| is_valid_history_id(cand) && dir.join(format!("{}.log", cand.trim())).exists();
+            let (pattern, id) = if has_entry(pos.last().unwrap()) {
+                (pos[..pos.len() - 1].join(" "), pos.last().unwrap().clone())
+            } else if has_entry(&pos[0]) {
+                (pos[1..].join(" "), pos[0].clone())
+            } else if is_valid_history_id(pos.last().unwrap()) {
+                (pos[..pos.len() - 1].join(" "), pos.last().unwrap().clone())
+            } else if is_valid_history_id(&pos[0]) {
+                (pos[1..].join(" "), pos[0].clone())
+            } else {
+                (pos[0].clone(), pos[1].clone())
+            };
+            let v = ViewOptions { mode: "grep".into(), pattern, ignore_case: p.has("-i"), fixed: p.has("-F"), is_regex: false, context: p.num_or("-C", 1)?, limit: p.num_or("-m", 100)?, ..Default::default() };
+            let (out, meta) = apply_view(&load_history(&dir, &id)?, &v)?;
+            Ok((out, json!({ "history_id": id, "view": meta })))
         }
         "cat" | "c" => {
             // Note: in `history cat`, `-n` means `--line-numbers` (boolean), not `--lines N`!
@@ -253,7 +267,27 @@ pub fn run_history_command(opts: &GlobalOptions, args: &[String]) -> Result<(Str
                     s => { pos.push(s.to_string()); i += 1; }
                 }
             }
-            let id = pos.first().ok_or_else(|| history_missing_arg_err("usage: history cat [-s N] [-e N] [-n] <history_id>"))?;
+            let raw_id = pos.first().ok_or_else(|| history_missing_arg_err("usage: history cat [-s N] [-e N] [-n] <history_id[:start-end]>"))?;
+            // Support inline `<id>:<start>-<end>` and positional `<id> <start>-<end>`
+            let parse_range = |spec: &str| -> Option<(usize, usize)> {
+                let (a, b) = spec.split_once('-')?;
+                let s = a.trim().parse::<usize>().ok()?.max(1);
+                let e = if b.trim().is_empty() { 0 } else { b.trim().parse::<usize>().ok()? };
+                Some((s, e))
+            };
+            let id = if let Some((head, rng)) = raw_id.split_once(':') {
+                if let Some((s, e)) = parse_range(rng) {
+                    if start == 1 { start = s; }
+                    if end == 0 { end = e; }
+                }
+                head
+            } else {
+                if let Some(rng) = pos.get(1).and_then(|s| parse_range(s)) {
+                    if start == 1 { start = rng.0; }
+                    if end == 0 { end = rng.1; }
+                }
+                raw_id.as_str()
+            };
             let content = load_history(&dir, id)?;
             let norm = normalize_lines(&content);
             let lines = split_normalized_lines(&norm);

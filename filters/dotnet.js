@@ -67,7 +67,7 @@ function filter(ctx) {
 
   if (ctx.exit_code === 0) {
     const summaryLines = out.filter(([, l]) =>
-      /^(Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|生成成功|已通过!|测试运行成功|已用时间|总计:|通过:|失败:)/i.test(l.trim())
+      /^(Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|Total time:|Passed:|Failed:|Skipped:|生成成功|已通过!|测试运行成功|已用时间|测试总数:|通过数:|失败数:|跳过数:|总时间:|总计:|通过:|失败:)/i.test(l.trim())
     );
     const firstSummary = summaryLines.length > 0 ? summaryLines[0][1].trim() : `dotnet OK (${warnCounts.size} warn codes)`;
     for (const [code, cnt] of warnCounts.entries()) {
@@ -78,9 +78,35 @@ function filter(ctx) {
     return { text: r.text, summary: firstSummary, truncated: Boolean(r.truncated) };
   }
 
-  // Exit != 0: keep MSBuild errors, test failures, summary, and exception context (English & Chinese)
-  const g = hush.grep(out, /(?:\berror|错误)\s+[A-Z]{2,}\d+\b|Unhandled exception|未经处理的异常|^\s*(?:Failed|FAIL|失败)[:\s]|^\s*Total:\s*\d+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:/i, { before: 0, after: 4 });
-  const finalEntries = g.count === 0 ? out.slice(-20) : g.matches;
+  // Exit != 0: keep MSBuild errors, test failures, crashes, custom markers, and summary (English & Chinese)
+  const crashRe = /Fatal error|测试主机进程崩溃|测试运行已中止|The active test run was aborted|Test Run Aborted|Test host process crashed|AccessViolationException|StackOverflowException|Segmentation fault|Process is terminating/i;
+  const concreteErrRe = /(?:\berror|错误)\s+[A-Z]{2,}\d+\b|MSB\d{4}:|Unhandled exception|未经处理的异常|^\s*(?:Failed|FAIL|失败)[:\s]|\[DEFECT\]|\[REGRESSION\??\]|\[PROBE\]|Fatal error|测试主机进程崩溃|测试运行已中止|The active test run was aborted|Test Run Aborted|Test host process crashed|AccessViolationException|StackOverflowException|Segmentation fault|Process is terminating/i;
+  const g = hush.grep(
+    out,
+    /(?:\berror|错误)\s+[A-Z]{2,}\d+\b|MSB\d{4}:|Unhandled exception|未经处理的异常|^\s*(?:Failed|FAIL|失败)[:\s]|^\s*Total:\s*\d+|Build FAILED|生成失败|Failed!|失败!|已通过!|总计:|测试总数:|通过数:|失败数:|跳过数:|\[DEFECT\]|\[REGRESSION\??\]|\[PROBE\]|Fatal error|测试主机进程崩溃|测试运行已中止|The active test run was aborted|Test Run Aborted|Test host process crashed|AccessViolationException|StackOverflowException|Segmentation fault|Process is terminating/i,
+    { before: 0, after: 4 }
+  );
+  const nonEmptyOut = out.filter(([, l]) => l.trim() !== "");
+  const hasCrash = out.some(([, l]) => crashRe.test(l));
+  const hasConcreteErr = g.matches.some((m) => concreteErrRe.test(Array.isArray(m) ? m[1] : (m.text || "")));
+
+  let finalEntries;
+  if (g.count === 0 || !hasConcreteErr) {
+    // Circuit breaker: never return an empty shell like "生成失败。0 个警告 0 个错误" on exit != 0
+    finalEntries = nonEmptyOut.slice(-25);
+  } else if (hasCrash) {
+    // Merge matched error lines with the last 25 non-empty lines so crash stack traces are preserved
+    const byLine = new Map();
+    for (const m of g.matches) {
+      const ln = Array.isArray(m) ? m[0] : m.line;
+      const txt = Array.isArray(m) ? m[1] : m.text;
+      byLine.set(ln, txt);
+    }
+    for (const entry of nonEmptyOut.slice(-25)) byLine.set(entry[0], entry[1]);
+    finalEntries = Array.from(byLine.entries()).sort((a, b) => a[0] - b[0]);
+  } else {
+    finalEntries = g.matches;
+  }
   for (const [code, cnt] of warnCounts.entries()) {
     finalEntries.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
   }

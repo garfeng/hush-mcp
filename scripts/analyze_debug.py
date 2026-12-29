@@ -27,6 +27,11 @@ DIAG_RE = re.compile(
 )
 
 GREP_HEADER_RE = re.compile(r"^@@\s+([^\s:]+?)(?::\d+-\d+)?(?:\s+\(|\s+/|\s+@@|$)")
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def strip_ansi(s: str) -> str:
+    return ANSI_RE.sub("", s)
 
 
 def default_debug_dir() -> Path:
@@ -124,10 +129,14 @@ def extract_grep_files(ev: dict[str, Any]) -> list[str]:
 def dropped_diag_lines(before: str, after: str, limit: int) -> list[str]:
     if not before or before == after:
         return []
-    after_set = {ln.strip() for ln in after.splitlines() if ln.strip()}
+    before_clean = strip_ansi(before)
+    after_clean = strip_ansi(after)
+    if before_clean == after_clean:
+        return []
+    after_set = {ln.strip() for ln in after_clean.splitlines() if ln.strip()}
     hits: list[str] = []
     seen: set[str] = set()
-    for ln in before.splitlines():
+    for ln in before_clean.splitlines():
         s = ln.strip()
         if not s or s in after_set or s in seen:
             continue
@@ -190,8 +199,9 @@ def analyze_session(path: Path, max_dropped: int) -> dict[str, Any]:
         hid = ev.get("history_id") or ""
         truncated = bool(ev.get("truncated"))
 
-        was_filtered = bool(filter_name) and raw_c > flt_c
-        was_truncated = truncated or (flt_c > fin_c and flt_c > 0)
+        dropped_by_filter = max(0, raw_c - flt_c)
+        was_filtered = bool(filter_name) and (dropped_by_filter >= 200 or (raw_c > 0 and dropped_by_filter / raw_c >= 0.15))
+        was_truncated = truncated or (flt_c > fin_c and flt_c - fin_c >= 50)
 
         if was_filtered or was_truncated:
             recovery_steps: list[str] = []
