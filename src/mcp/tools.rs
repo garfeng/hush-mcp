@@ -656,9 +656,9 @@ impl McpToolRuntime {
         if heads.iter().any(|h| h.program == "hush") {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
             out.push_str("[tip: run builtins directly via exec(argv=[\"<cmd>\", ...]) instead of shelling out to 'hush']\n");
-        } else if heads.iter().any(|h| matches!(h.program.as_str(), "pwsh" | "powershell")) {
+        } else if is_pwsh_wrapping_external_cmd(a.argv.as_deref(), &display_cmd) {
             if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
-            out.push_str("[tip: run commands directly via exec(argv=[\"<cmd>\", ...]) instead of wrapping in pwsh — zero string escaping and dedicated output filters apply]\n");
+            out.push_str("[tip: run external commands directly via exec(argv=[\"<cmd>\", ...]) instead of wrapping in pwsh — zero string escaping and dedicated output filters apply]\n");
         }
         Ok((out, Some(exit_code)))
     }
@@ -832,6 +832,44 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_pwsh_wrapping_external_cmd(argv: Option<&[String]>, display_cmd: &str) -> bool {
+    let script_lower: String = if let Some(av) = argv {
+        let Some(first) = av.first().map(|s| s.to_ascii_lowercase()) else { return false };
+        if !matches!(first.as_str(), "pwsh" | "powershell" | "pwsh.exe" | "powershell.exe") {
+            return false;
+        }
+        if av.iter().any(|t| t.eq_ignore_ascii_case("-file") || t.eq_ignore_ascii_case("-f")) {
+            return false;
+        }
+        let Some(pos) = av.iter().position(|t| t.eq_ignore_ascii_case("-command") || t.eq_ignore_ascii_case("-c")) else {
+            return false;
+        };
+        av[pos + 1..].join(" ").to_ascii_lowercase()
+    } else {
+        let lower = display_cmd.to_ascii_lowercase();
+        if !(lower.starts_with("pwsh ") || lower.starts_with("powershell ")) || lower.contains(" -file ") {
+            return false;
+        }
+        lower
+    };
+    if script_lower.is_empty() {
+        return false;
+    }
+    const WRAPPED_TOOLS: &[&str] = &[
+        "dotnet ", "cargo ", "git ", "npm ", "pnpm ", "yarn ", "pytest ",
+        "python ", "python3 ", "node ", "go ", "mvn ", "gradle ", "cmake ",
+        "msbuild ", "docker ", "kubectl ", "rustc ",
+    ];
+    if WRAPPED_TOOLS.iter().any(|t| script_lower.contains(t)) {
+        return true;
+    }
+    let is_ps_batch = script_lower.contains("foreach-object")
+        || script_lower.contains("[io.file]")
+        || script_lower.contains("add-type")
+        || script_lower.contains("[system.");
+    !is_ps_batch && (script_lower.contains("get-content ") || script_lower.contains("select-string "))
 }
 
 fn format_job_snapshot(snap: &JobSnapshot) -> String {
