@@ -3394,3 +3394,61 @@ fn test_decode_process_output_and_history_cat_no_retruncation() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_cargo_and_powershell_filters_preserve_cc_rs_and_msbuild_root_cause() {
+    // 1. cargo.js preserves cc-rs ToolNotFound root cause
+    let cargo_raw = [
+        "   Compiling ring v0.17.14",
+        "warning: ring@0.17.14: Compiler family detection failed due to error: ToolNotFound: failed to find tool \"gcc.exe\"",
+        "error: failed to run custom build command for `ring v0.17.14`",
+        "Caused by:",
+        "  process didn't exit successfully",
+        "  --- stdout",
+        "  cargo:warning=Compiler family detection failed due to error: ToolNotFound: failed to find tool \"gcc.exe\"",
+        "  --- stderr",
+        "  error occurred in cc-rs: failed to find tool \"gcc.exe\"",
+    ]
+    .join("\n");
+    let cargo_in = JsFilterInput {
+        cmd: "cargo check".into(),
+        stdout: cargo_raw.clone(),
+        stderr: String::new(),
+        lines: cargo_raw.lines().map(str::to_string).collect(),
+        combined: cargo_raw,
+        cwd: "C:\\work\\lsh".into(),
+        exit_code: 101,
+        duration_ms: 800,
+        builtin: false,
+        max_chars: 16384,
+    };
+    let cargo_js = EMBEDDED_JS_FILTERS.iter().find(|(n, _)| *n == "cargo.js").unwrap().1;
+    let cargo_res = eval_single_js_filter("cargo.js", cargo_js, &cargo_in, 500).unwrap().unwrap();
+    assert!(cargo_res.text.contains("error occurred in cc-rs"), "cargo.js dropped cc-rs root cause:\n{}", cargo_res.text);
+    assert!(cargo_res.text.contains("failed to find tool"), "cargo.js dropped ToolNotFound:\n{}", cargo_res.text);
+
+    // 2. powershell.js preserves MSBuild error codes and FAIL markers
+    let ps_raw = [
+        "== Build ==",
+        "Restore complete",
+        "Program.cs(12,5): error CS0246: The type or namespace name 'Foo' could not be found",
+        "FAIL ControlsTests: expected 2.0",
+    ]
+    .join("\n");
+    let ps_in = JsFilterInput {
+        cmd: "powershell -ExecutionPolicy Bypass -File tools/run.ps1".into(),
+        stdout: ps_raw.clone(),
+        stderr: String::new(),
+        lines: ps_raw.lines().map(str::to_string).collect(),
+        combined: ps_raw,
+        cwd: "C:\\work\\app".into(),
+        exit_code: 1,
+        duration_ms: 300,
+        builtin: false,
+        max_chars: 16384,
+    };
+    let ps_js = EMBEDDED_JS_FILTERS.iter().find(|(n, _)| *n == "powershell.js").unwrap().1;
+    let ps_res = eval_single_js_filter("powershell.js", ps_js, &ps_in, 500).unwrap().unwrap();
+    assert!(ps_res.text.contains("error CS0246"), "powershell.js dropped CS0246:\n{}", ps_res.text);
+    assert!(ps_res.text.contains("FAIL ControlsTests"), "powershell.js dropped FAIL:\n{}", ps_res.text);
+}

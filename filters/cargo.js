@@ -27,8 +27,12 @@ function filter(ctx) {
     return { text: r.text, summary: "cargo OK", truncated: Boolean(r.truncated) };
   }
 
-  const g = hush.grep(entries, /^(?:error(?:\[[A-Z0-9]+\])?:|thread '[^']+'(?:\s+\(\d+\))?\s+panicked at|panicked at|test .* FAILED$)|^\s*-->\s+/, { before: 1, after: 4 });
-  const finalEntries = g.count === 0 ? entries.slice(-25) : g.matches.slice(0, 60);
+  const g = hush.grep(
+    entries,
+    /^(?:error(?:\[[A-Z0-9]+\])?:|thread '[^']+'(?:\s+\(\d+\))?\s+panicked at|panicked at|test .* FAILED$)|^\s*-->\s+|error occurred in|failed to find tool|could not compile|linker .* not found|Caused by:|^\s*cargo:warning=.*(?:error|failed)/i,
+    { before: 1, after: 4 }
+  );
+  const finalEntries = g.count === 0 ? entries.slice(-40) : g.matches.slice(0, 80);
   const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
   return { text: r.text, summary: `cargo failed (exit=${ctx.exit_code})`, truncated: Boolean(r.truncated) };
 }

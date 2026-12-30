@@ -214,8 +214,12 @@ def analyze_session(path: Path, max_dropped: int) -> dict[str, Any]:
                 elif ntok == first_token(ev) and ntok and (nxt.get("final_chars", 0) > fin_c):
                     recovery_steps.append(f"seq={nxt.get('seq', j+1)} expanded rerun: {nsum[:90]}")
 
-            flt_drops = dropped_diag_lines(raw_text, flt_text, max_dropped) if was_filtered else []
-            tr_drops = dropped_diag_lines(flt_text, fin_text, max_dropped) if was_truncated else []
+            if filter_name.startswith("builtin.js") and truncated:
+                flt_drops = []
+                tr_drops = dropped_diag_lines(raw_text, fin_text or flt_text, max_dropped)
+            else:
+                flt_drops = dropped_diag_lines(raw_text, flt_text, max_dropped) if was_filtered else []
+                tr_drops = dropped_diag_lines(flt_text, fin_text, max_dropped) if was_truncated else []
 
             if recovery_steps or flt_drops or tr_drops:
                 severity = "HIGH" if recovery_steps else "MEDIUM"

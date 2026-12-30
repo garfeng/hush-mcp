@@ -2018,6 +2018,18 @@ fn test_mcp_cwd_root_fallback_error_context_and_exec_schema_flags() {
     let miss_txt = miss_res["result"]["content"][0]["text"].as_str().unwrap();
     assert!(miss_txt.contains("session_cwd=") && miss_txt.contains("mcp_root="), "got: {}", miss_txt);
 
+    // 4. Even when session_cwd == mcp_root, NOT_FOUND path error includes (cwd=...)
+    let root_miss = lsh_mcp_call_with_session(&runtime, "sess-root", 704, "exec", json!({ "argv": ["cat", "src/missing.rs"] }));
+    assert_eq!(root_miss["result"]["isError"], json!(true));
+    let root_miss_txt = root_miss["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(root_miss_txt.contains("(cwd="), "root NOT_FOUND must include (cwd=...): {}", root_miss_txt);
+
+    // 5. Standalone `help` and `<cmd> --help` succeed even when caller passes a non-existent cwd
+    let help_ok = lsh_mcp_call_with_session(&runtime, "sess-root", 705, "exec", json!({ "argv": ["help"], "cwd": "does_not_exist" }));
+    assert_eq!(help_ok["result"]["isError"], json!(false), "help must ignore bad cwd: {:?}", help_ok);
+    let ctx_help_ok = lsh_mcp_call_with_session(&runtime, "sess-root", 706, "exec", json!({ "argv": ["ctx", "--help"], "cwd": "does_not_exist" }));
+    assert_eq!(ctx_help_ok["result"]["isError"], json!(false), "ctx --help must ignore bad cwd: {:?}", ctx_help_ok);
+
     let _ = fs::remove_dir_all(&dir);
 }
 

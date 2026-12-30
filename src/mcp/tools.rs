@@ -526,7 +526,7 @@ impl McpToolRuntime {
                     if session_cwd != self.workspace_root {
                         format!(" (session_cwd={}, mcp_root={})", session_cwd.display(), self.workspace_root.display())
                     } else {
-                        String::new()
+                        format!(" (cwd={})", session_cwd.display())
                     }
                 } else {
                     String::new()
@@ -590,7 +590,19 @@ impl McpToolRuntime {
                 ctx.opts.max_chars = cap;
             }
         }
-        let eff_cwd = ctx.resolve_cwd()?;
+        let is_help = is_standalone_help(a.argv.as_deref(), a.raw, a.command.as_deref());
+        let eff_cwd = match ctx.resolve_cwd() {
+            Ok(p) if is_help && !p.is_dir() => {
+                ctx.opts.cwd = self.workspace_root.display().to_string();
+                self.workspace_root.clone()
+            }
+            Ok(p) => p,
+            Err(_) if is_help => {
+                ctx.opts.cwd = self.workspace_root.display().to_string();
+                self.workspace_root.clone()
+            }
+            Err(e) => return Err(e),
+        };
 
         let display_cmd = if let Some(ref argv) = a.argv {
             format_argv_display(argv)
@@ -858,6 +870,29 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn is_standalone_help(argv: Option<&[String]>, raw: bool, command: Option<&str>) -> bool {
+    let segs = if let Some(av) = argv {
+        parse_argv_chain(av, raw).ok()
+    } else if let Some(cmd) = command.map(str::trim).filter(|s| !s.is_empty()) {
+        parse_command_chain(cmd).ok()
+    } else {
+        None
+    };
+    let Some(segs) = segs else { return false };
+    if segs.len() != 1 || segs[0].stages.len() != 1 {
+        return false;
+    }
+    let stage = &segs[0].stages[0];
+    if stage.stdout_file.is_some() {
+        return false;
+    }
+    match stage.argv.as_slice() {
+        [a] => matches!(a.to_ascii_lowercase().as_str(), "help" | "--help" | "-h"),
+        [a, b] => a.eq_ignore_ascii_case("help") || matches!(b.as_str(), "--help" | "-h"),
+        _ => false,
+    }
 }
 
 fn is_pwsh_wrapping_external_cmd(argv: Option<&[String]>, display_cmd: &str) -> bool {
