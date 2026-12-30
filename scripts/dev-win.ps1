@@ -57,6 +57,14 @@ try {
             return $bins
         }
 
+        # Prune stale hashed test binaries from previous version bumps to keep target/ compact
+        $debugDeps = Join-Path $RepoRoot "target\$target\debug\deps"
+        if (Test-Path $debugDeps) {
+            Get-ChildItem -Path $debugDeps -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^(core_tests|mcp_tests|property_tests|hush)-[0-9a-f]+\.(exe|d|pdb)$' } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+
         $prevStatsFile = $env:HUSH_STATS_FILE
         $tmpStatsFile = Join-Path $env:TEMP "hush_test_stats_$PID.jsonl"
         $env:HUSH_STATS_FILE = $tmpStatsFile
