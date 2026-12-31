@@ -96,6 +96,86 @@ impl CompiledGlob {
 
 pub fn glob_match(pattern: &str, text: &str) -> bool { CompiledGlob::new(pattern).is_match(text) }
 
+struct GitIgnoreRule {
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+    pattern: CompiledGlob,
+    raw_pat: String,
+}
+
+pub struct GitIgnoreRules {
+    rules: Vec<GitIgnoreRule>,
+}
+
+impl GitIgnoreRules {
+    pub fn from_root(root: &Path) -> Self {
+        let path = root.join(".gitignore");
+        let Ok(meta) = fs::metadata(&path) else { return Self { rules: Vec::new() }; };
+        if !meta.is_file() || meta.len() > 256 * 1024 {
+            return Self { rules: Vec::new() };
+        }
+        let Ok(content) = fs::read_to_string(&path) else { return Self { rules: Vec::new() }; };
+        Self::parse(&content)
+    }
+
+    pub fn parse(content: &str) -> Self {
+        let mut rules = Vec::new();
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (negated, rest) = match line.strip_prefix('!') {
+                Some(r) => (true, r),
+                None => (false, line),
+            };
+            let (dir_only, rest) = match rest.strip_suffix('/') {
+                Some(r) => (true, r),
+                None => (false, rest),
+            };
+            let (anchored, rest) = match rest.strip_prefix('/') {
+                Some(r) => (true, r),
+                None => (rest.contains('/'), rest),
+            };
+            let pat = rest.trim_matches('/');
+            if pat.is_empty() {
+                continue;
+            }
+            rules.push(GitIgnoreRule {
+                negated,
+                dir_only,
+                anchored,
+                pattern: CompiledGlob::new(pat),
+                raw_pat: pat.to_string(),
+            });
+        }
+        Self { rules }
+    }
+
+    pub fn is_ignored(&self, rel: &str, name: &str, is_dir: bool) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
+        let mut ignored = false;
+        for rule in &self.rules {
+            if rule.dir_only && !is_dir {
+                continue;
+            }
+            let matched = if rule.anchored {
+                rule.pattern.is_match(rel)
+                    || (is_dir && rel.eq_ignore_ascii_case(&rule.raw_pat))
+            } else {
+                rule.pattern.is_match(name) || rule.pattern.is_match(rel)
+            };
+            if matched {
+                ignored = !rule.negated;
+            }
+        }
+        ignored
+    }
+}
+
 pub fn rel_display(base: &Path, path: &Path) -> String {
     path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }

@@ -1,6 +1,6 @@
 use crate::chunks::{normalize_lines, split_normalized_lines};
 use crate::error::ApiError;
-use crate::fs_ops::{is_ignored_dir_name, rel_display, DEFAULT_WALK_DEPTH};
+use crate::fs_ops::{is_ignored_dir_name, rel_display, GitIgnoreRules, DEFAULT_WALK_DEPTH};
 use crate::symbols::extract_symbols_for_lines;
 use crate::types::ExecContext;
 use serde_json::{json, Value};
@@ -17,24 +17,24 @@ pub struct SymbolEntry {
     pub signature: String,
 }
 
-pub fn extract_file_symbols_with_cwd(cwd: &Path, path: &Path, max_per_file: usize) -> Vec<SymbolEntry> {
+pub fn extract_file_symbols_with_total(cwd: &Path, path: &Path, max_per_file: usize) -> (Vec<SymbolEntry>, usize) {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     if ext.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     // Check size BEFORE reading into RAM!
     if fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX) > 2 * 1024 * 1024 {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let Ok(bytes) = fs::read(path) else {
-        return Vec::new();
+        return (Vec::new(), 0);
     };
     if bytes.iter().take(4096).any(|&b| b == 0) {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let content = String::from_utf8_lossy(&bytes);
     let norm = normalize_lines(&content);
@@ -42,9 +42,10 @@ pub fn extract_file_symbols_with_cwd(cwd: &Path, path: &Path, max_per_file: usiz
     let path_disp = rel_display(cwd, path);
     let extracted = extract_symbols_for_lines(cwd, &path_disp, &ext, &lines);
     if !extracted.has_plugin || extracted.symbols.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
-    extracted
+    let total = extracted.symbols.len();
+    let entries = extracted
         .symbols
         .into_iter()
         .take(max_per_file)
@@ -55,7 +56,12 @@ pub fn extract_file_symbols_with_cwd(cwd: &Path, path: &Path, max_per_file: usiz
             end_line: s.end_line,
             signature: s.signature,
         })
-        .collect()
+        .collect();
+    (entries, total)
+}
+
+pub fn extract_file_symbols_with_cwd(cwd: &Path, path: &Path, max_per_file: usize) -> Vec<SymbolEntry> {
+    extract_file_symbols_with_total(cwd, path, max_per_file).0
 }
 
 pub fn extract_file_symbols(path: &Path, max_per_file: usize) -> Vec<SymbolEntry> {
@@ -81,7 +87,7 @@ pub fn build_repo_map(
         if !ctx.allows_entry(p, is_symlink) {
             return false;
         }
-        let syms = extract_file_symbols_with_cwd(&base_cwd, p, sym_cap);
+        let (syms, total_syms) = extract_file_symbols_with_total(&base_cwd, p, sym_cap);
         if syms.is_empty() {
             return false;
         }
@@ -97,6 +103,7 @@ pub fn build_repo_map(
         } else {
             rel_display(&root, p)
         };
+        let sym_truncated = total_syms > syms.len();
         text.push_str(&format!("{}:\n", rel));
         let sym_arr: Vec<Value> = syms
             .into_iter()
@@ -111,7 +118,19 @@ pub fn build_repo_map(
                 })
             })
             .collect();
-        json_files.push(json!({ "file": rel, "symbols": sym_arr }));
+        if sym_truncated {
+            text.push_str(&format!(
+                "  ... [capped at {} of {} symbols; pass --max-symbols N]\n",
+                sym_arr.len(),
+                total_syms
+            ));
+        }
+        let mut file_obj = json!({ "file": rel, "symbols": sym_arr });
+        if sym_truncated {
+            file_obj["total_symbols"] = json!(total_syms);
+            file_obj["symbols_truncated"] = json!(true);
+        }
+        json_files.push(file_obj);
         false
     };
 
@@ -119,13 +138,26 @@ pub fn build_repo_map(
     if root.is_file() {
         visit(&root, false);
     } else {
+        let gitignore = GitIgnoreRules::from_root(&root);
         let mut scanned = 0usize;
         for entry in WalkDir::new(&root)
             .max_depth(DEFAULT_WALK_DEPTH)
             .sort_by_file_name()
             .into_iter()
             .filter_entry(|e| {
-                !(e.depth() > 0 && e.file_type().is_dir() && is_ignored_dir_name(&e.file_name().to_string_lossy()))
+                if e.depth() == 0 {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy();
+                if name.starts_with('.') {
+                    return false;
+                }
+                let is_dir = e.file_type().is_dir();
+                if is_dir && is_ignored_dir_name(&name) {
+                    return false;
+                }
+                let rel = rel_display(&root, e.path());
+                !gitignore.is_ignored(&rel, &name, is_dir)
             })
             .flatten()
             .filter(|e| e.file_type().is_file())
@@ -144,17 +176,10 @@ pub fn build_repo_map(
     if text.is_empty() {
         text.push_str("(no code symbols found)\n");
     } else if truncated {
-        if ctx.opts.mcp_mode {
-            text.push_str(&format!(
-                "... [map capped at {} files; narrow path or pass max_files=N]\n",
-                file_cap
-            ));
-        } else {
-            text.push_str(&format!(
-                "... [map capped at {} files; narrow path or pass --max-files N]\n",
-                file_cap
-            ));
-        }
+        text.push_str(&format!(
+            "... [map capped at {} files; narrow path or pass --max-files N]\n",
+            file_cap
+        ));
     }
     Ok((
         text,

@@ -117,7 +117,10 @@ pub fn run_mcp_cli(ctx: &ExecContext, args: &[String]) -> i32 {
         #[cfg(feature = "mcp-http")]
         {
             validate_http_startup_guardrails(&cfg).and_then(|()| {
-                let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .thread_stack_size(8 * 1024 * 1024)
+                    .enable_all()
+                    .build()
                     .map_err(|e| ApiError::internal(format!("tokio runtime init failed: {}", e)))?;
                 rt.block_on(run_http_server(cfg))
             })
@@ -248,8 +251,14 @@ fn rpc_ok(id: Value, result: Value) -> Value { json!({ "jsonrpc": "2.0", "id": i
 fn rpc_err(id: Value, code: i32, msg: impl Into<String>) -> Value { json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg.into() } }) }
 fn rpc_progress(tok: &Value, step: u64) -> Value { json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": tok, "progress": step, "message": "running" } }) }
 fn id_key(v: &Value) -> String { match v { Value::String(s) => s.clone(), Value::Number(n) => n.to_string(), o => o.to_string() } }
-fn scoped_inflight_key(principal: Option<&AuthPrincipal>, req_id: &str) -> String {
-    match principal { Some(p) => format!("{}:{}", p.client_id, req_id), None => req_id.to_string() }
+fn scoped_inflight_key(principal: Option<&AuthPrincipal>, session_id: Option<&str>, req_id: &str) -> String {
+    let sid = session_id.filter(|s| !s.is_empty() && *s != "stdio");
+    match (principal, sid) {
+        (Some(p), Some(s)) => format!("{}:{}:{}", p.client_id, s, req_id),
+        (Some(p), None) => format!("{}:{}", p.client_id, req_id),
+        (None, Some(s)) => format!("s:{}:{}", s, req_id),
+        (None, None) => req_id.to_string(),
+    }
 }
 
 // ============================================================================
@@ -261,7 +270,26 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
     let (stdin, stdout) = (io::stdin(), Arc::new(Mutex::new(io::stdout())));
     let inflight: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
     let mut client_supports_roots = false;
-    let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
+
+    let pool_size = cfg.max_concurrent.clamp(1, 16);
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    let rx = Arc::new(Mutex::new(rx));
+    let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::with_capacity(pool_size);
+    for idx in 0..pool_size {
+        let (rt, inf, out, rx_c) = (runtime.clone(), inflight.clone(), stdout.clone(), rx.clone());
+        let handle = std::thread::Builder::new()
+            .name(format!("hush-stdio-{}", idx))
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || loop {
+                let next_req = rx_c.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok(req) = next_req else { break };
+                if let Some(resp) = handle_jsonrpc_request_with_session(&rt, &req, None, "stdio", Some("stdio"), Some(&inf), Some(&out)) {
+                    write_jsonrpc_line(&out, &resp);
+                }
+            })
+            .map_err(|e| ApiError::internal(format!("failed to spawn stdio worker: {}", e)))?;
+        workers.push(handle);
+    }
 
     for line_res in BufReader::new(stdin.lock()).lines() {
         let Ok(line) = line_res else { break };
@@ -291,20 +319,15 @@ pub fn run_stdio_server(cfg: McpServerConfig) -> Result<(), ApiError> {
             }
             continue;
         }
-        // Pre-register inflight cancel flag BEFORE spawning worker so rapid cancel notifications never race!
+        // Pre-register inflight cancel flag BEFORE dispatching to worker so rapid cancel notifications never race!
         if method == "tools/call" {
             if let Some(id) = req.get("id") {
                 inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(id_key(id), Arc::new(AtomicBool::new(false)));
             }
         }
-        workers.retain(|h| !h.is_finished());
-        let (rt, inf, out) = (runtime.clone(), inflight.clone(), stdout.clone());
-        workers.push(std::thread::spawn(move || {
-            if let Some(resp) = handle_jsonrpc_request_with_session(&rt, &req, None, "stdio", Some("stdio"), Some(&inf), Some(&out)) {
-                write_jsonrpc_line(&out, &resp);
-            }
-        }));
+        if tx.send(req).is_err() { break; }
     }
+    drop(tx);
     for h in workers { let _ = h.join(); }
     Ok(())
 }
@@ -346,7 +369,7 @@ pub fn handle_jsonrpc_request_with_session(
             let tool_name = params.and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or("");
             let empty_obj = json!({});
             let tool_args = params.and_then(|p| p.get("arguments")).unwrap_or(&empty_obj);
-            let key = scoped_inflight_key(principal, &id_key(&req_id));
+            let key = scoped_inflight_key(principal, session_id, &id_key(&req_id));
             let cancel = inflight.map(|m| {
                 m.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_insert_with(|| Arc::new(AtomicBool::new(false))).clone()
             }).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
@@ -727,7 +750,7 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
 
     if method == "notifications/cancelled" {
         if let Some(raw_id) = req.get("params").and_then(|p| p.get("requestId")).map(id_key) {
-            let scoped = scoped_inflight_key(principal.as_ref(), &raw_id);
+            let scoped = scoped_inflight_key(principal.as_ref(), session_id.as_deref(), &raw_id);
             let map = state.inflight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(flag) = map.get(&scoped).or_else(|| map.get(&raw_id)) {
                 flag.store(true, Ordering::SeqCst);
@@ -777,7 +800,7 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
             let tool_name = params.and_then(|p| p.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_string();
             let tool_args = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
             let progress_token = params.and_then(|p| p.get("_meta")).and_then(|m| m.get("progressToken")).cloned();
-            let key = scoped_inflight_key(principal.as_ref(), &id_key(&req_id));
+            let key = scoped_inflight_key(principal.as_ref(), session_id.as_deref(), &id_key(&req_id));
             let cancel = Arc::new(AtomicBool::new(false));
             state.inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), cancel.clone());
             let guard = CancelOnDrop { key, flag: cancel.clone(), inflight: state.inflight.clone(), completed: false };
@@ -814,7 +837,7 @@ async fn mcp_post(State(state): State<Arc<HttpAppState>>, headers: HeaderMap, ex
     }
 
     let mut cancel_guard = (method == "tools/call").then(|| req.get("id").map(|req_id| {
-        let key = scoped_inflight_key(principal.as_ref(), &id_key(req_id));
+        let key = scoped_inflight_key(principal.as_ref(), session_id.as_deref(), &id_key(req_id));
         let cancel = Arc::new(AtomicBool::new(false));
         state.inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), cancel.clone());
         CancelOnDrop { key, flag: cancel, inflight: state.inflight.clone(), completed: false }

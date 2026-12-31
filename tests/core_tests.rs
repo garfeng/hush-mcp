@@ -2187,8 +2187,8 @@ fn test_map_ranges_and_mcp_cli_truncation_notice() {
     let mut mcp_ctx = ctx_for(&dir);
     mcp_ctx.opts.mcp_mode = true;
     let (mcp_map, _) = build_repo_map(&mcp_ctx, ".", 1, 20).unwrap();
-    assert!(mcp_map.contains("pass max_files=N"), "MCP map should mention max_files=N:\n{}", mcp_map);
-    assert!(!mcp_map.contains("--max-files"), "MCP map must not leak --max-files:\n{}", mcp_map);
+    assert!(mcp_map.contains("pass --max-files N"), "MCP map should mention --max-files N:\n{}", mcp_map);
+    assert!(!mcp_map.contains("max_files="), "MCP map must not use stale max_files=N:\n{}", mcp_map);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -3529,6 +3529,51 @@ fn test_mixed_encoding_decode_find_pat_with_type_and_batch_edit_all_failures() {
     assert!(rendered.contains("nearby lines:"), "got:\n{}", rendered);
     assert!(rendered.contains("edits[2]: old_text matched 2 times"), "got:\n{}", rendered);
     assert_eq!(fs::read_to_string(dir.join("sample.rs")).unwrap(), orig, "file must remain unchanged");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_ctx_map_skips_hidden_and_gitignore_and_reports_symbol_cap() {
+    let dir = temp_dir("ctx_map_filter_symcap");
+    fs::create_dir_all(dir.join(".opencode")).unwrap();
+    fs::create_dir_all(dir.join(".slim").join("deps")).unwrap();
+    fs::create_dir_all(dir.join("ignored_gen")).unwrap();
+    fs::create_dir_all(dir.join("src")).unwrap();
+
+    fs::write(dir.join(".gitignore"), "# comment\nignored_gen/\n*.gen.rs\n").unwrap();
+    fs::write(dir.join(".opencode").join("SKILL.md"), "# Hidden Skill\n").unwrap();
+    fs::write(dir.join(".slim").join("deps").join("Vendor.rs"), "pub fn vendor_fn() {}\n").unwrap();
+    fs::write(dir.join("ignored_gen").join("Auto.rs"), "pub fn auto_fn() {}\n").unwrap();
+    fs::write(dir.join("src").join("skip.gen.rs"), "pub fn skipped_gen() {}\n").unwrap();
+    fs::write(
+        dir.join("src").join("main.rs"),
+        "pub fn f1() {}\npub fn f2() {}\npub fn f3() {}\npub fn f4() {}\npub fn f5() {}\n",
+    )
+    .unwrap();
+
+    let ctx = ctx_for(&dir);
+    let (ctx_out, _) = build_workspace_ctx(&ctx, ".", 2, 100, true).unwrap();
+    let map_section = ctx_out.split("[map]").nth(1).expect("expected [map] section in ctx");
+    assert!(!ctx_out.contains(".opencode"), "ctx must skip hidden .opencode:\n{}", ctx_out);
+    assert!(!ctx_out.contains(".slim"), "ctx must skip hidden .slim:\n{}", ctx_out);
+    assert!(!map_section.contains("ignored_gen"), "ctx [map] must skip .gitignore dir:\n{}", map_section);
+    assert!(!map_section.contains("skip.gen.rs"), "ctx [map] must skip .gitignore glob:\n{}", map_section);
+    assert!(map_section.contains("src/main.rs"), "ctx [map] must include src/main.rs:\n{}", map_section);
+
+    // Explicit hidden file still works when passed directly
+    let (explicit_hidden, _) = build_repo_map(&ctx, ".opencode/SKILL.md", 10, 10).unwrap();
+    assert!(explicit_hidden.contains("Hidden Skill"), "explicit hidden file must still be mappable:\n{}", explicit_hidden);
+
+    // Single-file symbol truncation notice
+    let (capped_text, capped_val) = build_repo_map(&ctx, "src/main.rs", 10, 2).unwrap();
+    assert!(
+        capped_text.contains("... [capped at 2 of 5 symbols; pass --max-symbols N]"),
+        "expected symbol cap notice:\n{}",
+        capped_text
+    );
+    assert_eq!(capped_val["files"][0]["total_symbols"], json!(5));
+    assert_eq!(capped_val["files"][0]["symbols_truncated"], json!(true));
 
     let _ = fs::remove_dir_all(&dir);
 }

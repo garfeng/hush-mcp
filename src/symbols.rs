@@ -99,8 +99,8 @@ struct CachedPlugin {
 }
 
 struct PersistentJsEngine {
-    _rt: Runtime,
     ctx: Context,
+    _rt: Runtime,
     deadline_ms: Arc<AtomicU64>,
     builtins_loaded: bool,
     plugin_cache: HashMap<String, CachedPlugin>,
