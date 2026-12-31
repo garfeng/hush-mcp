@@ -14,7 +14,7 @@ pub fn build_workspace_ctx(
     let mut out = format!("workspace: {}\n\n[tree]\n{}", root.display(), tree_text);
     let mut map_json = Value::Null;
     if include_map {
-        if let Ok((map_text, mj)) = build_repo_map(ctx, raw_path, 30, 20) {
+        if let Ok((map_text, mj)) = build_repo_map(ctx, raw_path, 50, 8) {
             out.push_str("\n[map]\n");
             out.push_str(&map_text);
             map_json = mj;

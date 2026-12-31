@@ -5,7 +5,7 @@ use crate::symbols::extract_symbols_for_lines;
 use crate::types::ExecContext;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone)]
@@ -67,6 +67,12 @@ pub fn extract_file_symbols_with_cwd(cwd: &Path, path: &Path, max_per_file: usiz
 pub fn extract_file_symbols(path: &Path, max_per_file: usize) -> Vec<SymbolEntry> {
     let cwd = path.parent().unwrap_or_else(|| Path::new("."));
     extract_file_symbols_with_cwd(cwd, path, max_per_file)
+}
+
+fn is_doc_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "mdx"))
 }
 
 pub fn build_repo_map(
@@ -140,6 +146,9 @@ pub fn build_repo_map(
     } else {
         let gitignore = GitIgnoreRules::from_root(&root);
         let mut scanned = 0usize;
+        let mut scan_truncated = false;
+        let (mut code_candidates, mut doc_candidates): (Vec<(PathBuf, bool)>, Vec<(PathBuf, bool)>) =
+            (Vec::new(), Vec::new());
         for entry in WalkDir::new(&root)
             .max_depth(DEFAULT_WALK_DEPTH)
             .sort_by_file_name()
@@ -164,12 +173,24 @@ pub fn build_repo_map(
         {
             scanned += 1;
             if scanned > MAX_MAP_FILES_SCANNED {
-                truncated = true;
+                scan_truncated = true;
                 break;
             }
-            if visit(entry.path(), entry.file_type().is_symlink()) {
+            let p = entry.path().to_path_buf();
+            let is_sym = entry.file_type().is_symlink();
+            if is_doc_extension(&p) {
+                doc_candidates.push((p, is_sym));
+            } else {
+                code_candidates.push((p, is_sym));
+            }
+        }
+        for (p, is_sym) in code_candidates.into_iter().chain(doc_candidates) {
+            if visit(&p, is_sym) {
                 break;
             }
+        }
+        if scan_truncated {
+            truncated = true;
         }
     }
 

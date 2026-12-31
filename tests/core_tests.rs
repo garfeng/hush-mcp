@@ -3575,5 +3575,19 @@ fn test_ctx_map_skips_hidden_and_gitignore_and_reports_symbol_cap() {
     assert_eq!(capped_val["files"][0]["total_symbols"], json!(5));
     assert_eq!(capped_val["files"][0]["symbols_truncated"], json!(true));
 
+    // Code files are prioritized ahead of alphabetically earlier markdown docs
+    fs::create_dir_all(dir.join("Documents")).unwrap();
+    fs::write(dir.join("AGENTS.md"), "# Agent Guide\n").unwrap();
+    fs::write(dir.join("Documents").join("Design.md"), "# Design Doc\n").unwrap();
+    let (prioritized_map, _) = build_repo_map(&ctx, ".", 1, 8).unwrap();
+    assert!(
+        prioritized_map.contains("src/main.rs") && !prioritized_map.contains("AGENTS.md") && !prioritized_map.contains("Design.md"),
+        "expected code file to precede markdown docs when capped:\n{}",
+        prioritized_map
+    );
+    // Docs-only directory still maps markdown files normally
+    let (docs_map, _) = build_repo_map(&ctx, "Documents", 10, 8).unwrap();
+    assert!(docs_map.contains("Design.md") && docs_map.contains("Design Doc"), "got:\n{}", docs_map);
+
     let _ = fs::remove_dir_all(&dir);
 }
