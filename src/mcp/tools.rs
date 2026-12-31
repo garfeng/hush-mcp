@@ -522,8 +522,15 @@ impl McpToolRuntime {
                 let cwd_ctx = if e.code == "NOT_FOUND"
                     && (e.message.contains("working directory not found") || e.message.contains("path not found"))
                 {
+                    let req_cwd = args.get("cwd").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
                     let session_cwd = self.effective_session_cwd(session_id);
-                    if session_cwd != self.workspace_root {
+                    if let Some(rc) = req_cwd.filter(|rc| *rc != session_cwd.to_string_lossy()) {
+                        if session_cwd != self.workspace_root {
+                            format!(" (cwd={}, session_cwd={}, mcp_root={})", rc, session_cwd.display(), self.workspace_root.display())
+                        } else {
+                            format!(" (cwd={}, session_cwd={})", rc, session_cwd.display())
+                        }
+                    } else if session_cwd != self.workspace_root {
                         format!(" (session_cwd={}, mcp_root={})", session_cwd.display(), self.workspace_root.display())
                     } else {
                         format!(" (cwd={})", session_cwd.display())

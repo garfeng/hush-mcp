@@ -3452,3 +3452,83 @@ fn test_cargo_and_powershell_filters_preserve_cc_rs_and_msbuild_root_cause() {
     assert!(ps_res.text.contains("error CS0246"), "powershell.js dropped CS0246:\n{}", ps_res.text);
     assert!(ps_res.text.contains("FAIL ControlsTests"), "powershell.js dropped FAIL:\n{}", ps_res.text);
 }
+
+#[test]
+fn test_mixed_encoding_decode_find_pat_with_type_and_batch_edit_all_failures() {
+    use hush::error::format_edit_nearby_context;
+    use hush::fs_ops::{edit_file_batch_replace, ReplaceEdit};
+    use hush::shell::{decode_process_output, exec_direct_argv};
+
+    // 1. Mixed GBK + UTF-8 lines: UTF-8 line must stay intact even when another line has GBK bytes
+    let mut mixed = Vec::new();
+    mixed.extend_from_slice(&[0xD5, 0xFD, 0xD4, 0xDA, b'\n']); // "正在\n" in GBK
+    mixed.extend_from_slice("error CS1503: 参数 1: 无法从“float[]”转换\n".as_bytes());
+    let decoded = decode_process_output(&mixed);
+    assert!(
+        decoded.contains("error CS1503: 参数 1: 无法从“float[]”转换"),
+        "UTF-8 line corrupted by earlier GBK line: {}",
+        decoded
+    );
+
+    // 2. `find -t f "*" sub` treats "*" as pattern and `sub` as path, while `find -t f sub` still works
+    let dir = temp_dir("find_pat_and_batch_edit");
+    let sub = dir.join("src").join("Vizra.Runtime");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("Engine.cs"), "class Engine {}\n").unwrap();
+    fs::write(sub.join("Ops.cs"), "class Ops {}\n").unwrap();
+    fs::write(dir.join("sample.rs"), "fn alpha() {\n    let dup = 1;\n    let dup = 1;\n    let keep = 2;\n}\n").unwrap();
+
+    let mut opts = GlobalOptions::default();
+    opts.cwd = dir.display().to_string();
+    let ctx = ExecContext::new(opts);
+
+    let res_star = exec_direct_argv(
+        &ctx,
+        &["find".into(), "-t".into(), "f".into(), "*".into(), "src/Vizra.Runtime".into()],
+        false,
+        None,
+        &HashMap::new(),
+        Some(10),
+        None,
+    )
+    .unwrap();
+    assert_eq!(res_star.exit_code, 0);
+    assert!(res_star.steps[0].stdout.contains("Engine.cs") && res_star.steps[0].stdout.contains("Ops.cs"), "got: {}", res_star.steps[0].stdout);
+
+    let res_dir_only = exec_direct_argv(
+        &ctx,
+        &["find".into(), "-t".into(), "f".into(), "src/Vizra.Runtime".into()],
+        false,
+        None,
+        &HashMap::new(),
+        Some(10),
+        None,
+    )
+    .unwrap();
+    assert_eq!(res_dir_only.exit_code, 0);
+    assert!(res_dir_only.steps[0].stdout.contains("Engine.cs"), "got: {}", res_dir_only.steps[0].stdout);
+
+    // 3. Batch edit with multiple failures reports all failing indices + nearby lines and rolls back atomically
+    let orig = fs::read_to_string(dir.join("sample.rs")).unwrap();
+    let batch = [
+        ReplaceEdit { old_text: "fn alpha() {\n    let missing = 99;", new_text: "fn alpha() {\n    let missing = 100;", replace_all: false },
+        ReplaceEdit { old_text: "let keep = 2;", new_text: "let keep = 3;", replace_all: false },
+        ReplaceEdit { old_text: "let dup = 1;", new_text: "let dup = 9;", replace_all: false },
+    ];
+    let err = edit_file_batch_replace(&ctx, "sample.rs", &batch, None, false, false).unwrap_err();
+    assert_eq!(err.message, "2 of 3 edits failed (no changes written)");
+    let details = err.details.as_ref().expect("expected details");
+    assert_eq!(details["failed_count"], json!(2));
+    assert_eq!(details["total_edits"], json!(3));
+    let failures = details["failures"].as_array().expect("expected failures array");
+    assert_eq!(failures.len(), 2);
+    assert_eq!(failures[0]["edit_index"], json!(0));
+    assert_eq!(failures[1]["edit_index"], json!(2));
+    let rendered = format_edit_nearby_context(&err);
+    assert!(rendered.contains("edits[0]: old_text not found"), "got:\n{}", rendered);
+    assert!(rendered.contains("nearby lines:"), "got:\n{}", rendered);
+    assert!(rendered.contains("edits[2]: old_text matched 2 times"), "got:\n{}", rendered);
+    assert_eq!(fs::read_to_string(dir.join("sample.rs")).unwrap(), orig, "file must remain unchanged");
+
+    let _ = fs::remove_dir_all(&dir);
+}

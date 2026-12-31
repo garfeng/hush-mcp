@@ -835,11 +835,10 @@ pub fn exec_builtin_command(
             let kind = match p.str_or("-t", "") { "f" | "file" => "file", "d" | "dir" | "directory" => "dir", o => o };
             let (depth, lim) = (p.num_or("-d", 0)?, p.num_or("-n", 200)?);
             let pos = p.pos();
-            let has_explicit_filter = !pattern.is_empty() || !fuzzy.is_empty() || !kind.is_empty()
-                || !exclude_globs.is_empty() || !include_path_globs.is_empty();
+            let has_explicit_pattern = !pattern.is_empty() || !fuzzy.is_empty();
             let search_paths: Vec<String> = if pos.is_empty() {
                 vec![String::new()]
-            } else if has_explicit_filter || pos.iter().all(|s| ctx.resolve_path(s).is_ok_and(|rp| rp.exists())) {
+            } else if has_explicit_pattern || pos.iter().all(|s| ctx.resolve_path(s).is_ok_and(|rp| rp.exists())) {
                 pos.to_vec()
             } else if pos.len() == 1 {
                 pattern = pos[0].clone();
@@ -1176,8 +1175,9 @@ fn wait_child_with_limits(
 }
 
 /// Decode raw stdout/stderr bytes from an external subprocess.
-/// Fast-paths valid UTF-8; on Windows, falls back to Win32 OEM/ACP code pages
-/// before falling back to lossy UTF-8.
+/// Fast-paths valid UTF-8; when mixed encodings occur, decodes line-by-line
+/// (UTF-8 first per line, falling back to Win32 OEM/ACP code pages only on
+/// non-UTF-8 lines) so a single legacy-codepage line never corrupts UTF-8 lines.
 pub fn decode_process_output(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
@@ -1185,6 +1185,18 @@ pub fn decode_process_output(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.to_string();
     }
+    let mut out = String::with_capacity(bytes.len());
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        if let Ok(s) = std::str::from_utf8(line) {
+            out.push_str(s);
+        } else {
+            out.push_str(&decode_non_utf8_segment(line));
+        }
+    }
+    out
+}
+
+fn decode_non_utf8_segment(bytes: &[u8]) -> String {
     #[cfg(windows)]
     {
         const CP_ACP: u32 = 0;

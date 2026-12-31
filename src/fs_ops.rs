@@ -936,6 +936,7 @@ pub fn edit_file_batch_replace(
     edit_file_with(ctx, raw_path, expected_sha256, dry_run, backup, |orig| {
         let eol = detect_line_ending(orig);
         let mut cur = orig.to_string();
+        let mut failures: Vec<(usize, &'static str, String, Option<Vec<Value>>, Option<&'static str>)> = Vec::new();
         for (idx, edit) in edits.iter().enumerate() {
             let norm_new = if eol == "\r\n" { edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n") } else { edit.new_text.to_string() };
             let count = cur.matches(edit.old_text).count();
@@ -944,11 +945,14 @@ pub fn edit_file_batch_replace(
                     let hit_lines: Vec<String> = cur.match_indices(edit.old_text).take(10)
                         .map(|(off, _)| (cur[..off].bytes().filter(|&b| b == b'\n').count() + 1).to_string()).collect();
                     if is_batch {
-                        return Err(ApiError::with_details(
+                        failures.push((
+                            idx,
                             "CONFLICT",
-                            format!("edits[{}]: old_text matched {} times (lines: {}); pass replace_all or provide more context (no changes written)", idx, count, hit_lines.join(", ")),
-                            json!({ "edit_index": idx }),
+                            format!("edits[{}]: old_text matched {} times (lines: {}); pass replace_all or provide more context", idx, count, hit_lines.join(", ")),
+                            None,
+                            None,
                         ));
+                        continue;
                     }
                     return Err(ApiError::conflict(format!("old_text matched {} times (lines: {}); pass replace_all (--all) or provide more context", count, hit_lines.join(", "))));
                 }
@@ -962,23 +966,64 @@ pub fn edit_file_batch_replace(
             let nearby = find_nearby_context(&cur, edit.old_text);
             let smart = nearby.iter().any(|item| item.get("text").and_then(|v| v.as_str()).is_some_and(contains_smart_quotes))
                 || (nearby.is_empty() && contains_smart_quotes(&cur));
-            let mut details = json!({ "nearby_context": nearby });
-            if is_batch {
-                details["edit_index"] = json!(idx);
-            }
-            if smart {
-                details["hint"] = json!(if ctx.opts.mcp_mode {
-                    "target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); copy the exact Unicode quote characters into old_text"
-                } else {
-                    "target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `hush --unescape edit ...` with \\u201c / \\u201d or `hush --from-json` to avoid host shell scanner blocks"
-                });
-            }
-            let msg = if is_batch {
-                format!("edits[{}]: old_text not found in file (no changes written)", idx)
+            let hint = smart.then_some(if ctx.opts.mcp_mode {
+                "target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); copy the exact Unicode quote characters into old_text"
             } else {
-                "old_text not found in file".to_string()
-            };
-            return Err(ApiError::with_details("NOT_FOUND", msg, details));
+                "target file contains smart quotes (U+201C/U+201D/U+2018/U+2019); use `hush --unescape edit ...` with \\u201c / \\u201d or `hush --from-json` to avoid host shell scanner blocks"
+            });
+            if is_batch {
+                failures.push((
+                    idx,
+                    "NOT_FOUND",
+                    format!("edits[{}]: old_text not found in file", idx),
+                    Some(nearby),
+                    hint,
+                ));
+                continue;
+            }
+            let mut details = json!({ "nearby_context": nearby });
+            if let Some(h) = hint {
+                details["hint"] = json!(h);
+            }
+            return Err(ApiError::with_details("NOT_FOUND", "old_text not found in file", details));
+        }
+        if failures.len() == 1 {
+            let (idx, code, msg, nearby, hint) = failures.pop().unwrap();
+            let mut details = json!({ "edit_index": idx });
+            if let Some(nb) = nearby {
+                details["nearby_context"] = json!(nb);
+            }
+            if let Some(h) = hint {
+                details["hint"] = json!(h);
+            }
+            return Err(ApiError::with_details(code, format!("{} (no changes written)", msg), details));
+        }
+        if failures.len() > 1 {
+            let code = failures[0].1;
+            let failed_count = failures.len();
+            let items: Vec<Value> = failures.into_iter().map(|(idx, fcode, fmsg, nearby, hint)| {
+                let mut obj = json!({
+                    "edit_index": idx,
+                    "code": fcode,
+                    "message": fmsg,
+                });
+                if let Some(nb) = nearby {
+                    obj["nearby_context"] = json!(nb);
+                }
+                if let Some(h) = hint {
+                    obj["hint"] = json!(h);
+                }
+                obj
+            }).collect();
+            return Err(ApiError::with_details(
+                code,
+                format!("{} of {} edits failed (no changes written)", failed_count, edits.len()),
+                json!({
+                    "failed_count": failed_count,
+                    "total_edits": edits.len(),
+                    "failures": items,
+                }),
+            ));
         }
         Ok(cur)
     })

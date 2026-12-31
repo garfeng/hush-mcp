@@ -2030,6 +2030,53 @@ fn test_mcp_cwd_root_fallback_error_context_and_exec_schema_flags() {
     let ctx_help_ok = lsh_mcp_call_with_session(&runtime, "sess-root", 706, "exec", json!({ "argv": ["ctx", "--help"], "cwd": "does_not_exist" }));
     assert_eq!(ctx_help_ok["result"]["isError"], json!(false), "ctx --help must ignore bad cwd: {:?}", ctx_help_ok);
 
+    // 6. Explicit per-call cwd in NOT_FOUND error reports the call's cwd (not just session cwd)
+    let explicit_cwd_miss = lsh_mcp_call_with_session(
+        &runtime,
+        "sess-root",
+        707,
+        "exec",
+        json!({ "argv": ["find", "-t", "f", "*", "no_such_sub"], "cwd": dir.join("repo_a").display().to_string() }),
+    );
+    assert_eq!(explicit_cwd_miss["result"]["isError"], json!(true));
+    let explicit_txt = explicit_cwd_miss["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        explicit_txt.contains("repo_a") && explicit_txt.contains("session_cwd="),
+        "expected per-call cwd in error: {}",
+        explicit_txt
+    );
+
+    // 7. MCP batch edit with 2 failing edits returns all failing indices and nearby lines in one response
+    fs::write(dir.join("multi.txt"), "section_one\nalpha_value = 1\nsection_two\nbeta_value = 2\nsection_three\ngamma_value = 3\n").unwrap();
+    let multi_err = lsh_mcp_call_with_session(
+        &runtime,
+        "sess-root",
+        708,
+        "edit",
+        json!({
+            "path": "multi.txt",
+            "edits": [
+                { "old_text": "section_one\nalpha_value = 999", "new_text": "section_one\nalpha_value = 10" },
+                { "old_text": "beta_value = 2", "new_text": "beta_value = 20" },
+                { "old_text": "section_three\ngamma_value = 999", "new_text": "section_three\ngamma_value = 30" }
+            ]
+        }),
+    );
+    assert_eq!(multi_err["result"]["isError"], json!(true));
+    let multi_txt = multi_err["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        multi_txt.contains("2 of 3 edits failed")
+            && multi_txt.contains("edits[0]:")
+            && multi_txt.contains("edits[2]:")
+            && multi_txt.contains("nearby lines:"),
+        "expected all failed edits in one response, got:\n{}",
+        multi_txt
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("multi.txt")).unwrap(),
+        "section_one\nalpha_value = 1\nsection_two\nbeta_value = 2\nsection_three\ngamma_value = 3\n"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 

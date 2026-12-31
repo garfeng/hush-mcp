@@ -407,7 +407,7 @@ cmd!(CMD_LS, "ls", "Read", "List directory entries with type, size, and mtime", 
     ],
     examples: &["hush ls", "hush ls -la src tests", "hush ls -R src"]);
 
-cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "hush find [options] [path...]",
+cmd!(CMD_FIND, "find", "Read", "Find files/dirs by glob, substring, or fuzzy query", "hush find [options] [pat] [path...]",
     flags: &[
         vl!(&["--name"], "<PAT>", None, "Glob or case-insensitive substring pattern", &["-name", "-iname"]),
         vl!(&["-q", "--fuzzy"], "<QUERY>", None, "Fuzzy filename query"),

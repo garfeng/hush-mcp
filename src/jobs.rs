@@ -1,6 +1,6 @@
 use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
-use crate::shell::{kill_process_tree, spawn_shell_child, ShellExecRequest, SpawnedShell};
+use crate::shell::{decode_process_output, kill_process_tree, spawn_shell_child, ShellExecRequest, SpawnedShell};
 use crate::types::{ExecContext, GlobalOptions};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
@@ -134,7 +134,7 @@ fn spawn_line_reader<R: Read + Send + 'static>(
                     } else {
                         truncated = true;
                     }
-                    let text = String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']).to_string();
+                    let text = decode_process_output(&line).trim_end_matches(['\r', '\n']).to_string();
                     let (lock, _) = &*state;
                     let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if st.live_tail.len() >= LIVE_TAIL_CAP { st.live_tail.pop_front(); }
@@ -243,8 +243,8 @@ impl JobManager {
                 }
             };
 
-            let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).into_owned();
-            let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+            let stdout = decode_process_output(&out_h.join().unwrap_or_default());
+            let stderr = decode_process_output(&err_h.join().unwrap_or_default());
             let duration_ms = start.elapsed().as_millis() as i64;
             let processed = process_output(OutputRequest {
                 command: &cmd_str, stdout: &stdout, stderr: &stderr, cwd: &cwd_str,

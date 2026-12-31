@@ -69,12 +69,8 @@ impl From<std::io::Error> for ApiError {
     }
 }
 
-pub fn format_edit_nearby_context(err: &ApiError) -> String {
-    let Some(details) = err.details.as_ref() else {
-        return String::new();
-    };
-    let mut out = String::new();
-    if let Some(arr) = details.get("nearby_context").and_then(|v| v.as_array()) {
+fn append_nearby_and_hint(out: &mut String, obj: &Value) {
+    if let Some(arr) = obj.get("nearby_context").and_then(|v| v.as_array()) {
         if !arr.is_empty() {
             out.push_str("nearby lines:\n");
             for item in arr {
@@ -84,8 +80,26 @@ pub fn format_edit_nearby_context(err: &ApiError) -> String {
             }
         }
     }
-    if let Some(hint) = details.get("hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    if let Some(hint) = obj.get("hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         out.push_str(&format!("hint: {}\n", hint));
+    }
+}
+
+pub fn format_edit_nearby_context(err: &ApiError) -> String {
+    let Some(details) = err.details.as_ref() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if let Some(failures) = details.get("failures").and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
+        for item in failures {
+            if let Some(msg) = item.get("message").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                out.push_str(msg);
+                out.push('\n');
+            }
+            append_nearby_and_hint(&mut out, item);
+        }
+    } else {
+        append_nearby_and_hint(&mut out, details);
     }
     out.trim_end_matches('\n').to_string()
 }
