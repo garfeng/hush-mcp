@@ -126,6 +126,11 @@ def extract_grep_files(ev: dict[str, Any]) -> list[str]:
     return files
 
 
+AGG_WARN_RE = re.compile(r"^warning\s+([A-Z]+\d+)\s+x\s+\d+\b", re.IGNORECASE)
+MSBUILD_WARN_RE = re.compile(r":\s*(?:warning|警告)\s+([A-Z]+\d+)\s*:", re.IGNORECASE)
+MSBUILD_DIAG_TAIL_RE = re.compile(r"([^/\\:\s]+\(\d+(?:,\d+)?\):\s*(?:error|warning|错误|警告)\s+[A-Z]+\d+:[^\[\r\n]+)", re.IGNORECASE)
+
+
 def dropped_diag_lines(before: str, after: str, limit: int) -> list[str]:
     if not before or before == after:
         return []
@@ -133,7 +138,13 @@ def dropped_diag_lines(before: str, after: str, limit: int) -> list[str]:
     after_clean = strip_ansi(after)
     if before_clean == after_clean:
         return []
-    after_set = {ln.strip() for ln in after_clean.splitlines() if ln.strip()}
+    after_lines = [ln.strip() for ln in after_clean.splitlines() if ln.strip()]
+    after_set = set(after_lines)
+    agg_warn_codes = {
+        m.group(1).upper()
+        for ln in after_lines
+        if (m := AGG_WARN_RE.match(ln))
+    }
     hits: list[str] = []
     seen: set[str] = set()
     for ln in before_clean.splitlines():
@@ -141,6 +152,12 @@ def dropped_diag_lines(before: str, after: str, limit: int) -> list[str]:
         if not s or s in after_set or s in seen:
             continue
         if DIAG_RE.search(s):
+            wm = MSBUILD_WARN_RE.search(s)
+            if wm and wm.group(1).upper() in agg_warn_codes:
+                continue
+            tm = MSBUILD_DIAG_TAIL_RE.search(s)
+            if tm and tm.group(1).strip() in after_clean:
+                continue
             seen.add(s)
             hits.append(s[:180])
             if len(hits) >= limit:

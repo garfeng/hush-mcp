@@ -8,7 +8,7 @@ use crate::denoise::{process_output, OutputRequest};
 use crate::error::ApiError;
 use crate::feedback::record_feedback;
 use crate::fs_ops::{
-    copy_path, delete_path, find_files, glob_match, grep_search, list_dir, merge_split_path_slices,
+    copy_path, delete_path, find_files_opts, glob_match, grep_search, list_dir, merge_split_path_slices,
     mkdir_path, move_path, read_file_lines, read_text_file_bounded, stat_path_opts, sysinfo,
     tree_dir_opts, which_cmd, which_cmds, GrepOptions, DEFAULT_WALK_DEPTH,
 };
@@ -802,6 +802,7 @@ pub fn exec_builtin_command(
                 max_depth: p.num_or("-d", DEFAULT_WALK_DEPTH)?,
                 line_numbers: p.has("-n"),
                 raw: piped_out,
+                include_hidden: p.has("-a"),
             };
             grep_search(ctx, &gopts)
         })(),
@@ -812,7 +813,7 @@ pub fn exec_builtin_command(
             while i < args.len() {
                 let tok = args[i].as_str();
                 if matches!(tok, "-not" | "!") { negate = true; i += 1; continue; }
-                if matches!(tok, "-a" | "-and" | "-o" | "-or" | "(" | ")") { i += 1; continue; }
+                if matches!(tok, "-and" | "-o" | "-or" | "(" | ")") { i += 1; continue; }
                 if tok == "-mindepth" && i + 1 < args.len() { i += 2; continue; }
                 if matches!(tok, "-path" | "-ipath" | "-wholename" | "-iwholename") && i + 1 < args.len() {
                     if negate { exclude_globs.push(args[i + 1].clone()); negate = false; }
@@ -833,7 +834,7 @@ pub fn exec_builtin_command(
             let p = CMD_FIND.parse(&norm)?;
             let (mut pattern, fuzzy) = (p.str_or("--name", "").to_string(), p.str_or("-q", ""));
             let kind = match p.str_or("-t", "") { "f" | "file" => "file", "d" | "dir" | "directory" => "dir", o => o };
-            let (depth, lim) = (p.num_or("-d", 0)?, p.num_or("-n", 200)?);
+            let (depth, lim, include_hidden) = (p.num_or("-d", 0)?, p.num_or("-n", 200)?, p.has("-a"));
             let pos = p.pos();
             let has_explicit_pattern = !pattern.is_empty() || !fuzzy.is_empty();
             let search_paths: Vec<String> = if pos.is_empty() {
@@ -863,12 +864,12 @@ pub fn exec_builtin_command(
                 kept
             };
             if search_paths.len() == 1 {
-                let (t, v) = find_files(ctx, &search_paths[0], &pattern, fuzzy, kind, depth, lim)?;
+                let (t, v) = find_files_opts(ctx, &search_paths[0], &pattern, fuzzy, kind, depth, lim, include_hidden)?;
                 return Ok((filter_lines(t), v));
             }
             let (mut out, mut vals) = (String::new(), Vec::with_capacity(search_paths.len()));
             for sp in &search_paths {
-                let (t, v) = find_files(ctx, sp, &pattern, fuzzy, kind, depth, lim)?;
+                let (t, v) = find_files_opts(ctx, sp, &pattern, fuzzy, kind, depth, lim, include_hidden)?;
                 let ft = filter_lines(t);
                 if !ft.is_empty() {
                     out.push_str(&format!("=== {} ===\n{}", sp, ft));

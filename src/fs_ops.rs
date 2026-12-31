@@ -104,6 +104,7 @@ struct GitIgnoreRule {
     raw_pat: String,
 }
 
+#[derive(Default)]
 pub struct GitIgnoreRules {
     rules: Vec<GitIgnoreRule>,
 }
@@ -186,8 +187,39 @@ pub fn entry_within_sandbox(canon_sb: Option<&Path>, path: &Path, is_symlink: bo
     if is_symlink { is_resolved_within_canon_root(sb, &resolve_real_path(path)) } else { is_resolved_within_canon_root(sb, path) }
 }
 
+fn split_glob_path(raw: &str) -> Option<(String, String)> {
+    if !(raw.contains('*') || raw.contains('?') || raw.contains('[')) {
+        return None;
+    }
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.rfind(['/', '\\']) {
+        Some(idx) => {
+            let parent = if idx == 0 { &trimmed[..1] } else { &trimmed[..idx] };
+            let pat = &trimmed[idx + 1..];
+            if pat.is_empty() { None } else { Some((parent.to_string(), pat.to_string())) }
+        }
+        None => Some((".".to_string(), trimmed.to_string())),
+    }
+}
+
 pub fn list_dir(ctx: &ExecContext, raw_path: &str, max_depth: usize, show_hidden: bool, limit: usize) -> Result<(String, Value), ApiError> {
-    let root = ctx.resolve_existing(raw_path)?;
+    let (root, glob_pat) = match ctx.resolve_existing(raw_path) {
+        Ok(p) => (p, None),
+        Err(e) => {
+            if let Some((parent_raw, pat)) = split_glob_path(raw_path) {
+                let parent = ctx.resolve_existing(&parent_raw)?;
+                if !parent.is_dir() {
+                    return Err(ApiError::usage(format!("'{}' is not a directory", parent.display())));
+                }
+                (parent, Some(pat))
+            } else {
+                return Err(e);
+            }
+        }
+    };
     let (depth, lim) = (clamp_walk_depth(max_depth, 1), if limit == 0 { 500 } else { limit });
     let (mut entries, mut text) = (Vec::new(), String::new());
     if root.is_file() {
@@ -197,18 +229,32 @@ pub fn list_dir(ctx: &ExecContext, raw_path: &str, max_depth: usize, show_hidden
         entries.push(json!({ "name": name, "path": root.display().to_string(), "type": "file", "size": meta.len() }));
         return Ok((text, json!({ "path": root.display().to_string(), "entries": entries })));
     }
+    let compiled_glob = glob_pat.as_deref().map(CompiledGlob::new);
+    let allow_hidden = show_hidden || glob_pat.as_deref().is_some_and(|p| p.starts_with('.'));
     let walker = WalkDir::new(&root).min_depth(1).max_depth(depth).sort_by_file_name().into_iter().filter_entry(|e| {
         let name = e.file_name().to_string_lossy();
-        (show_hidden || !name.starts_with('.')) && !(e.file_type().is_dir() && e.depth() > 0 && is_ignored_dir_name(&name))
+        (allow_hidden || !name.starts_with('.')) && !(e.file_type().is_dir() && e.depth() > 0 && is_ignored_dir_name(&name))
     });
     for entry in walker.flatten() {
         if entries.len() >= lim { break; }
         if !ctx.allows_entry(entry.path(), entry.file_type().is_symlink()) { continue; }
         let (rel, is_dir, meta) = (rel_display(&root, entry.path()), entry.file_type().is_dir(), entry.metadata().ok());
+        if let Some(g) = &compiled_glob {
+            let fname = entry.file_name().to_string_lossy();
+            if !g.is_match(&fname) && !g.is_match(&rel) { continue; }
+        }
         let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let mtime = meta.and_then(|m| m.modified().ok()).map(|t| DateTime::<Utc>::from(t).to_rfc3339()).unwrap_or_default();
         if is_dir { text.push_str(&format!("{}/\n", rel)); } else { text.push_str(&format!("{}  ({})\n", rel, format_size(size))); }
         entries.push(json!({ "name": rel, "type": if is_dir { "dir" } else { "file" }, "size": size, "modified_utc": mtime }));
+    }
+    if let Some(pat) = glob_pat {
+        if entries.is_empty() {
+            let parent_disp = rel_display(&ctx.effective_cwd(), &root);
+            let parent_label = if parent_disp.is_empty() { "." } else { &parent_disp };
+            text.push_str(&format!("(no matches for pattern '{}' in {})\n", pat, parent_label));
+        }
+        return Ok((text, json!({ "path": root.display().to_string(), "pattern": pat, "count": entries.len(), "entries": entries })));
     }
     Ok((text, json!({ "path": root.display().to_string(), "count": entries.len(), "entries": entries })))
 }
@@ -261,6 +307,10 @@ pub fn tree_dir_opts(ctx: &ExecContext, raw_path: &str, max_depth: usize, max_en
 }
 
 pub fn find_files(ctx: &ExecContext, raw_path: &str, pattern: &str, fuzzy_query: &str, kind: &str, max_depth: usize, limit: usize) -> Result<(String, Value), ApiError> {
+    find_files_opts(ctx, raw_path, pattern, fuzzy_query, kind, max_depth, limit, false)
+}
+
+pub fn find_files_opts(ctx: &ExecContext, raw_path: &str, pattern: &str, fuzzy_query: &str, kind: &str, max_depth: usize, limit: usize, include_hidden: bool) -> Result<(String, Value), ApiError> {
     let root = ctx.resolve_existing(raw_path)?;
     let lim = if limit == 0 { 200 } else { limit };
     let norm_kind = match kind { "f" | "file" => "file", "d" | "dir" | "directory" => "dir", o => o };
@@ -271,10 +321,23 @@ pub fn find_files(ctx: &ExecContext, raw_path: &str, pattern: &str, fuzzy_query:
     let (fuzzy_chars, fuzzy_toks): (Vec<char>, Vec<&str>) = (fuzzy_q.chars().collect(), fuzzy_q.split_whitespace().collect());
 
     let effective_depth = clamp_walk_depth(max_depth, DEFAULT_WALK_DEPTH);
+    let gitignore = if include_hidden { GitIgnoreRules::default() } else { GitIgnoreRules::from_root(&root) };
+    let allow_hidden = include_hidden || pattern.starts_with('.');
     let walker = WalkDir::new(&root).min_depth(1).max_depth(effective_depth);
     let mut matches: Vec<(i32, String, bool, PathBuf)> = Vec::new();
     let (mut scanned, mut scan_capped) = (0usize, false);
-    for entry in walker.into_iter().filter_entry(|e| !(e.file_type().is_dir() && is_ignored_dir_name(&e.file_name().to_string_lossy()))).flatten() {
+    for entry in walker.into_iter().filter_entry(|e| {
+        if e.depth() == 0 { return true; }
+        let name = e.file_name().to_string_lossy();
+        let is_dir = e.file_type().is_dir();
+        if is_dir && is_ignored_dir_name(&name) { return false; }
+        if !allow_hidden && name.starts_with('.') { return false; }
+        if !include_hidden {
+            let rel = rel_display(&root, e.path());
+            if gitignore.is_ignored(&rel, &name, is_dir) { return false; }
+        }
+        true
+    }).flatten() {
         scanned += 1;
         if scanned > MAX_FIND_ENTRIES_SCANNED { scan_capped = true; break; }
         let (path, ft) = (entry.path(), entry.file_type());
@@ -326,7 +389,7 @@ pub struct GrepOptions {
     pub context: usize, pub before_context: usize, pub after_context: usize,
     pub explicit_context: bool,
     pub limit: usize, pub max_depth: usize, pub files_only: bool, pub count_only: bool,
-    pub line_numbers: bool, pub raw: bool,
+    pub line_numbers: bool, pub raw: bool, pub include_hidden: bool,
 }
 impl Default for GrepOptions {
     fn default() -> Self {
@@ -337,7 +400,7 @@ impl Default for GrepOptions {
             context: 1, before_context: 0, after_context: 0,
             explicit_context: false,
             limit: 200, max_depth: DEFAULT_WALK_DEPTH, files_only: false, count_only: false,
-            line_numbers: false, raw: false,
+            line_numbers: false, raw: false, include_hidden: false,
         }
     }
 }
@@ -692,8 +755,18 @@ pub fn grep_search(ctx: &ExecContext, opts: &GrepOptions) -> Result<(String, Val
             if scanned_files > MAX_GREP_FILES_SCANNED { scan_capped = true; break 'root_loop; }
             if scan_file(root, false) { break 'root_loop; }
         } else {
+            let gitignore = if opts.include_hidden { GitIgnoreRules::default() } else { GitIgnoreRules::from_root(root) };
             for e in WalkDir::new(root).max_depth(effective_depth).sort_by_file_name().into_iter()
-                .filter_entry(|e| !(e.depth() > 0 && e.file_type().is_dir() && is_ignored_dir_name(&e.file_name().to_string_lossy())))
+                .filter_entry(|e| {
+                    if e.depth() == 0 { return true; }
+                    let name = e.file_name().to_string_lossy();
+                    let is_dir = e.file_type().is_dir();
+                    if is_dir && is_ignored_dir_name(&name) { return false; }
+                    if opts.include_hidden { return true; }
+                    if name.starts_with('.') { return false; }
+                    let rel = rel_display(root, e.path());
+                    !gitignore.is_ignored(&rel, &name, is_dir)
+                })
                 .flatten().filter(|e| e.file_type().is_file())
             {
                 scanned_files += 1;

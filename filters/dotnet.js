@@ -22,6 +22,38 @@ function isDotnetRun(ctx) {
   return /(?:^|[\s/\\])dotnet(?:\.exe)?\s+run(?:\s|$)/i.test(ctx.cmd || "");
 }
 
+function isVerboseOrListTest(ctx) {
+  const verboseVal = /^(?:n|normal|d|detailed|diag|diagnostic)$/i;
+  if (Array.isArray(ctx.commands)) {
+    return ctx.commands.some((c) => {
+      if (c.program !== "dotnet") return false;
+      const args = c.args || [];
+      const sub = args.find((a) => !a.startsWith("-"));
+      if (!/^test$/i.test(sub || "")) return false;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === "-t" || a === "--list-tests") return true;
+        if (/^--?v(?:erbosity)?[:=](.+)$/i.test(a)) {
+          const val = a.replace(/^--?v(?:erbosity)?[:=]/i, "");
+          if (verboseVal.test(val)) return true;
+        }
+        if ((a === "-v" || a === "--verbosity") && i + 1 < args.length && verboseVal.test(args[i + 1])) {
+          return true;
+        }
+        if (/verbosity=(?:n|normal|d|detailed|diag|diagnostic)\b/i.test(a)) return true;
+      }
+      return false;
+    });
+  }
+  const cmd = ctx.cmd || "";
+  if (!/(?:^|[\s/\\])dotnet(?:\.exe)?\s+test(?:\s|$)/i.test(cmd)) return false;
+  return (
+    /(?:^|\s)(?:-t|--list-tests)(?:\s|$)/.test(cmd) ||
+    /verbosity=(?:n|normal|d|detailed|diag|diagnostic)\b/i.test(cmd) ||
+    /(?:^|\s)(?:-v|--verbosity)(?:[:=]|\s+)(?:n|normal|d|detailed|diag|diagnostic)(?:\s|$)/i.test(cmd)
+  );
+}
+
 function filter(ctx) {
   const total = ctx.lines.length;
   const rawEntries = ctx.lines
@@ -50,30 +82,34 @@ function filter(ctx) {
     out.push([n, line]);
   }
 
-  // `dotnet run` executes user code: keep all program output on both exit=0 and exit!=0,
-  // only stripping restore noise and folding repeated compiler warnings.
-  if (isDotnetRun(ctx)) {
+  // `dotnet run` and `dotnet test` with `-t`/`--list-tests` or explicit detailed/normal verbosity:
+  // keep full output on both exit=0 and exit!=0, only stripping restore noise and folding repeated warnings.
+  const passthroughRun = isDotnetRun(ctx);
+  const passthroughTest = !passthroughRun && isVerboseOrListTest(ctx);
+  if (passthroughRun || passthroughTest) {
     const finalEntries = out.slice();
     for (const [code, cnt] of warnCounts.entries()) {
       finalEntries.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
     }
     const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
+    const label = passthroughRun ? "dotnet run" : "dotnet test";
     const summary =
       ctx.exit_code === 0
-        ? `dotnet run OK (${warnCounts.size} warn codes)`
-        : `dotnet run failed (exit=${ctx.exit_code})`;
+        ? `${label} OK (${warnCounts.size} warn codes)`
+        : `${label} failed (exit=${ctx.exit_code})`;
     return { text: r.text, summary, truncated: Boolean(r.truncated) };
   }
 
   if (ctx.exit_code === 0) {
     const summaryLines = out.filter(([, l]) =>
-      /^(Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|Total time:|Passed:|Failed:|Skipped:|生成成功|已通过!|测试运行成功|已用时间|测试总数:|通过数:|失败数:|跳过数:|总时间:|总计:|通过:|失败:)/i.test(l.trim())
+      /^(Build succeeded|Passed!|Total tests:|Tests run:|Test Run Successful|Time Elapsed|Total time:|Passed:|Failed:|Skipped:|已成功生成|生成成功|已通过!|测试运行成功|已用时间|测试总数:|通过数:|失败数:|跳过数:|总时间:|总计:|通过:|失败:|\d+\s+个(?:警告|错误)|\d+\s+(?:Warning|Error)\(s\)|没有测试匹配|No test matches|以下测试可用|The following Tests are available)/i.test(l.trim()) ||
+      /discovered 0 of 0/i.test(l)
     );
     const firstSummary = summaryLines.length > 0 ? summaryLines[0][1].trim() : `dotnet OK (${warnCounts.size} warn codes)`;
+    const finalEntries = summaryLines.length === 0 ? out.filter(([, l]) => l.trim() !== "").slice(-5) : summaryLines.slice();
     for (const [code, cnt] of warnCounts.entries()) {
-      summaryLines.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
+      finalEntries.push([0, `warning ${code} x ${cnt} (first: ${warnFirst.get(code)})`]);
     }
-    const finalEntries = summaryLines.length === 0 ? out.filter(([, l]) => l.trim() !== "").slice(-5) : summaryLines;
     const r = hush.formatChunks(finalEntries, total, ctx.max_chars || 0);
     return { text: r.text, summary: firstSummary, truncated: Boolean(r.truncated) };
   }
